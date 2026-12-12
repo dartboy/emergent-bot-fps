@@ -11,7 +11,7 @@ Source of truth for the port: `rebuild.md` plus the Godot project at
 | Input | Keyboard/mouse **and** gamepad (Gamepad API) with deadzones, curve, sprint latch and aim assist in phase 3. |
 | Location | `C:\dev\fps-rust` (outside OneDrive). |
 | Version control | Local git, no remote. Commit at each phase gate. |
-| Toolchain | User installs rustup (MSVC). Then: `wasm32-unknown-unknown` target, `wasm-bindgen-cli` pinned to the crate version, Node 26 + Vite. |
+| Toolchain | rustc 1.100.1 (MSVC) with `wasm32-unknown-unknown`; `wasm-bindgen-cli` 0.2.130, so the `wasm-bindgen` crate is pinned to `=0.2.130`; Node 26 + Vite. Godot 4.7.2 at `C:\Users\nmdar\Downloads\Godot_v4.7.2-stable_win64.exe\`. |
 
 ## Notes from reading the Godot source
 
