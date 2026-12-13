@@ -275,6 +275,21 @@ impl VecEnv {
             "hidden_size": sim::bot::HIDDEN_SIZE,
             "diag_size": DIAG_SIZE,
             "buttons": BUTTON_COUNT,
+            "state_features": sim::bot::features::STATE_FEATURES.iter().map(|f| {
+                let divisor = match f.divisor {
+                    sim::bot::features::Divisor::Const(d) => serde_json::json!(d),
+                    sim::bot::features::Divisor::Tuning(t) => serde_json::json!({ "tuning": t }),
+                    sim::bot::features::Divisor::MaxHealth => serde_json::json!("max_health"),
+                };
+                serde_json::json!({ "name": f.name, "unit": f.unit, "divisor": divisor, "clip": [f.lo, f.hi] })
+            }).collect::<Vec<_>>(),
+            "sensor": {
+                "size": sim::vision::SENSOR_SIZE,
+                "vfov_deg": sim::vision::SENSOR_VFOV_DEG,
+                "ads_vfov_deg": sim::vision::SENSOR_ADS_VFOV_DEG,
+                "near": sim::vision::SENSOR_NEAR,
+                "far": sim::vision::SENSOR_FAR,
+            },
             "look_bins": sim::bot::action::LOOK_BINS,
             "log_spread": [sim::bot::action::LOG_SPREAD_MIN, sim::bot::action::LOG_SPREAD_MAX],
             "decision_every": sim::bot::DECISION_EVERY,

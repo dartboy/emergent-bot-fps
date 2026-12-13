@@ -1,0 +1,42 @@
+# Recurrent PPO from scratch against the scripted and random bots on random
+# generated maps, rewarded as a "fragger" (+1 per kill, a little per damage).
+# Every key is optional; defaults are in fps_trainer/config.py.
+#
+#   uv run python -m fps_trainer.train configs/fragger.toml
+
+[run]
+name = "fragger"
+seed = 1
+iterations = 0          # 0 = until Ctrl-C (it checkpoints on the way out)
+checkpoint_every = 50
+
+[ppo]
+rollout_steps = 128     # 6.4 s of decisions; also the memory's training window
+epochs = 4
+minibatches = 4
+lr = 2.5e-4
+entropy_coef = 0.002
+
+[record]
+every = 25              # one sample episode every 25 iterations ...
+at_checkpoint = true    # ... and one per checkpoint
+
+[env]
+worlds = 96
+match_seconds = 120
+jitter = { fraction = 0.1 }
+actors = [
+  { policy = "external", temperature = 1.0 },   # the learner
+  { policy = "scripted", temperature = 0.5 },   # episode 0's opponent; later ones come from the pool
+]
+reward = { kill = 1.0, damage_dealt = 0.005 }
+
+[[opponents]]
+policy = "scripted"
+temperature = 0.5
+weight = 3
+
+[[opponents]]
+policy = "random"
+temperature = 1.0
+weight = 1

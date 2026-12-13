@@ -393,6 +393,16 @@ scope for now.
    plan is under Known gaps. Episodes the trainer records replay natively and
    in WASM.
 6. Trainer: recurrent PPO against scripted and random opponents, ONNX export.
+   **Done 2026-12-13:** `trainer/fps_trainer` (config, model, train,
+   export; described in `rebuild.md`, "Training environment"), CUDA PyTorch
+   2.14 on the RTX 5080, `configs/fragger.toml` and `configs/smoke.toml`.
+   Checkpoints export ONNX with a manifest checked against PyTorch, and sample
+   episodes replay with identical hashes. First run (300 iterations, 2.6 M
+   learner decisions, 21 minutes, about 2,000 decisions/s): per 2-minute
+   match against the scripted bot, kills rose from 0.16 to 5.0 and deaths
+   fell from 29 to 17.6, accuracy from 0.6 % to 4.2 %. The random opponent
+   never meets the learner (0 kills either way), so it wastes a quarter of
+   the worlds at weight 1.
 7. Episode viewer in the client: saved training episodes opened with the
    file picker.
 8. ONNX Runtime Web in the browser, running exported models.
@@ -426,6 +436,14 @@ recording pipeline, the archive reader and behaviour cloning in the trainer.
   and steers off walls. Two identical deterministic bots on a symmetric map
   can mirror each other and never meet (map seed 1). Use a temperature or
   mixed opponents in training.
+- **Episodes still recording when a run stops are lost.** A sample episode
+  is the world's next whole match, so the checkpoint request at the last
+  iteration never finishes. Fine for long runs; shorten `match_seconds` to
+  see more.
+- **The env, not the GPU, limits training.** About 2,000 learner
+  decisions/s with 96 worlds; rollout about 3 s and update under 1 s per
+  iteration. Overlapping the next rollout with the update (two env halves)
+  would gain up to about 25 %.
 - **Watching depends on determinism.** The episode viewer requires the
   trainer to apply exactly what it records, which it does if every action
   goes through `World::step` commands.

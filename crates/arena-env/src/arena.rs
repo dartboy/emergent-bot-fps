@@ -31,6 +31,8 @@ pub struct EpisodeSummary {
     pub level_id: String,
     pub side: String,
     pub ticks: u64,
+    /// Each actor's policy source and temperature in this episode.
+    pub policies: Vec<crate::config::ActorSpec>,
     pub actors: Vec<ActorStats>,
 }
 
@@ -388,6 +390,14 @@ impl Arena {
             level_id,
             side,
             ticks: self.world.tick(),
+            policies: self
+                .bots
+                .iter()
+                .map(|b| crate::config::ActorSpec {
+                    policy: b.config.policy.name().into(),
+                    temperature: b.config.temperature,
+                })
+                .collect(),
             actors: self.stats.clone(),
         });
         if let Some(r) = self.recording.take() {

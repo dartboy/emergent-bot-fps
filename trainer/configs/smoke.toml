@@ -1,0 +1,19 @@
+# A few-minute run that exercises every part of the trainer: rollouts,
+# updates, checkpoints with ONNX export, and sample episodes.
+#
+#   uv run python -m fps_trainer.train configs/smoke.toml
+
+[run]
+name = "smoke"
+iterations = 12
+checkpoint_every = 6
+
+[ppo]
+rollout_steps = 64
+
+[record]
+every = 4
+
+[env]
+worlds = 16
+match_seconds = 10

@@ -1,9 +1,9 @@
 # The training program (docs/bot-plan.md, "The training program"): a separate,
 # headless Python process that drives the Rust environment (crates/arena-env)
-# and, from step 6, trains the network on the GPU with PyTorch.
+# and trains the network on the GPU with PyTorch.
 #
-#   uv sync                                   # create .venv, build arena-env
-#   uv run python scripts/smoke_env.py        # environment smoke test + throughput
+#   uv sync --system-certs                     # create .venv, build arena-env, CUDA torch
+#   uv run python -m fps_trainer.train configs/fragger.toml
 #
 # After changing Rust code uv rebuilds arena-env on the next `uv sync` or
 # `uv run` (see cache-keys in crates/arena-env/pyproject.toml).
@@ -15,6 +15,10 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
   "arena-env",
   "numpy>=2",
+  "torch>=2.14",
+  "onnx>=1.19",
+  "onnxscript>=0.5",
+  "onnxruntime>=1.23",
 ]
 
 [tool.uv]
@@ -22,3 +26,10 @@ package = false
 
 [tool.uv.sources]
 arena-env = { path = "../crates/arena-env" }
+torch = { index = "pytorch-cu130" }
+
+# CUDA 13.0 wheels (the RTX 5080 needs CUDA 12.8 or newer; driver 621 runs 13.x).
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true

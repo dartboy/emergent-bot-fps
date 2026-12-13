@@ -220,3 +220,21 @@ No simulation behaviour changed: still `sim-0.5.0`; every hash and sensor digest
 | Throughput | 96 worlds, 24 threads: about 2,800 learner decisions/s (140 bot-seconds/s), the same from Python. |
 | Exact floats | `serde_json` now has `float_roundtrip` (replay and arena-env). Without it, parsing jittered tuning values could be off by one bit and the replay diverged at tick 1. Browser recordings were unaffected (JavaScript parses exactly). |
 | Windows notes | uv needs `--system-certs` here (TLS is intercepted), and uv's managed Python must be installed from a normal terminal: the app's sandbox virtualises `%APPDATA%`. |
+
+## Trainer, 2026-12-13 (step 6 of `docs/bot-plan.md`)
+
+No simulation behaviour changed: still `sim-0.5.0`. `arena-env` gained two read-only things: episode summaries name each actor's policy (`policies`), and `spec` carries the state feature table and sensor constants for the manifest.
+
+| Topic | Decision |
+| --- | --- |
+| Stack | `trainer/fps_trainer` (config, model, train, export), CUDA PyTorch 2.14 (CUDA 13.0 wheels from the PyTorch index; the RTX 5080 needs 12.8 or newer, driver 621 runs 13), ONNX + onnxscript for export, ONNX Runtime to check exports. Configs are TOML (`tomllib`); unknown keys are refused. |
+| Network | CNN over the 10 vision planes (Nature-style, 3 convolutions to 256) and an MLP over the 52 state features (128), fused to 256, `GRUCell(256)`, linear logits and a value head. Logit biases start with a moderate move spread, small looks preferred and rare crouch, jump and reload. Small on purpose: the CPU sensor, not the GPU, is the bottleneck. |
+| Action scoring | `model.score` mirrors Rust's sampler (temperature, spread clamp, bin order). `scripts/check_sampling.py` compares it with thousands of real samples (frequencies, moments and E[log p] = −H). A mismatch would silently break PPO, so this is a test, not an assumption. |
+| Rollout shape | A [steps, slots] grid with a validity mask, not packed per-slot sequences: dead time is masked and the GRU state held, so shapes stay fixed and minibatches are whole slot sequences. The rollout (128 decisions, 6.4 s) is also the BPTT window. |
+| Rewards | A transition's reward is whatever arrives with that slot's next valid observation or `done`, so a kill scored just before dying still counts. Only `done` (match end) is terminal; a death is not, because the match goes on. At a rollout boundary a dead slot bootstraps from its last value and loses reward still owed to it (rare: only while dead across a boundary). |
+| Rollout storage | Vision is stored as its observation bytes (exact inverse of the decode) on the GPU: about 1.1 GB for 96 slots × 128 steps instead of 4.5 GB as floats. |
+| cuDNN | `cudnn.benchmark` is off: the number of valid rows changes every step and every minibatch, and re-tuning per shape made updates 6× slower (5.5 s to 0.85 s per iteration). |
+| Opponents | Each world draws its non-learning actor from `[[opponents]]` by weight after each match (it applies from the following match, because `set_policy` takes effect at the next episode). Past-checkpoint opponents (self-play pools) are not built: every external actor is a learner. |
+| Sample episodes | Requested every `record.every` iterations and at each checkpoint; the world's next whole match is recorded, so one file spans about `match_seconds × 20 / rollout_steps` iterations of learning (about 19 by default). The file name carries the requesting iteration. |
+| Export | `ExportPolicy` writes the GRU out in plain ops (portable to ONNX Runtime Web) with batch-one shapes and opset 18; each export is checked against PyTorch with ONNX Runtime (max error under 1e-4) before its manifest is written. |
+| Resume | `--resume` restores model, optimizer and counters; the environment seed then depends on the resume iteration so episodes are not replayed. |
