@@ -204,7 +204,7 @@ A pawn acts **only** on the `InputState` it is given once per 60 Hz tick.
 
 - `look_assist` is stored separately from human intent. It is not one of the 10 floats.
 - Mouse movement faster than the maximum turn rate is clipped, so a human can't exceed what a bot can output.
-- Sources that exist: **human** (keyboard/mouse and gamepad), **scripted** (static, strafe, strafe-crouch, strafe-jump) and **replay**. A **bot** source does not exist yet.
+- Sources that exist: **human** (keyboard/mouse and gamepad), **scripted** (static, strafe, strafe-crouch, strafe-jump) and **replay**. A **bot** source does not exist yet. On generated maps actor 1 is the opponent slot, driven by `world::opponent_controller()` (scripted strafe for now); the bot swaps in there.
 
 ### Controller support and aim assist
 
@@ -212,21 +212,37 @@ A pawn acts **only** on the `InputState` it is given once per 60 Hz tick.
 - Aim assist (controller only) slows the stick near a target, tracks the target's angular movement and pulls toward the chest.
 - It is limited by line of sight, distance (45 m, falloff from 20 m), stick input, a 120°/s cap, and a 1.3× strength while aiming.
 
-### Level (`crates/sim/src/level.rs`, `pickup.rs`)
+### Level (`crates/sim/src/level.rs`, `mapgen.rs`, `pickup.rs`)
 
-- A 40 × 40 m arena (`arena_v1`) with 5 m walls, built in code from boxes.
+A world is built from a `MapSpec` (`WorldConfig.map`): the playground or a generated map. The map seed is separate from the world seed (which still drives weapon spread and scripts).
+
+**Playground (`arena_v1`, the launch default)**
+
+- A 40 × 40 m arena with 5 m walls, built in code from boxes.
 - Cover: low wall, jumpable crate, tall wall, side wall, crawlspace (1.25 m clearance), raised platform with a 10° ramp.
 - Player spawn at (0, 0.05, 14). Five orange dummies, one or more per scripted mode. They don't shoot.
 - Three ammo crates that refill the reserve and reappear after 10 s.
-- Flat colours, hemisphere-plus-sun light, faint world-space grid, distance fog. No textures or shadows.
+
+**Generated 1v1 arenas (`gen_v1:<map seed hex>`)**
+
+- `mapgen::generate(map_seed)` is deterministic per seed and `MAPGEN_VERSION` (0.25 m grid, fixed ramp angles, the `MapGen` RNG stream, `libm`), identical on native and WASM.
+- Walled arena 40–80 m per side (depth, the spawn axis, ≥ width), symmetric by 180° rotation or a mirror across z = 0 (chosen per seed). Spawn A at z = depth/2 − 4 facing B, spawn B its image.
+- Kit: low walls (1 m), crates (1.25 m), full walls (2.5 m), pillars (3 m), platforms 0.75–1.5 m each with a 10/15/20° ramp (about 80 % of maps), a crawlspace with crouch_height + 0.15 clearance (about 70 %), an optional centre feature, symmetric ammo pairs plus an optional centre crate.
+- Every map passes validation: no spawn-to-spawn sightline (standing and crouched eyes, ±0.5 m fan), a 2 m clear radius and cover ≥ 1 m within 6 m of each spawn, at most 30 % open eye-height lanes along the spawn axis, and spawns and pickups reachable from both spawns on a 0.5 m walk grid (ramps, jumps up to 0.9 m, drops, crouch-only cells). Up to 32 attempts, then a fixed valid fallback layout.
+- The player takes side A or B; actor 1 (the opponent slot) stands on the other spawn. Deaths respawn at a pawn's own spawn after 2 s; rounds only change via New Map or the map settings.
+- The character body never steps up: anything above a ramp needs a jump.
+- `replay mapgen --seed S` prints a map and its ASCII top view; `--count N --start S` sweeps seeds.
+
+**Look:** flat colours, hemisphere-plus-sun light, faint world-space grid, distance fog. No textures or shadows.
 
 ### UI and tools
 
 - **HUD:** crosshair sized to the real spread cone, hitmarkers (white, yellow for headshot, red for kill), ammo, reload bar, health, damage vignette, REC indicator, toasts, death message, debug readout (F3).
 - **Menus:** pause, click-to-play, automatic pause on focus or pointer-lock loss, settings, controls rebinding.
 - **Settings (saved):** FOV, mouse/stick/ADS sensitivity, invert Y, crouch hold/toggle, aim assist, debug readout, deadzones, stick curve, raw mouse input, live adjust.
+- **Map (Settings, saved):** mode Playground / Procedural, seed (shown, typeable as decimal or 0x hex), side A / B / Random, New Map (random seed, new round, play). Locked while recording. A reload restores the last procedural map. The pause menu shows the current map id, seed and side.
 - **Dev panel (F1):** live sliders for every tuning value, named presets, copy as JSON, record button, respawn dummies, snapshot/restore/hash, bot vision view.
-- **Recording:** F5 or the dev panel records an `fps-recording-v1` replay (see `DECISIONS.md`).
+- **Recording:** F5 or the dev panel records an `fps-recording-v1` replay on the current map (see `DECISIONS.md`). The recording stores `map` (`{"kind":"generated","map_seed":"<decimal>","side":"A"}`, absent = arena) and `level_id`; `replay verify` rebuilds that map and refuses a recording whose level id this build would not reproduce.
 - **Testing:** self-damage key (K).
 
 Controls and rebinding are listed in `docs/browser.md`.

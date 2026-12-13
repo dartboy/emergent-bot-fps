@@ -4,6 +4,7 @@
 
 /// Version of the stream algorithm and derivation, recorded in manifests.
 pub const RNG_STREAM_VERSION: &str = "splitmix64-v1";
+// The map generator's version (`gen_v1`) lives with it: `crate::MAPGEN_VERSION`.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]

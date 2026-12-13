@@ -28,5 +28,8 @@ pub use pawn::{MoveState, Pawn, PawnKind};
 pub use tuning::{Tuning, PARAMS};
 pub use world::{ControllerSpec, Event, EventKind, Snapshot, World, WorldConfig, DT, TICK_RATE};
 
+pub use mapgen::MAPGEN_VERSION;
+
 /// Version of the simulation rules; bump when any behaviour changes.
-pub const SIM_VERSION: &str = "sim-0.2.0";
+/// 0.3.0: worlds are built from a `MapSpec` (arena or generated map).
+pub const SIM_VERSION: &str = "sim-0.3.0";

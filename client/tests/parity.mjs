@@ -9,7 +9,7 @@ import { initSync, Sim } from "../src/wasm/pkg/sim.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
-initSync({ module: readFileSync(path.join(here, "../src/wasm/pkg/sim_bg.wasm")) });
+const { memory: wasmMemory } = initSync({ module: readFileSync(path.join(here, "../src/wasm/pkg/sim_bg.wasm")) });
 
 let files = process.argv.slice(2);
 if (files.length === 0) {
@@ -20,7 +20,27 @@ if (files.length === 0) {
 let failed = 0;
 for (const file of files) {
   const rec = JSON.parse(readFileSync(file, "utf8"));
-  const sim = Sim.with_tuning(BigInt(rec.seed), JSON.stringify(rec.tuning));
+  // Recordings without a map are on the arena.
+  const sim = Sim.with_map(BigInt(rec.seed), JSON.stringify(rec.tuning), JSON.stringify(rec.map ?? { kind: "arena" }));
+  const level = JSON.parse(sim.level_info()).level_id;
+  if (rec.level_id && rec.level_id !== level) {
+    failed++;
+    console.log(`FAIL ${path.relative(root, file)}: recorded on ${rec.level_id}, wasm builds ${level}`);
+    sim.free();
+    continue;
+  }
+  // Generated maps: the WASM generator must build the native boxes exactly.
+  if (rec.level_boxes?.length) {
+    const ptr = sim.boxes_ptr(), len = sim.boxes_len();
+    const mem = new Float32Array(wasmMemory.buffer, ptr, len);
+    const at = rec.level_boxes.findIndex((v, i) => Math.fround(v) !== mem[i]);
+    if (len !== rec.level_boxes.length || at >= 0) {
+      failed++;
+      console.log(`FAIL ${path.relative(root, file)}: generated boxes differ (len ${len} vs ${rec.level_boxes.length}, first at ${at})`);
+      sim.free();
+      continue;
+    }
+  }
   const n = sim.actor_count();
   const cmd = new Float32Array(n * 10);
   const assist = new Float32Array(n * 2);

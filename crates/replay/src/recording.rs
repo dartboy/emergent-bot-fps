@@ -1,23 +1,26 @@
 //! Browser recordings (`fps-recording-v1`): the player's command and assist
 //! floats per tick plus the state hash after each tick, starting from a fresh
-//! populated arena with the recorded seed and tuning.
+//! populated world with the recorded seed, tuning and map (`map`, absent in
+//! older recordings = the arena).
 //!
 //! Used two ways: the browser's F5 recordings are rerun natively, and
 //! `gen-fixture` writes a native recording that `client/tests/parity.mjs`
 //! reruns through the WASM build. Same hashes on every tick = parity.
 
 use serde_json::{json, Value};
-use sim::{EventKind, Tuning, World, WorldConfig, INPUT_FLOATS};
+use sim::{EventKind, MapSpec, Tuning, World, WorldConfig, INPUT_FLOATS};
 
 pub struct Recording {
     pub seed: u64,
+    pub map: MapSpec,
+    pub level_id: Option<String>,
     pub tuning: Vec<(String, f64)>,
     pub commands: Vec<[f32; INPUT_FLOATS]>,
     pub assist: Vec<[f32; 2]>,
     pub hashes: Vec<String>,
 }
 
-fn world_for(seed: u64, tuning: &[(String, f64)]) -> World {
+fn world_for(seed: u64, tuning: &[(String, f64)], map: MapSpec) -> World {
     let mut t = Tuning::default();
     for (k, v) in tuning {
         t.set(k, *v);
@@ -25,8 +28,29 @@ fn world_for(seed: u64, tuning: &[(String, f64)]) -> World {
     World::new(WorldConfig {
         seed,
         tuning: t,
+        map,
         ..Default::default()
     })
+}
+
+/// The recording's `map` object; absent means the arena.
+fn parse_map(v: &Value) -> Result<MapSpec, String> {
+    if v.is_null() {
+        return Ok(MapSpec::Arena);
+    }
+    let kind = v["kind"].as_str().ok_or("map without kind")?;
+    // Accept the seed as a string (as written) or a JSON integer.
+    let seed = match &v["map_seed"] {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    };
+    MapSpec::from_parts(kind, seed.as_deref(), v["side"].as_str())
+}
+
+/// The recording's `map` as written: the seed is a string.
+pub fn map_json(map: MapSpec) -> Value {
+    serde_json::from_str(&map.to_json()).unwrap()
 }
 
 fn step(w: &mut World, cmd: &[f32; INPUT_FLOATS], assist: &[f32; 2]) -> String {
@@ -88,6 +112,8 @@ pub fn load(path: &str) -> Result<Recording, String> {
         .collect();
     Ok(Recording {
         seed: v["seed"].as_u64().ok_or("missing seed")?,
+        map: parse_map(&v["map"]).map_err(|e| format!("{path}: {e}"))?,
+        level_id: v["level_id"].as_str().map(str::to_string),
         tuning,
         commands,
         assist,
@@ -103,7 +129,17 @@ pub fn load(path: &str) -> Result<Recording, String> {
 /// Rerun a recording; Ok(ticks) when every tick's hash matches.
 pub fn verify(path: &str) -> Result<usize, String> {
     let r = load(path)?;
-    let mut w = world_for(r.seed, &r.tuning);
+    let mut w = world_for(r.seed, &r.tuning, r.map);
+    // The level id carries the generator version: a recording made with
+    // another generator must not replay on a different map.
+    if let Some(id) = &r.level_id {
+        if *id != w.level().id {
+            return Err(format!(
+                "{path}: recorded on level {id} but this build builds {}",
+                w.level().id
+            ));
+        }
+    }
     for (i, (c, a)) in r.commands.iter().zip(&r.assist).enumerate() {
         let h = step(&mut w, c, a);
         if r.hashes.get(i) != Some(&h) {
@@ -115,6 +151,23 @@ pub fn verify(path: &str) -> Result<usize, String> {
         }
     }
     Ok(r.commands.len())
+}
+
+/// Level boxes packed as the browser adapter packs them (f32: id, kind,
+/// flags, center, half, basis columns), so the WASM parity check can compare
+/// the generated geometry exactly. Empty for the arena.
+fn level_boxes(w: &World) -> Vec<f32> {
+    if w.level().generator.is_none() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for b in &w.level().boxes {
+        out.extend_from_slice(&[b.id as f32, b.kind as u8 as f32, b.flags as f32]);
+        for v in [b.center, b.half, b.basis.x, b.basis.y, b.basis.z] {
+            out.extend_from_slice(&[v.x as f32, v.y as f32, v.z as f32]);
+        }
+    }
+    out
 }
 
 /// SplitMix64-based generator for fixture commands (independent of sim streams).
@@ -136,9 +189,9 @@ impl Gen {
 }
 
 /// A recording that exercises movement, look, combat, deaths and assist.
-pub fn generate(ticks: usize, seed: u64) -> (Value, String) {
+pub fn generate(ticks: usize, seed: u64, map: MapSpec) -> (Value, String) {
     let tuning: Vec<(String, f64)> = Vec::new();
-    let mut w = world_for(seed, &tuning);
+    let mut w = world_for(seed, &tuning, map);
     let mut g = Gen(0xC0FFEE ^ seed);
     let (mut commands, mut assist, mut hashes) = (Vec::new(), Vec::new(), Vec::new());
     let mut seg_left = 0;
@@ -230,7 +283,9 @@ pub fn generate(ticks: usize, seed: u64) -> (Value, String) {
     let v = json!({
         "format": "fps-recording-v1",
         "sim_version": sim::SIM_VERSION,
-        "level_id": sim::level::ARENA_LEVEL_ID,
+        "level_id": w.level().id,
+        "map": map_json(map),
+        "level_boxes": level_boxes(&w),
         "seed": seed,
         "actors": w.pawns().len(),
         "tuning": serde_json::from_str::<Value>(&Tuning::default().to_json()).unwrap(),
@@ -252,5 +307,22 @@ mod tests {
         assert_eq!(verify(&format!("{dir}wasm_parity_v1.json")), Ok(3600));
         // Recorded in the browser (WASM, real frame timing and look preview).
         assert_eq!(verify(&format!("{dir}browser_session_v1.json")), Ok(180));
+        // Generated maps, one per symmetry.
+        assert_eq!(verify(&format!("{dir}gen_rotate_v1.json")), Ok(1800));
+        assert_eq!(verify(&format!("{dir}gen_mirror_v1.json")), Ok(1800));
+    }
+
+    #[test]
+    fn old_recordings_without_map_are_the_arena() {
+        assert_eq!(parse_map(&Value::Null), Ok(MapSpec::Arena));
+        let m = json!({"kind": "generated", "map_seed": "18446744073709551615", "side": "B"});
+        assert_eq!(
+            parse_map(&m),
+            Ok(MapSpec::Generated {
+                map_seed: u64::MAX,
+                player_side: sim::Side::B
+            })
+        );
+        assert_eq!(parse_map(&map_json(MapSpec::Arena)), Ok(MapSpec::Arena));
     }
 }

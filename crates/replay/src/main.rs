@@ -6,8 +6,9 @@
 //!       Print tuning defaults, ranges and steps as JSON.
 //!   replay verify FILE...
 //!       Rerun browser recordings (fps-recording-v1) and check every tick's hash.
-//!   replay gen-fixture [--out FILE] [--ticks N] [--seed S]
-//!       Write the native recording used by the native/WASM parity check.
+//!   replay gen-fixture [--out FILE] [--ticks N] [--seed S] [--map-seed M [--side A|B]]
+//!       Write a native recording for the native/WASM parity check (arena,
+//!       or the generated map M).
 //!   replay mapgen --seed S
 //!       Print a generated map's parameters, attempts and an ASCII top view.
 //!   replay mapgen --count N [--start S]
@@ -58,7 +59,14 @@ fn main() {
             let out = opt("--out").unwrap_or_else(|| "fixtures/parity/wasm_parity_v1.json".into());
             let ticks = opt("--ticks").and_then(|s| s.parse().ok()).unwrap_or(3600);
             let seed = opt("--seed").and_then(|s| s.parse().ok()).unwrap_or(7);
-            let (v, summary) = recording::generate(ticks, seed);
+            let map = match opt("--map-seed") {
+                Some(m) => {
+                    sim::MapSpec::from_parts("generated", Some(&m), opt("--side").as_deref())
+                        .expect("--map-seed: decimal or 0x hex, --side A|B")
+                }
+                None => sim::MapSpec::Arena,
+            };
+            let (v, summary) = recording::generate(ticks, seed, map);
             if let Some(dir) = std::path::Path::new(&out).parent() {
                 std::fs::create_dir_all(dir).expect("create fixture dir");
             }

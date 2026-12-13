@@ -72,3 +72,36 @@ source of truth for behaviour.
 | Behaviour | The Rust sim in this repository is the source of truth for game behaviour. There is no external reference to match, so movement, camera and weapon feel may change freely. |
 | When behaviour changes | Bump `SIM_VERSION`, regenerate the parity fixtures and update the game specification in `rebuild.md`. |
 | Guards | Determinism, movement and pickup tests, plus native/WASM parity over `fixtures/parity`. |
+
+## Procedural maps, 2026-12-12 (`sim-0.3.0`, `gen_v1`)
+
+Agreed with the user (spec: `docs/procedural-map-plan.md`):
+
+| Topic | Decision |
+| --- | --- |
+| Map style | Arena blockout: one open walled arena with generated cover, crates, walls, pillars, platforms with ramps and crawlspaces. |
+| Symmetry | Chosen per seed: 180° rotation about the centre or mirror across z = 0. |
+| Size | 40–80 m per side in 4 m steps; depth (the spawn axis) ≥ width. |
+| Contents | Outer walls and symmetric ammo always; verticality on most maps (~80 %), a crawlspace on most (~70 %). |
+| Seeds | Same map seed + `MAPGEN_VERSION` = identical map, native and WASM. Shown and typeable in Settings. The map seed is separate from the world seed. |
+| Validation | No spawn-to-spawn line of sight, spawns and pickups reachable from both spawns, cover near each spawn. No bot nav data. |
+| Rounds | New Map (or changing the map settings) resets the world; nothing else ends a round. Deaths keep the 2 s respawn at the pawn's own spawn. |
+| Opponent | Actor 1 is the opponent slot: a scripted Strafe dummy on the other spawn via `world::opponent_controller()` until the bot exists. |
+| Sides | A / B / Random; Random is resolved at round start and the resolved side is what recordings store. |
+| Default | The playground (`arena_v1`) stays the launch default. |
+
+Implementer's calls:
+
+| Topic | Decision |
+| --- | --- |
+| Step-up | The body never steps up (Godot-style move-and-slide, no step logic). Verified by `low_platforms_need_a_jump`: walking into a 0.75 m platform edge stays on the floor, a jump gets on. Validation therefore treats every rise above 0.3 m between walk cells as a jump (≤ 0.9 m), and platforms above that are ramp-only. No crate staircases. |
+| Generator tuning source | Movement limits come from `Tuning::default()`, not live tuning, so dev-panel changes never change a seed's map. Changing those defaults changes maps: bump `MAPGEN_VERSION` (`generator_output_is_pinned` fails as a reminder). |
+| Open-lane rule | Reject when more than 30 % of eye-height lanes along the spawn axis (every 2 m, skipping the strips beside the side walls) run wall to wall (`MapGenParams::max_open_lane_fraction`). A repair step first breaks up the widest open run with a tall piece, and another closes a remaining spawn-to-spawn sightline with a wall on that line. Without repairs mirror maps (whose pieces stack on the same lanes) were rejected far more, skewing symmetry to 94 % rotation; with them it is ~50/50. |
+| Placement | Exact rectangle gaps (1.5 m between pieces and from the walls) instead of an occupancy grid; groups (platform + ramp, crawlspace roof + walls) may touch internally. Crates are 1.25 m (0.25 m grid). Ramps start 0.5 m under the floor so the low end has no lip; their centres follow from trig and are not on the grid. |
+| Reload | A reload restores the last procedural map (mode, seed and side persist in `fps.settings.v1`). |
+| Side change | Changing the side on a procedural map restarts the round on the same seed. |
+| Level info | `Sim.layout()` is static, so a world's own level is reported by `Sim.level_info()` (`level_id`, `map`, `symmetry`, `generator_attempts`, `fallback`, size); `layout().level_id` stays the default level. |
+| Recordings | `map` holds the spec with the seed as a decimal string; recordings without it are the arena. `replay verify` and `parity.mjs` refuse a recording whose `level_id` this build does not produce (generator version guard). |
+| State hash | Unchanged: it covers the level id (which includes the map seed) and box count, so arena hashes are identical to `sim-0.2.0`. |
+| Fixtures | Arena fixtures untouched (they still say `sim-0.2.0`; verify warns and passes). New `gen_rotate_v1.json` (map seed 1, side A) and `gen_mirror_v1.json` (map seed 9, side B), 1800 ticks each, with packed level boxes compared exactly in WASM. |
+| Measured | 1000-seed sweep: 0 fallbacks, 5.8 % of attempts rejected, worst 2.9 ms native; in WASM (Node, release) 1.3 ms mean and under 6 ms worst including world construction. |

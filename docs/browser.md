@@ -13,10 +13,29 @@ npm run parity   # release WASM, then native/WASM parity over fixtures/parity
 Native side:
 
 ```
-cargo test --workspace                        # includes both parity fixtures natively
+cargo test --workspace                        # includes every parity fixture natively
 cargo run --release -p replay -- verify recordings/*.json
 cargo run --release -p replay -- gen-fixture  # regenerate fixtures/parity/wasm_parity_v1.json
+cargo run --release -p replay -- mapgen --seed 42      # one generated map: parameters + ASCII top view
+cargo run --release -p replay -- mapgen --count 1000   # sweep: rejections, fallbacks, worst time
 ```
+
+Generated-map fixtures: `gen-fixture --map-seed M --side A|B` (the checked-in
+ones are `gen_rotate_v1.json`, map seed 1 side A, and `gen_mirror_v1.json`, map
+seed 9 side B, both `--ticks 1800 --seed 7`). They also carry the packed level
+boxes, which `parity.mjs` compares exactly against the WASM generator.
+
+## Maps
+
+Settings → **Map**: **Playground** is `arena_v1` with its five dummies (the
+default on a fresh install). **Procedural** builds a symmetric 1v1 arena from a
+64-bit seed with a strafing dummy on the other spawn. Type a seed (decimal or
+`0x` hex) and press Apply or Enter to replay a map; **Side** picks A, B or
+Random (resolved when the round starts, and recorded). **New Map** rolls a new
+seed and starts playing. Changing mode or side, applying a seed or New Map
+starts a fresh round (everyone respawns, ammo and pickups reset). The map
+controls are locked while recording. A reload restores the last procedural map.
+`window.__game.map` reports the current spec and level info.
 
 ## Controls
 
