@@ -70,6 +70,22 @@ tuning! {
     slide_max_time: 1.0, 0.2, 3.0, 0.05, "Crouch";
     slide_cooldown: 0.4, 0.0, 2.0, 0.05, "Crouch";
     slide_steer: 2.0, 0.0, 20.0, 0.5, "Crouch";
+    // Traversal: heights are measured from the feet when jump is pressed (or
+    // held), so a jump or a raised floor extends the reach.
+    traversal_min_height: 0.35, 0.1, 1.0, 0.05, "Traversal";
+    vault_max_height: 1.2, 0.3, 2.0, 0.05, "Traversal";
+    vault_max_depth: 0.5, 0.1, 1.5, 0.05, "Traversal";
+    mantle_max_height: 1.6, 0.5, 2.5, 0.05, "Traversal";
+    climb_max_height: 2.2, 0.5, 3.5, 0.05, "Traversal";
+    traversal_reach: 0.6, 0.1, 1.5, 0.05, "Traversal";
+    traversal_max_angle: 50.0, 5.0, 89.0, 1.0, "Traversal";
+    traversal_hold_time: 0.2, 0.0, 1.0, 0.01, "Traversal";
+    traversal_clearance: 0.06, 0.0, 0.5, 0.01, "Traversal";
+    vault_time: 0.35, 0.1, 1.5, 0.01, "Traversal";
+    mantle_time: 0.45, 0.1, 2.0, 0.01, "Traversal";
+    climb_time: 0.8, 0.2, 3.0, 0.01, "Traversal";
+    vault_min_exit_speed: 5.0, 0.0, 12.0, 0.1, "Traversal";
+    mantle_exit_speed: 5.0, 0.0, 10.0, 0.1, "Traversal";
     // Camera
     max_turn_rate: 1080.0, 180.0, 3600.0, 10.0, "Camera";
     sprint_fov_add: 6.0, 0.0, 20.0, 0.5, "Camera";
@@ -79,6 +95,7 @@ tuning! {
     head_bob_amount: 0.035, 0.0, 0.15, 0.005, "Camera";
     head_bob_freq: 1.8, 0.5, 4.0, 0.05, "Camera";
     land_dip_scale: 0.012, 0.0, 0.05, 0.001, "Camera";
+    traversal_cam_scale: 1.0, 0.0, 3.0, 0.05, "Camera";
     stick_look_rate: 200.0, 30.0, 600.0, 5.0, "Camera";
     stick_pitch_ratio: 0.7, 0.2, 1.5, 0.05, "Camera";
     // Gun

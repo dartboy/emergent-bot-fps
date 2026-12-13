@@ -16,6 +16,7 @@ pub mod math;
 pub mod pawn;
 pub mod pickup;
 pub mod rng;
+pub mod traversal;
 pub mod tuning;
 pub mod vision;
 pub mod weapon;
@@ -32,4 +33,6 @@ pub use mapgen::MAPGEN_VERSION;
 
 /// Version of the simulation rules; bump when any behaviour changes.
 /// 0.3.0: worlds are built from a `MapSpec` (arena or generated map).
-pub const SIM_VERSION: &str = "sim-0.3.0";
+/// 0.4.0: vault, mantle and climb on the jump input; `no_mantle` boxes;
+/// playground traversal corner; generator `gen_v2` (vault rails).
+pub const SIM_VERSION: &str = "sim-0.4.0";

@@ -61,6 +61,7 @@ impl Pickup {
             convex_radius: 0.0,
             kind: crate::level::SurfaceKind::Cover,
             flags: crate::level::flags::INTERACTABLE,
+            no_mantle: true,
         }
     }
 

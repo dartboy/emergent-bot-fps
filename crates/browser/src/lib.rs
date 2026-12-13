@@ -70,6 +70,9 @@ pub const MOVE_STATES: &[&str] = &[
     "slide",
     "dead",
     "crouch_sprint",
+    "vault",
+    "mantle",
+    "climb",
 ];
 pub const EVENT_STRIDE: usize = 12;
 /// Event types (index = type id). Payload p0..p9 per type in `layout()`.
@@ -91,6 +94,7 @@ pub const EVENT_TYPES: &[(&str, &str)] = &[
     ("reload_finished", ""),
     ("picked_up", "pickup,kind"),
     ("pickup_respawned", "pickup"),
+    ("traversal_started", "kind"),
 ];
 /// Pickup record: id, kind (0 = ammo), base xyz, half extents xyz, active,
 /// seconds until it reappears (0 while active).
@@ -603,6 +607,10 @@ impl Sim {
                     r[0] = 13.0;
                     r[2] = pickup as f32;
                 }
+                EventKind::TraversalStarted { kind } => {
+                    r[0] = 14.0;
+                    r[2] = kind as u8 as f32;
+                }
             }
             self.events.extend_from_slice(&r);
         }
@@ -617,7 +625,7 @@ mod tests {
     fn layout_is_consistent() {
         let s = Sim::new(1);
         assert_eq!(s.pawns_len(), 6 * PAWN_FIELDS.len());
-        assert_eq!(s.boxes_len(), 14 * BOX_FIELDS.len());
+        assert_eq!(s.boxes_len(), 20 * BOX_FIELDS.len());
         let l = Sim::layout();
         assert!(l.starts_with("{\"version\":2"));
         assert_eq!(s.pickups_len(), 3 * PICKUP_FIELDS.len());
@@ -645,7 +653,7 @@ mod tests {
         assert_eq!(s.actor_count(), 2);
         let info = s.level_info();
         assert!(
-            info.contains(r#""level_id":"gen_v1:ffffffffffffffff""#),
+            info.contains(r#""level_id":"gen_v2:ffffffffffffffff""#),
             "{info}"
         );
         assert!(

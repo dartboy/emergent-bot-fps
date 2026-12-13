@@ -104,7 +104,7 @@ The order is a suggestion. Each step should end with something testable.
 - **Behaviour is defined here.** The code is the source of truth for how the game plays. When you change it, update the game specification in `rebuild.md`.
 - **Contract versions:**
   - layout `Sim.layout().version` (2) is checked by `client/src/sim.ts`
-  - the observation format is `vision::OBSERVATION_FORMAT` (2) and is also in the layout
+  - the observation format is `vision::OBSERVATION_FORMAT` (3) and is also in the layout
   - Bump the right one, and update `rebuild.md` and `DECISIONS.md`, whenever a byte changes meaning.
 - **Tests:**
 

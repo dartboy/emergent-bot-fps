@@ -344,6 +344,7 @@ mod tests {
             convex_radius: 0.0,
             kind: SurfaceKind::Cover,
             flags: 0,
+            no_mantle: false,
         }
     }
 

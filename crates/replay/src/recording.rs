@@ -199,7 +199,7 @@ pub fn generate(ticks: usize, seed: u64, map: MapSpec) -> (Value, String) {
     let mut seg_len = 0;
     let mut seg = [0.0f32; INPUT_FLOATS];
     let mut seg_assist = [0.0f32; 2];
-    let (mut fired, mut hits, mut kills, mut jumps, mut slides) = (0, 0, 0, 0, 0);
+    let (mut fired, mut hits, mut kills, mut jumps, mut slides, mut traversals) = (0, 0, 0, 0, 0, 0);
     for t in 0..ticks {
         if seg_left == 0 {
             seg_left = 10 + (g.next() % 80) as usize;
@@ -269,6 +269,7 @@ pub fn generate(ticks: usize, seed: u64, map: MapSpec) -> (Value, String) {
                 }
                 EventKind::Jumped if e.actor == 0 => jumps += 1,
                 EventKind::SlideStarted if e.actor == 0 => slides += 1,
+                EventKind::TraversalStarted { .. } if e.actor == 0 => traversals += 1,
                 _ => {}
             }
         }
@@ -278,13 +279,131 @@ pub fn generate(ticks: usize, seed: u64, map: MapSpec) -> (Value, String) {
         let _ = t;
     }
     let summary = format!(
-        "{ticks} ticks: {fired} shots, {hits} hits, {kills} kills, {jumps} jumps, {slides} slides"
+        "{ticks} ticks: {fired} shots, {hits} hits, {kills} kills, {jumps} jumps, {slides} slides, {traversals} traversals"
     );
     let v = json!({
         "format": "fps-recording-v1",
         "sim_version": sim::SIM_VERSION,
         "level_id": w.level().id,
         "map": map_json(map),
+        "level_boxes": level_boxes(&w),
+        "seed": seed,
+        "actors": w.pawns().len(),
+        "tuning": serde_json::from_str::<Value>(&Tuning::default().to_json()).unwrap(),
+        "commands": commands,
+        "assist": assist,
+        "hashes": hashes,
+        "summary": summary,
+    });
+    (v, summary)
+}
+
+/// One step of the scripted traversal route.
+#[derive(Clone, Copy)]
+enum Route {
+    /// Walk to (x, z) on the floor or a top.
+    Go(f64, f64),
+    /// Turn to a yaw (radians).
+    Face(f64),
+    /// Walk forward at 0.6 holding jump for this many ticks.
+    Press(usize),
+    /// Walk forward at full speed for this many ticks.
+    Walk(usize),
+    Wait(usize),
+}
+
+/// The playground's traversal corner, every move once or more, recorded on
+/// the arena so the native/WASM parity check covers traversal paths: vault
+/// the rail both ways, mantle the ledge, climb the 2 m block, mantle the step
+/// then the 2.6 m wall above it, hold-grab the 2.6 m wall from the floor and
+/// jump at the no_mantle block.
+pub fn generate_traversal(seed: u64) -> (Value, String) {
+    use std::f64::consts::FRAC_PI_2;
+    use Route::*;
+    const EAST: f64 = -FRAC_PI_2;
+    const WEST: f64 = FRAC_PI_2;
+    let route = [
+        Go(13.0, 18.0), Go(15.2, 18.0), Face(EAST), Press(3), Wait(60),
+        Go(16.9, 18.0), Face(WEST), Press(3), Wait(60),
+        Go(13.0, 14.5), Go(15.2, 14.5), Face(EAST), Press(3), Wait(45), Walk(40),
+        Go(19.2, 11.0), Go(18.75, 11.0), Face(WEST), Press(3), Wait(80), Walk(40),
+        Go(13.0, 11.0), Go(13.0, 7.0), Go(13.3, 7.0), Face(EAST), Press(3), Wait(45),
+        Go(15.4, 7.0), Face(EAST), Press(3), Wait(60), Walk(40),
+        Go(19.0, 3.0), Go(18.9, 3.0), Face(WEST), Press(20), Wait(60),
+        Go(19.0, 7.0), Go(18.9, 7.0), Face(WEST), Press(45), Wait(60),
+    ];
+    let tuning: Vec<(String, f64)> = Vec::new();
+    let mut w = world_for(seed, &tuning, MapSpec::Arena);
+    let (mut commands, mut assist, mut hashes) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut kinds, mut jumps) = (Vec::new(), 0);
+    let none = [0.0f32; 2];
+    let turn = |want: f64, yaw: f64| -> f32 {
+        let err = sim::math::wrapf(want - yaw, -std::f64::consts::PI, std::f64::consts::PI);
+        // look.x is a fraction of 18 degrees per tick; positive turns right.
+        (-err.to_degrees() / 18.0).clamp(-1.0, 1.0) as f32
+    };
+    for step_ in route {
+        let mut n = 0usize;
+        loop {
+            let me = w.pawn(0);
+            let (pos, yaw) = (me.position(), me.yaw);
+            let mut c = [0.0f32; INPUT_FLOATS];
+            let done = match step_ {
+                Go(x, z) => {
+                    let d = sim::Vec3::new(x - pos.x, 0.0, z - pos.z);
+                    if d.length() < 0.2 || n >= 400 {
+                        true
+                    } else {
+                        let want = (-d.x).atan2(-d.z);
+                        c[2] = turn(want, yaw);
+                        let err = sim::math::wrapf(want - yaw, -std::f64::consts::PI, std::f64::consts::PI);
+                        c[1] = if err.abs() < 0.5 { (d.length() as f32 * 2.0).min(1.0) } else { 0.0 };
+                        false
+                    }
+                }
+                Face(want) => {
+                    c[2] = turn(want, yaw);
+                    sim::math::wrapf(want - yaw, -std::f64::consts::PI, std::f64::consts::PI).abs() < 1e-3
+                        || n >= 60
+                }
+                Press(k) => {
+                    c[1] = 0.6;
+                    c[6] = 1.0;
+                    n >= k
+                }
+                Walk(k) => {
+                    c[1] = 1.0;
+                    n >= k
+                }
+                Wait(k) => n >= k,
+            };
+            if done {
+                if std::env::var_os("TRAVERSAL_TRACE").is_some() {
+                    eprintln!("{} done after {n}: {:.2?} on_floor={}", commands.len(), pos, me.is_on_floor());
+                }
+                break;
+            }
+            let h = step(&mut w, &c, &none);
+            for e in w.events() {
+                match e.kind {
+                    EventKind::TraversalStarted { kind } if e.actor == 0 => kinds.push(kind.as_str()),
+                    EventKind::Jumped if e.actor == 0 => jumps += 1,
+                    _ => {}
+                }
+            }
+            commands.push(c.to_vec());
+            assist.push(none.to_vec());
+            hashes.push(h);
+            n += 1;
+        }
+    }
+    let ticks = commands.len();
+    let summary = format!("{ticks} ticks: {jumps} jumps, traversals [{}]", kinds.join(", "));
+    let v = json!({
+        "format": "fps-recording-v1",
+        "sim_version": sim::SIM_VERSION,
+        "level_id": w.level().id,
+        "map": map_json(MapSpec::Arena),
         "level_boxes": level_boxes(&w),
         "seed": seed,
         "actors": w.pawns().len(),
@@ -306,10 +425,12 @@ mod tests {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/parity/");
         assert_eq!(verify(&format!("{dir}wasm_parity_v1.json")), Ok(3600));
         // Recorded in the browser (WASM, real frame timing and look preview).
-        assert_eq!(verify(&format!("{dir}browser_session_v1.json")), Ok(180));
+        assert_eq!(verify(&format!("{dir}browser_session_v1.json")), Ok(237));
         // Generated maps, one per symmetry.
         assert_eq!(verify(&format!("{dir}gen_rotate_v1.json")), Ok(1800));
         assert_eq!(verify(&format!("{dir}gen_mirror_v1.json")), Ok(1800));
+        // Scripted route through the playground's traversal corner.
+        assert!(verify(&format!("{dir}traversal_v1.json")).is_ok_and(|n| n > 1000));
     }
 
     #[test]

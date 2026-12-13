@@ -8,6 +8,7 @@ use crate::input::InputState;
 use crate::level::ScriptMode;
 use crate::math::{clamp, deg_to_rad, lerp, move_toward, wrapf, Vec3, PI};
 use crate::rng::Rng;
+use crate::traversal::{self, Probe, Traversal, TraversalKind};
 use crate::tuning::Tuning;
 use crate::weapon::Weapon;
 use crate::world::{Event, EventKind};
@@ -38,6 +39,9 @@ pub enum MoveState {
     Dead = 6,
     /// Crouched with sprint held: `crouch_sprint_speed` instead of `crouch_speed`.
     CrouchSprint = 7,
+    Vault = 8,
+    Mantle = 9,
+    Climb = 10,
 }
 
 impl MoveState {
@@ -51,6 +55,9 @@ impl MoveState {
             MoveState::Slide => "slide",
             MoveState::Dead => "dead",
             MoveState::CrouchSprint => "crouch_sprint",
+            MoveState::Vault => "vault",
+            MoveState::Mantle => "mantle",
+            MoveState::Climb => "climb",
         }
     }
 }
@@ -145,6 +152,10 @@ pub struct Pawn {
     pub jump_buffer: f64,
     pub was_on_floor: bool,
     pub air_time: f64,
+    /// Seconds jump has been held without a release (0 when up).
+    pub jump_held: f64,
+    /// Vault, mantle or climb in progress; normal movement is suspended.
+    pub traversal: Option<Traversal>,
 
     pub health: f64,
     pub max_health: f64,
@@ -206,6 +217,8 @@ impl Pawn {
             jump_buffer: 0.0,
             was_on_floor: true,
             air_time: 0.0,
+            jump_held: 0.0,
+            traversal: None,
             health: max_health,
             max_health,
             dead: false,
@@ -256,6 +269,12 @@ impl Pawn {
     pub fn movement_state(&self) -> MoveState {
         if self.dead {
             MoveState::Dead
+        } else if let Some(tr) = &self.traversal {
+            match tr.kind {
+                TraversalKind::Vault => MoveState::Vault,
+                TraversalKind::Mantle => MoveState::Mantle,
+                TraversalKind::Climb => MoveState::Climb,
+            }
         } else if self.is_sliding {
             MoveState::Slide
         } else if !self.is_on_floor() {
@@ -273,6 +292,10 @@ impl Pawn {
         } else {
             MoveState::Idle
         }
+    }
+
+    pub fn is_traversing(&self) -> bool {
+        self.traversal.is_some()
     }
 
     pub fn apply_look_deg(&mut self, dx: f64, dy: f64) {
@@ -327,6 +350,22 @@ impl Pawn {
             self.jump_buffer = t.jump_buffer_time;
         } else {
             self.jump_buffer = (self.jump_buffer - dt).max(0.0);
+        }
+        self.jump_held = if s.jump { self.jump_held + dt } else { 0.0 };
+
+        if self.traversal.is_some() {
+            self.step_traversal(s, scene, t, dt, events);
+            return;
+        }
+        // Traversal shares the jump input: a press (buffered, so it also
+        // catches a ledge just after a mid-air press), or jump held past
+        // `traversal_hold_time`. A tap released earlier never grabs.
+        let wants_traversal = (self.jump_buffer > 0.0
+            || (s.jump && self.jump_held >= t.traversal_hold_time))
+            && s.move_y > -0.3;
+        if wants_traversal && self.try_traversal(scene, t, events) {
+            self.step_traversal(s, scene, t, dt, events);
+            return;
         }
 
         let v = self.body.velocity;
@@ -473,6 +512,100 @@ impl Pawn {
         self.was_on_floor = now_floor;
     }
 
+    /// Plan a traversal from the current pose; on success it starts now.
+    fn try_traversal(&mut self, scene: &Scene, t: &Tuning, events: &mut Vec<Event>) -> bool {
+        let probe = Probe {
+            feet: self.body.position,
+            height: self.height(),
+            forward: Vec3::new(0.0, 0.0, -1.0).rotated_y(self.yaw),
+            velocity: self.body.velocity,
+            crouch_height: t.crouch_height.min(t.stand_height),
+            stand_height: t.stand_height,
+        };
+        let Some(plan) = traversal::detect(&probe, scene, t) else {
+            return false;
+        };
+        self.jump_buffer = 0.0;
+        self.coyote = 0.0;
+        self.is_sliding = false;
+        self.is_sprinting = false;
+        self.is_crouch_sprinting = false;
+        self.sprint_airborne = false;
+        self.body.shape.height = plan.capsule_height;
+        self.traversal = Some(plan);
+        events.push(Event {
+            actor: self.id,
+            kind: EventKind::TraversalStarted { kind: plan.kind },
+        });
+        true
+    }
+
+    /// Advance the traversal path one tick. Physics is suspended: the
+    /// capsule is placed on the path, which is checked again each tick (a
+    /// pawn may have stepped into it). Blocked, it drops into free fall.
+    fn step_traversal(
+        &mut self,
+        s: &InputState,
+        scene: &Scene,
+        t: &Tuning,
+        dt: f64,
+        events: &mut Vec<Event>,
+    ) {
+        let Some(mut tr) = self.traversal else {
+            return;
+        };
+        tr.elapsed += dt;
+        let u = tr.progress();
+        let target = tr.point(u);
+        let prev = self.body.position;
+        if scene.intersects(tr.check_shape(), target + Vec3::UP * 0.005) {
+            self.traversal = None;
+            self.body.velocity = Vec3::ZERO;
+            self.body.state = Default::default();
+            self.was_on_floor = false;
+            return;
+        }
+        self.body.position = target;
+        self.body.velocity = (target - prev) / dt;
+        self.body.state = Default::default();
+        self.traversal = Some(tr);
+        if u < 1.0 {
+            return;
+        }
+
+        // Finished: hand back to physics. A vault keeps its forward speed and
+        // falls from the top; a mantle or climb ends on the floor, moving on
+        // only as far as forward input asks.
+        self.traversal = None;
+        let stand = t.stand_height;
+        let crouch_h = t.crouch_height.min(stand);
+        self.crouch_amount = if stand - crouch_h > 1e-6 {
+            clamp((stand - self.height()) / (stand - crouch_h), 0.0, 1.0)
+        } else {
+            0.0
+        };
+        let v = match tr.kind {
+            TraversalKind::Vault => tr.dir * tr.exit_speed,
+            _ => {
+                let wish = Vec3::new(s.move_x, 0.0, -s.move_y).rotated_y(self.yaw);
+                tr.dir * (t.mantle_exit_speed * clamp(wish.dot(tr.dir), 0.0, 1.0))
+                    + Vec3::UP * -2.0
+            }
+        };
+        self.body.velocity = v;
+        self.body.move_and_slide(scene, dt);
+        let now_floor = self.is_on_floor();
+        if now_floor {
+            self.body.velocity.y = self.body.velocity.y.min(0.0);
+            self.air_time = 0.0;
+            events.push(Event {
+                actor: self.id,
+                kind: EventKind::Landed { impact_speed: 0.0 },
+            });
+        }
+        self.was_on_floor = now_floor;
+    }
+
     fn target_speed(&self, t: &Tuning) -> f64 {
         let mut speed = if self.is_sprinting {
             t.sprint_speed
@@ -544,6 +677,8 @@ impl Pawn {
 
     pub(crate) fn die(&mut self, tick: u64, tuning: &Tuning, dt: f64) {
         self.dead = true;
+        self.traversal = None;
+        self.jump_held = 0.0;
         self.is_sliding = false;
         self.is_sprinting = false;
         self.is_crouch_sprinting = false;
@@ -556,6 +691,7 @@ impl Pawn {
 
     pub(crate) fn respawn(&mut self, tuning: &Tuning) {
         self.dead = false;
+        self.traversal = None;
         self.respawn_tick = None;
         self.body.position = self.spawn_pos;
         self.yaw = self.spawn_yaw;

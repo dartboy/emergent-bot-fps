@@ -13,7 +13,7 @@ import { MapChoice, describeMap, randomSeed, resolveMap } from "./maps";
 import { Menus } from "./menus";
 import { Renderer } from "./renderer";
 import { onSettingsChanged, setSetting, settings } from "./settings";
-import { ARENA_MAP, EV, FLAG, MapSpec, P, PK, SimHost } from "./sim";
+import { ARENA_MAP, EV, FLAG, MapSpec, P, PK, SimHost, TRAVERSAL_MOVE_STATES } from "./sim";
 import { Viewmodel } from "./viewmodel";
 
 const DT = 1 / 60;
@@ -21,7 +21,9 @@ const DT = 1 / 60;
 const MAX_CATCHUP = 5;
 const PITCH_LIMIT = 89 * DEG;
 const PLAYER = 0;
-const MOVE_STATES = ["idle", "walk", "sprint", "crouch", "air", "slide", "dead", "crouch_sprint"];
+const MOVE_STATES = [
+  "idle", "walk", "sprint", "crouch", "air", "slide", "dead", "crouch_sprint", "vault", "mantle", "climb",
+];
 
 interface Recording {
   format: "fps-recording-v1";
@@ -350,6 +352,9 @@ async function main() {
         case EV.landed:
           if (actor === PLAYER) cam.landed(ev[i + 2], tun as never);
           break;
+        case EV.traversal_started:
+          if (actor === PLAYER) cam.traversal(ev[i + 2], tun as never);
+          break;
         case EV.fired: {
           const to: Vec3 = [ev[i + 5], ev[i + 6], ev[i + 7]];
           const n: Vec3 = [ev[i + 8], ev[i + 9], ev[i + 10]];
@@ -480,6 +485,7 @@ async function main() {
     const flags = pf(PLAYER, P.flags);
     const has = (f: number) => (flags & f) !== 0;
     const ads = pf(PLAYER, P.ads_amount);
+    const traversing = (TRAVERSAL_MOVE_STATES as readonly number[]).includes(pf(PLAYER, P.move_state));
 
     const aspect = renderer.resize();
     cam.update(
@@ -517,6 +523,7 @@ async function main() {
       sprinting: has(FLAG.sprinting),
       reloading: has(FLAG.reloading),
       reloadProgress: pf(PLAYER, P.reload_progress),
+      traversing,
     });
     if (playing) fx.update(dt);
 

@@ -33,7 +33,7 @@ fn generation_is_deterministic() {
         let a = mapgen::generate(seed);
         let b = mapgen::generate(seed);
         assert_eq!(a, b, "seed {seed}");
-        assert_eq!(a.id, format!("gen_v1:{seed:016x}"));
+        assert_eq!(a.id, format!("gen_v2:{seed:016x}"));
     }
     assert_ne!(mapgen::generate(1).boxes, mapgen::generate(2).boxes);
 }
@@ -344,13 +344,13 @@ fn generator_output_is_pinned() {
         .iter()
         .map(|&s| format!("{:016x}", map_fingerprint(&mapgen::generate(s))))
         .collect();
-    assert_eq!(mapgen::MAPGEN_VERSION, "gen_v1");
+    assert_eq!(mapgen::MAPGEN_VERSION, "gen_v2");
     assert_eq!(
         got,
         [
             "2c80a5ea405f958f",
-            "b40babe59f430fe6",
-            "067fe60e549e9f9a",
+            "0ad2399fe5174322",
+            "391c0da1f6ef23f6",
             "8976980d5e8077ef"
         ],
         "generator output changed"

@@ -73,6 +73,13 @@ the floor at a sprint (sprint jump or running off a ledge). A walking jump never
 slides. Crouch sprint moves at `crouch_sprint_speed` (Dev → Movement, default
 5.0 = walk speed) under the same gates as sprint (no ADS, not firing).
 
+Vault, mantle and climb use the jump key. Press jump facing a ledge or rail
+within reach, or press again (or keep holding jump) in the air near one. A
+quick tap at a wall is still just a jump. Thin rails are vaulted, keeping your
+speed; ledges with room on top are mantled (up to 1.6 m above your feet) or
+climbed (up to 2.2 m). The weapon is lowered while it plays. Tuning: Dev →
+Traversal; the playground's traversal corner is at the right rear.
+
 Ammo crates (olive with a yellow band, three in the arena) set reserve ammo to
 `reserve_ammo` without touching the magazine or reloading. A pawn with a full
 reserve leaves the crate. A taken crate reappears after `ammo_pickup_respawn`

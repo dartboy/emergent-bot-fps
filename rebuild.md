@@ -93,7 +93,9 @@ Export one downloadable archive per session. Give each file a schema version and
 - At 20 Hz one view produces about 84.4 MiB per minute before compression. Stream bounded chunks to browser storage or downloadable segments. Surface dropped samples, storage failures and incomplete sessions. Never silently relabel a missing frame. Flush on stop and preserve completed chunks.
 - Verify alignment by changing only the current look command in a replay. The current image and state must match, while the next pose must differ. Compare same-build state hashes under identical inputs, seeds and tuning.
 
-## Observation format v2
+## Observation format v3
+
+v3 differs from v2 only in flag bit 7 (climbable), reserved and always zero before: it is now set on fragments of cover boxes that traversal may use, meaning any `Cover` box without `no_mantle`. Floors, outer walls and `no_mantle` boxes never set it. It marks candidates only; whether a ledge can actually be reached depends on where the pawn stands. Everything else is unchanged from v2.
 
 v2 differs from v1 only in byte 7: the reserved B.a byte now carries object-class bits (bit 0 = ammo pickup), and pickups set the interactable flag. Sensor-only pickups never block shots or movement.
 
@@ -170,6 +172,11 @@ How the game behaves today. The code in this repository is the source of truth; 
 | Crouch sprint | Crouch plus sprint moves at 5.0 m/s, with the same forward, floor, ADS, firing and slide gates |
 | Slide | Starts from a crouch press while sprinting at ≥ 5.5 m/s, or crouch held on landing after leaving the floor at a sprint. +3 m/s boost (cap 11), friction 7, steerable, at most 1 s, 0.4 s cooldown. Ends on low speed, timeout, releasing crouch, or 0.15 s airborne |
 | Jump | Separate rise (0.33 s) and fall (0.28 s) times, 1.1 m height, 0.1 s coyote time, 0.12 s jump buffer. A slide-jump keeps horizontal speed |
+| Traversal trigger | Vault, mantle and climb share the jump input (no new button). The pawn tries a traversal when a jump press is buffered (on the floor, or a fresh press in the air, so a press near a ledge mid-jump grabs it), or while jump has been held for at least `traversal_hold_time` (0.2 s). A quick tap released earlier never grabs, so jumping at a wall stays a jump. Not while pulling back (move.y ≤ -0.3). If nothing is found, the press is an ordinary jump |
+| Traversal detection | Geometry only (`crates/sim/src/traversal.rs`). Forward rays from 0.15 to 2.2 m above the feet find the nearest near-vertical face within `0.4 + traversal_reach` (0.6) m, plus 0.1 s of forward speed. The face must be within `traversal_max_angle` (50°) of the view. A down ray 0.1 m inside the edge finds the top. Rays along the top measure its depth. Height is measured from the current feet, so a jump or a raised floor extends the reach. Boxes with `no_mantle` are never used |
+| Vault | Top 0.35–1.2 m above the feet and at most `vault_max_depth` (0.5 m) deep: thin rails, not 1 m walls. 0.35 s over the top, then a fall on the far side, keeping forward speed (at least 5 m/s) |
+| Mantle / climb | A walkable top with room for the capsule 0.55 m past the edge (standing, or crouched if only that fits). Up to 1.6 m above the feet it is a mantle (0.45 s); up to 2.2 m it is a climb (0.8 s). It ends on the floor, moving on at up to 5 m/s only as far as forward input asks |
+| Traversal motion | Physics is suspended and the capsule follows a path: it rises to 0.06 m above the top while closing to just short of the face, then crosses. The path is collision-checked (with 0.03 m of side slack) when planned and on every tick. If it becomes blocked (another pawn), the pawn drops into free fall. Look stays free and damage applies. No firing or ADS, it can't be cancelled, and move states are `vault`/`mantle`/`climb`. Every threshold, reach and duration is a tuning value (Dev → Traversal) |
 | Air control | Steers without removing existing momentum |
 | Crouch | Height 1.8 → 1.1 m with a visual "squish". In the air the legs tuck up, so crouch-jumps clear more. Standing is blocked when there is no headroom |
 | Collision | Capsule, radius 0.4. Floor snap 0.35 m, max floor angle 46°. Pawns collide with each other |
@@ -179,13 +186,13 @@ How the game behaves today. The code in this repository is the source of truth; 
 - Look is applied every rendered frame. The camera follows the interpolated 60 Hz body.
 - Pitch is limited to ±89°.
 - The FOV setting (default 90) is horizontal at 16:9 and converted to vertical (wider screens see more). Sprint adds 6 and slide adds 10, each scaled by 0.6. ADS multiplies by 0.72.
-- Eye height smoothing, spring-damped landing dip, head bob.
-- Placeholder box gun with hip/ADS blend, look sway, move bob, fire kick, muzzle flash, sprint tilt, slide cant, reload dip.
+- Eye height smoothing, spring-damped landing dip, head bob. A traversal start adds a small dip and a downward nod (visual only), scaled by `traversal_cam_scale`.
+- Placeholder box gun with hip/ADS blend, look sway, move bob, fire kick, muzzle flash, sprint tilt, slide cant, reload dip, lowered during traversal.
 
 ### Weapon and combat (`crates/sim/src/weapon.rs`, `world.rs`)
 
 - One full-auto hitscan rifle: 600 RPM, 20 damage, 2× headshot, 30-round magazine, 150 reserve, 1.8 s reload, 200 m range.
-- Reload by button, or automatically on a trigger pull with an empty magazine. No firing while sprinting, sliding or reloading.
+- Reload by button, or automatically on a trigger pull with an empty magazine. No firing while sprinting, sliding, traversing or reloading.
 - Spread: hip 1.2°, ADS 0.15°, plus movement (1.5°), airborne (3°) and bloom (0.25° per shot, max 2.5°).
 - Recoil: 0.55° pitch, ±0.25° yaw. 60% returns on its own and 40% stays in your aim.
 - Separate body (capsule) and head (sphere) hitboxes. Shots hit the world and hitboxes, never movement capsules.
@@ -200,7 +207,7 @@ A pawn acts **only** on the `InputState` it is given once per 60 Hz tick.
 |---|---|---|
 | 0–1 | `move.x`, `move.y` (strafe, forward) | [-1, 1], length ≤ 1 |
 | 2–3 | `look.x`, `look.y` (turn rate) | [-1, 1], fraction of 1080°/s |
-| 4–9 | `fire, ads, jump, crouch, sprint, reload` | held state, not edges |
+| 4–9 | `fire, ads, jump, crouch, sprint, reload` | held state, not edges (jump also drives vault, mantle and climb) |
 
 - `look_assist` is stored separately from human intent. It is not one of the 10 floats.
 - Mouse movement faster than the maximum turn rate is clipped, so a human can't exceed what a bot can output.
@@ -220,17 +227,19 @@ A world is built from a `MapSpec` (`WorldConfig.map`): the playground or a gener
 
 - A 40 × 40 m arena with 5 m walls, built in code from boxes.
 - Cover: low wall, jumpable crate, tall wall, side wall, crawlspace (1.25 m clearance), raised platform with a 10° ramp.
+- Traversal corner (right rear, x 14–18, approached along +x): a 0.9 × 0.2 m rail at z 18 (vault), a 1.5 m ledge at z 14.5 (mantle), a 2.0 m block at z 11 (climb), a 1 m step in front of a 2.6 m wall at z 7 (out of reach from the floor, a mantle from the step) and a 1.5 m block at z 3 marked `no_mantle`.
+- The outer walls are `no_mantle`.
 - Player spawn at (0, 0.05, 14). Five orange dummies, one or more per scripted mode. They don't shoot.
 - Three ammo crates that refill the reserve and reappear after 10 s.
 
-**Generated 1v1 arenas (`gen_v1:<map seed hex>`)**
+**Generated 1v1 arenas (`gen_v2:<map seed hex>`)**
 
 - `mapgen::generate(map_seed)` is deterministic per seed and `MAPGEN_VERSION` (0.25 m grid, fixed ramp angles, the `MapGen` RNG stream, `libm`), identical on native and WASM.
 - Walled arena 40–80 m per side (depth, the spawn axis, ≥ width), symmetric by 180° rotation or a mirror across z = 0 (chosen per seed). Spawn A at z = depth/2 − 4 facing B, spawn B its image.
-- Kit: low walls (1 m), crates (1.25 m), full walls (2.5 m), pillars (3 m), platforms 0.75–1.5 m each with a 10/15/20° ramp (about 80 % of maps), a crawlspace with crouch_height + 0.15 clearance (about 70 %), an optional centre feature, symmetric ammo pairs plus an optional centre crate.
+- Kit: low walls (1 m), vault rails (0.9 m high, 0.2 m thick, 2–5 m long), crates (1.25 m), full walls (2.5 m), pillars (3 m), platforms 0.75–1.5 m each with a 10/15/20° ramp (about 80 % of maps), a crawlspace with crouch_height + 0.15 clearance (about 70 %), an optional centre feature, symmetric ammo pairs plus an optional centre crate.
 - Every map passes validation: no spawn-to-spawn sightline (standing and crouched eyes, ±0.5 m fan), a 2 m clear radius and cover ≥ 1 m within 6 m of each spawn, at most 30 % open eye-height lanes along the spawn axis, and spawns and pickups reachable from both spawns on a 0.5 m walk grid (ramps, jumps up to 0.9 m, drops, crouch-only cells). Up to 32 attempts, then a fixed valid fallback layout.
 - The player takes side A or B; actor 1 (the opponent slot) stands on the other spawn. Deaths respawn at a pawn's own spawn after 2 s; rounds only change via New Map or the map settings.
-- The character body never steps up: anything above a ramp needs a jump.
+- The character body never steps up: anything above a ramp needs a jump. Validation ignores traversal, so every map is still reachable without it. Outer walls are `no_mantle`; all cover can be traversed.
 - `replay mapgen --seed S` prints a map and its ASCII top view; `--count N --start S` sweeps seeds.
 
 **Look:** flat colours, hemisphere-plus-sun light, faint world-space grid, distance fog. No textures or shadows.

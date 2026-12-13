@@ -21,6 +21,10 @@ pub enum EventKind {
         impact_speed: f64,
     },
     SlideStarted,
+    /// The actor began a vault, mantle or climb.
+    TraversalStarted {
+        kind: crate::traversal::TraversalKind,
+    },
     /// The actor took damage.
     Damaged {
         amount: f64,
@@ -407,7 +411,7 @@ impl World {
         }
         let id = p.id;
 
-        let want_ads = s.ads && !p.is_sliding;
+        let want_ads = s.ads && !p.is_sliding && !p.is_traversing();
         p.weapon.ads_amount = move_toward(
             p.weapon.ads_amount,
             if want_ads { 1.0 } else { 0.0 },
@@ -433,11 +437,11 @@ impl World {
             });
         }
 
-        p.is_firing = s.fire && !p.weapon.reloading && p.weapon.mag > 0;
+        p.is_firing = s.fire && !p.weapon.reloading && p.weapon.mag > 0 && !p.is_traversing();
         let interval = 60.0 / t.fire_rate_rpm.max(1.0);
         p.weapon.cooldown -= DT;
         let mut fired = false;
-        if s.fire && !p.weapon.reloading && !p.is_sprinting && !p.is_sliding {
+        if s.fire && !p.weapon.reloading && !p.is_sprinting && !p.is_sliding && !p.is_traversing() {
             if p.weapon.mag <= 0 {
                 if !p.prev_input.fire {
                     self.events.push(Event {
@@ -815,6 +819,7 @@ fn hash_pawn(h: &mut StateHasher, p: &Pawn) {
         p.coyote,
         p.jump_buffer,
         p.air_time,
+        p.jump_held,
         p.health,
         p.max_health,
         p.damage_taken,
@@ -835,6 +840,19 @@ fn hash_pawn(h: &mut StateHasher, p: &Pawn) {
         p.dead,
     ] {
         h.b(v);
+    }
+    match &p.traversal {
+        None => h.u(0),
+        Some(tr) => {
+            h.u(1 + tr.kind as u64);
+            h.v(tr.start);
+            h.v(tr.waypoint);
+            h.v(tr.end);
+            h.v(tr.dir);
+            for v in [tr.apex_y, tr.height, tr.elapsed, tr.duration, tr.capsule_height, tr.exit_speed] {
+                h.f(v);
+            }
+        }
     }
     h.u(p.respawn_tick.unwrap_or(u64::MAX));
     h.v(p.spawn_pos);

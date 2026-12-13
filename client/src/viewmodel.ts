@@ -25,6 +25,8 @@ export interface ViewmodelInput {
   sprinting: boolean;
   reloading: boolean;
   reloadProgress: number;
+  /** Vault, mantle or climb: the weapon is lowered. */
+  traversing: boolean;
 }
 
 // Boxes in gun space: [center, size, colour]. Sight sits on the ADS line.
@@ -88,6 +90,11 @@ export class Viewmodel {
       rot[1] += 0.45;
     }
     if (v.sliding) rot[2] += 0.35;
+    if (v.traversing) {
+      pos[1] -= 0.16;
+      rot[0] -= 0.7;
+      rot[2] += 0.25;
+    }
     if (v.reloading) {
       const r = Math.sin(v.reloadProgress * Math.PI);
       pos[1] -= 0.12 * r;

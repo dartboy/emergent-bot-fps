@@ -1,4 +1,4 @@
-//! Bot vision sensor, observation format v2 (rebuild.md): a 96 x 96
+//! Bot vision sensor, observation format v3 (rebuild.md): a 96 x 96
 //! perspective view from an actor's eye, 90 degree vertical FOV, written as
 //! two RGBA8 planes into reusable storage. CPU raycast against the same level
 //! boxes and pawn hitboxes that shots use, so it needs no GPU and native and
@@ -25,7 +25,7 @@ pub const SENSOR_VFOV_DEG: f64 = 90.0;
 pub const SENSOR_FAR: f64 = 200.0;
 pub const SENSOR_NEAR: f64 = 0.04;
 /// Observation format version written by this sensor.
-pub const OBSERVATION_FORMAT: u32 = 2;
+pub const OBSERVATION_FORMAT: u32 = 3;
 /// Bytes in one RGBA8 plane.
 pub const PLANE_BYTES: usize = SENSOR_SIZE * SENSOR_SIZE * 4;
 /// Displacement in pixels is divided by this before encoding.

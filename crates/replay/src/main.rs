@@ -9,6 +9,8 @@
 //!   replay gen-fixture [--out FILE] [--ticks N] [--seed S] [--map-seed M [--side A|B]]
 //!       Write a native recording for the native/WASM parity check (arena,
 //!       or the generated map M).
+//!   replay gen-fixture --traversal [--out FILE] [--seed S]
+//!       The scripted route through the arena's traversal corner.
 //!   replay mapgen --seed S
 //!       Print a generated map's parameters, attempts and an ASCII top view.
 //!   replay mapgen --count N [--start S]
@@ -54,6 +56,13 @@ fn main() {
                 }
             }
             std::process::exit(if ok { 0 } else { 1 });
+        }
+        "gen-fixture" if args.iter().any(|a| a == "--traversal") => {
+            let out = opt("--out").unwrap_or_else(|| "fixtures/parity/traversal_v1.json".into());
+            let seed = opt("--seed").and_then(|s| s.parse().ok()).unwrap_or(7);
+            let (v, summary) = recording::generate_traversal(seed);
+            std::fs::write(&out, serde_json::to_string(&v).unwrap()).expect("write fixture");
+            println!("wrote {out}: {summary}");
         }
         "gen-fixture" => {
             let out = opt("--out").unwrap_or_else(|| "fixtures/parity/wasm_parity_v1.json".into());

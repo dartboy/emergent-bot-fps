@@ -1,5 +1,5 @@
 // First-person camera effects: eye-height smoothing, spring-damped landing dip, head bob, Hor+ FOV with
-// sprint/slide additions and ADS zoom.
+// sprint/slide additions, ADS zoom and a dip-and-nod at the start of a vault, mantle or climb.
 
 import { DEG, Vec3, applyBasis, clamp, lerp, smoothstep01, yawPitchBasis } from "./math";
 
@@ -27,6 +27,7 @@ export interface CameraTuning {
   ads_fov_mult: number;
   fov_lerp_speed: number;
   land_dip_scale: number;
+  traversal_cam_scale: number;
 }
 
 const EYE_FROM_TOP = 0.16;
@@ -41,13 +42,25 @@ export class CameraRig {
   private landVel = 0;
   private bobT = 0;
   private fovExtra = 0;
+  /** Visual pitch offset in radians (the sim's aim is untouched). */
+  private nod = 0;
+  private nodVel = 0;
 
   /** Hard landings kick the spring. */
   landed(impact: number, t: CameraTuning) {
     if (impact > 3) this.landVel -= impact * t.land_dip_scale * 12;
   }
 
+  /** Traversal start (kind 0 vault, 1 mantle, 2 climb): a light dip and a downward nod. */
+  traversal(kind: number, t: CameraTuning) {
+    const [dip, nod] = kind === 0 ? [0.6, 1.2] : kind === 1 ? [0.9, 1.6] : [1.1, 2.0];
+    this.landVel -= dip * t.traversal_cam_scale;
+    this.nodVel -= nod * t.traversal_cam_scale;
+  }
+
   reset() {
+    this.nod = 0;
+    this.nodVel = 0;
     this.landDip = 0;
     this.landVel = 0;
     this.bobT = 0;
@@ -63,6 +76,10 @@ export class CameraRig {
     const damp = 2 * Math.sqrt(k);
     this.landVel += (-k * this.landDip - damp * this.landVel) * dt;
     this.landDip += this.landVel * dt;
+    // The nod uses a softer spring so it reads as a pull-up, not a jolt.
+    const kn = 60;
+    this.nodVel += (-kn * this.nod - 2 * Math.sqrt(kn) * this.nodVel) * dt;
+    this.nod += this.nodVel * dt;
 
     let bob: Vec3 = [0, 0, 0];
     const amt = t.head_bob_amount * (1 - c.ads);
@@ -74,7 +91,7 @@ export class CameraRig {
     }
 
     const yaw = c.yaw - c.recoilX * DEG;
-    const pitch = clamp(c.pitch + c.recoilY * DEG, -PITCH_LIMIT, PITCH_LIMIT);
+    const pitch = clamp(c.pitch + c.recoilY * DEG + this.nod, -PITCH_LIMIT, PITCH_LIMIT);
     this.basis = yawPitchBasis(yaw, pitch);
     const off = applyBasis(this.basis, bob);
     this.eye = [c.origin[0] + off[0], c.origin[1] + this.eyeH + this.landDip + off[1], c.origin[2] + off[2]];

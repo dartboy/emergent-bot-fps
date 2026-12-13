@@ -63,10 +63,14 @@ export const FLAG = {
 /** Field offsets inside a pickup record. */
 export const PK = { id: 0, kind: 1, x: 2, y: 3, z: 4, hx: 5, hy: 6, hz: 7, active: 8, respawn_in: 9 } as const;
 
+/** `TraversalStarted` kind (event field 2) and the matching move states. */
+export const TRAVERSAL = { vault: 0, mantle: 1, climb: 2 } as const;
+export const TRAVERSAL_MOVE_STATES = [8, 9, 10] as const;
+
 export const EV = {
   jumped: 1, landed: 2, slide_started: 3, damaged: 4, died: 5, respawned: 6,
   fired: 7, hit: 8, dry_fire: 9, reload_started: 10, reload_finished: 11,
-  picked_up: 12, pickup_respawned: 13,
+  picked_up: 12, pickup_respawned: 13, traversal_started: 14,
 } as const;
 
 export class SimHost {

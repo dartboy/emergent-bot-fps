@@ -11,14 +11,14 @@
 //! at the end. See `docs/procedural-map-plan.md`.
 
 use crate::level::{
-    convex_radius, GeneratorInfo, Level, Obb, Side, SpawnPoint, SurfaceKind, Symmetry,
+    convex_radius, sensor_flags, GeneratorInfo, Level, Obb, Side, SpawnPoint, SurfaceKind, Symmetry,
 };
 use crate::math::{atan2, Basis, Vec3};
 use crate::pickup::{PickupKind, PickupSpawn};
 
 /// Generator version; part of every generated level id. Bump whenever the
 /// output for any seed changes, so old recordings fail loudly.
-pub const MAPGEN_VERSION: &str = "gen_v1";
+pub const MAPGEN_VERSION: &str = "gen_v2";
 
 /// Height of the outer walls.
 pub const WALL_HEIGHT: f64 = 5.0;
@@ -33,6 +33,8 @@ pub const SPAWN_BACK: f64 = 4.0;
 pub enum PieceKind {
     /// 1.0 m crouch cover.
     LowWall,
+    /// 0.9 m high, 0.2 m thick vault rail.
+    Rail,
     /// 1.25 m crate.
     Crate,
     /// 2.5 m wall.
@@ -53,6 +55,7 @@ impl PieceKind {
     pub fn as_char(self) -> char {
         match self {
             PieceKind::LowWall => 'l',
+            PieceKind::Rail => 'i',
             PieceKind::Crate => 'c',
             PieceKind::FullWall => 'w',
             PieceKind::Pillar => 'p',
@@ -126,7 +129,8 @@ impl Piece {
             basis: self.basis(),
             convex_radius: convex_radius(half),
             kind: SurfaceKind::Cover,
-            flags: 0,
+            flags: sensor_flags(SurfaceKind::Cover, false),
+            no_mantle: false,
         }
     }
 
@@ -198,7 +202,7 @@ pub fn yaw_toward(from: Vec3, to: Vec3) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeneratedMap {
     pub map_seed: u64,
-    /// `gen_v1:<map seed as 16 hex digits>`.
+    /// `gen_v2:<map seed as 16 hex digits>`.
     pub id: String,
     pub symmetry: Symmetry,
     /// Arena interior size along x.
@@ -261,7 +265,8 @@ pub fn shell(width: f64, depth: f64) -> Vec<Obb> {
             basis: Basis::IDENTITY,
             convex_radius: convex_radius(half),
             kind,
-            flags: 0,
+            flags: sensor_flags(kind, kind == SurfaceKind::Wall),
+            no_mantle: kind == SurfaceKind::Wall,
         });
     };
     let (hx, hz) = (width * 0.5, depth * 0.5);
@@ -475,6 +480,10 @@ impl Default for MapGenParams {
         }
     }
 }
+
+/// Vault rail height and thickness (general pieces, low-wall slot share).
+pub const RAIL_HEIGHT: f64 = 0.9;
+pub const RAIL_THICKNESS: f64 = 0.2;
 
 /// Fixed ramp angles (degrees), well under the 46° floor limit.
 pub const RAMP_ANGLES: [f64; 3] = [10.0, 15.0, 20.0];
@@ -726,8 +735,16 @@ fn general_piece(rng: &mut Rng) -> Piece {
             Vec3::new(l, h, 1.0)
         }
     };
-    let (kind, size) = if r < 0.3 {
+    let (kind, size) = if r < 0.2 {
         (LowWall, wall(steps(rng, 2.0, 4.0, 0.5), 1.0))
+    } else if r < 0.3 {
+        let l = steps(rng, 2.0, 5.0, 0.5);
+        let size = if along_z {
+            Vec3::new(RAIL_THICKNESS, RAIL_HEIGHT, l)
+        } else {
+            Vec3::new(l, RAIL_HEIGHT, RAIL_THICKNESS)
+        };
+        (Rail, size)
     } else if r < 0.55 {
         (Crate, Vec3::new(1.25, 1.25, 1.25))
     } else if r < 0.85 {

@@ -45,14 +45,27 @@ pub struct Obb {
     pub convex_radius: f64,
     pub kind: SurfaceKind,
     /// Static object flags. Walkability is per fragment and derived from the
-    /// surface normal by consumers, so it is not set here.
+    /// surface normal by consumers, so it is not set here. `CLIMBABLE` is
+    /// set on cover that does not carry `no_mantle` (see `sensor_flags`).
     pub flags: u8,
+    /// Traversal (vault, mantle, climb) never uses this box.
+    pub no_mantle: bool,
 }
 
 impl Obb {
     #[inline]
     pub fn to_local(&self, p: Vec3) -> Vec3 {
         self.basis.to_local(p - self.center)
+    }
+}
+
+/// Sensor flags for a static box: cover that traversal may use is
+/// `CLIMBABLE`. Floors and outer walls never are.
+pub fn sensor_flags(kind: SurfaceKind, no_mantle: bool) -> u8 {
+    if kind == SurfaceKind::Cover && !no_mantle {
+        flags::CLIMBABLE
+    } else {
+        0
     }
 }
 
@@ -178,7 +191,7 @@ pub enum MapSpec {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Level {
-    /// `arena_v1`, or `gen_v1:<map seed hex>` for generated maps.
+    /// `arena_v1`, or `gen_v2:<map seed hex>` for generated maps.
     pub id: String,
     pub boxes: Vec<Obb>,
     pub player_spawn: SpawnPoint,
@@ -221,7 +234,7 @@ impl Level {
     /// The 40 x 40 m test arena with cover, crawlspace and ramp.
     pub fn arena() -> Level {
         let mut boxes = Vec::new();
-        let mut add = |center: Vec3, size: Vec3, kind: SurfaceKind, basis: Basis| {
+        let mut add_box = |center: Vec3, size: Vec3, kind: SurfaceKind, basis: Basis, no_mantle: bool| {
             let id = boxes.len() as u32;
             let half = size * 0.5;
             boxes.push(Obb {
@@ -231,8 +244,13 @@ impl Level {
                 basis,
                 convex_radius: convex_radius(half),
                 kind,
-                flags: 0,
+                flags: sensor_flags(kind, no_mantle),
+                no_mantle,
             });
+        };
+        // Outer walls are never traversable; everything else is by default.
+        let mut add = |center: Vec3, size: Vec3, kind: SurfaceKind, basis: Basis| {
+            add_box(center, size, kind, basis, kind == SurfaceKind::Wall)
         };
         let id = Basis::IDENTITY;
         let (sx, sz) = (40.0, 40.0);
@@ -321,6 +339,17 @@ impl Level {
             Cover,
             Basis::from_euler_deg(10.0, 0.0, 0.0),
         );
+        // Traversal corner (right rear), approached along +x: a thin vault
+        // rail, a 1.5 m mantle ledge, a 2.0 m climb, a 1 m step in front of a
+        // 2.6 m wall (out of reach from the floor, a mantle from the step)
+        // and a 1.5 m block (too tall to jump onto) marked no_mantle.
+        add(Vec3::new(16.0, 0.45, 18.0), Vec3::new(0.2, 0.9, 2.5), Cover, id);
+        add(Vec3::new(17.0, 0.75, 14.5), Vec3::new(2.0, 1.5, 2.5), Cover, id);
+        add(Vec3::new(17.0, 1.0, 11.0), Vec3::new(2.0, 2.0, 2.5), Cover, id);
+        add(Vec3::new(15.0, 0.5, 7.0), Vec3::new(2.0, 1.0, 2.5), Cover, id);
+        add(Vec3::new(17.0, 1.3, 7.0), Vec3::new(2.0, 2.6, 2.5), Cover, id);
+        drop(add);
+        add_box(Vec3::new(17.0, 0.75, 3.0), Vec3::new(2.0, 1.5, 2.5), Cover, id, true);
 
         let face_player = |pos: Vec3| {
             let to = PLAYER_SPAWN - pos;

@@ -73,6 +73,24 @@ source of truth for behaviour.
 | When behaviour changes | Bump `SIM_VERSION`, regenerate the parity fixtures and update the game specification in `rebuild.md`. |
 | Guards | Determinism, movement and pickup tests, plus native/WASM parity over `fixtures/parity`. |
 
+## Traversal: vault, mantle and climb, 2026-12-13 (`sim-0.4.0`, `gen_v2`, observation format v3)
+
+| Topic | Decision |
+| --- | --- |
+| Input | Shared with jump; no new button, so the recording format and the bot's action space are unchanged. Humans, scripts, replays and the future bot all go through `Pawn::simulate`. |
+| Trigger | A buffered jump press (on the floor, or a fresh press mid-air), or jump held for `traversal_hold_time` (0.2 s). A tap released earlier never grabs, so jumping at a wall does not auto-mantle. Pulling back (move.y ≤ -0.3) never traverses. |
+| Reach | Heights are relative to the current feet, not the ground, so a jump or a raised floor extends reach. With the defaults, jump + mantle reaches 2.5 m full walls and 3 m pillars. They stay open on purpose (perches); only the outer walls are `no_mantle`. |
+| Vault vs mantle | Vault only over thin obstacles (`vault_max_depth` 0.5 m). 1 m deep low walls and cover are mantled onto and never vaulted over, so the player is never carried over something they meant to stand on. |
+| Bands | Defaults: vault ≤ 1.2 m, mantle ≤ 1.6 m, climb ≤ 2.2 m, minimum 0.35 m; durations 0.35 / 0.45 / 0.8 s; reach 0.6 m beyond the capsule plus 0.1 s of forward speed (added after a walking press 1 m out was found to miss: detection runs before the tick's move). |
+| During | Physics suspended; the capsule follows a collision-checked path. No firing or ADS, no cancel, look free, damage applies; a blocked path drops the pawn into free fall. Vault keeps forward speed (≥ `vault_min_exit_speed`); mantle and climb exit at `mantle_exit_speed` scaled by forward input. |
+| Path | Rise (eased) while closing linearly to just short of the face, then cross at the apex. An earlier single eased curve cut the rail's corner when started pressed against it. |
+| `no_mantle` | `Obb::no_mantle` (sensor flag bits are full). Set on outer walls (arena and generated) and on the playground's `no_mantle` demo block; pickups' sensor boxes too. |
+| Sensor | Observation format v3: `CLIMBABLE` (bit 7) = `Cover` without `no_mantle`, a static property of the box. The bot-vision dev view shows climbable cover in violet. |
+| Adapter | Move states 8–10 `vault`/`mantle`/`climb`, event 14 `traversal_started` (p0 = kind 0/1/2). The layout version is unchanged (both lists come from `Sim.layout()`). |
+| Map generation | `gen_v2`: thin vault rails (0.9 × 0.2 m, 2–5 m) take a 10 % share of general pieces from low walls. Reachability rules are unchanged (traversal is not assumed). 1000-seed sweep: 0 fallbacks, 6.4 % of attempts rejected. |
+| Playground | Traversal corner added at the right rear, plus `no_mantle` outer walls. The `no_mantle` demo block is 1.5 m: at 1.2 m a plain jump perched on its rounded edge. |
+| Fixtures | All regenerated. New `traversal_v1.json` (`replay gen-fixture --traversal`): a scripted 1245-tick route doing vault ×2, mantle, climb, step mantle + wall mantle, a refused `no_mantle` jump and a hold-grab, identical in WASM. `browser_session_v1.json` re-recorded in the browser pane (237 ticks: walk, jumps, strafe jump, sprint, crouch). Older recordings in `recordings/` (sim-0.3.0, gen_v1) no longer replay. |
+
 ## Procedural maps, 2026-12-12 (`sim-0.3.0`, `gen_v1`)
 
 Agreed with the user (spec: `docs/procedural-map-plan.md`):

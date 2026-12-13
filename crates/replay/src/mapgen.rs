@@ -52,6 +52,7 @@ pub fn ascii(m: &GeneratedMap) -> String {
                     let ch = match piece.kind {
                         PieceKind::Ramp => '/',
                         PieceKind::CrawlRoof => '=',
+                        PieceKind::Rail => 'i',
                         _ => char::from_digit(((h / 0.5).round() as u32).clamp(1, 9), 10).unwrap(),
                     };
                     if best.is_none_or(|(bh, _)| h > bh) {
@@ -106,11 +107,12 @@ pub fn show(seed: u64) {
         println!("rejected: {}", names.join(", "));
     }
     println!(
-        "verticality {} · crawlspace {} · {} boxes: {} low walls, {} crates, {} full walls, {} pillars, {} platforms, {} ramps",
+        "verticality {} · crawlspace {} · {} boxes: {} low walls, {} rails, {} crates, {} full walls, {} pillars, {} platforms, {} ramps",
         m.has_verticality,
         m.has_crawlspace,
         m.boxes.len(),
         count(PieceKind::LowWall),
+        count(PieceKind::Rail),
         count(PieceKind::Crate),
         count(PieceKind::FullWall),
         count(PieceKind::Pillar),
