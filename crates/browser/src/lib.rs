@@ -8,7 +8,7 @@
 use sim::assist::AimAssist;
 use sim::level::SurfaceKind;
 use sim::vision::VisionSensor;
-use sim::{EventKind, Snapshot, World, WorldConfig, INPUT_FLOATS};
+use sim::{EventKind, MapSpec, Snapshot, World, WorldConfig, INPUT_FLOATS};
 use wasm_bindgen::prelude::*;
 
 pub const LAYOUT_VERSION: u32 = 2;
@@ -142,6 +142,21 @@ fn parse_flat_json(s: &str) -> Vec<(String, f64)> {
         .collect()
 }
 
+/// Value of `"key"` in a flat JSON object: a string's contents or a bare token.
+fn json_field<'a>(s: &'a str, key: &str) -> Option<&'a str> {
+    let at = s.find(&format!("\"{key}\""))? + key.len() + 2;
+    let rest = s[at..].trim_start().strip_prefix(':')?.trim_start();
+    if let Some(r) = rest.strip_prefix('"') {
+        return r.split('"').next();
+    }
+    rest.split([',', '}']).next().map(str::trim)
+}
+
+fn parse_map_json(s: &str) -> Result<MapSpec, String> {
+    let kind = json_field(s, "kind").ok_or("map spec without kind")?;
+    MapSpec::from_parts(kind, json_field(s, "map_seed"), json_field(s, "side"))
+}
+
 fn json_str(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -158,33 +173,36 @@ impl Sim {
     /// (`{"name": value, ...}`, as `tuning_json` writes). Unlike `set_tuning`,
     /// this is starting configuration, not a logged change.
     pub fn with_tuning(seed: u64, tuning_json: &str) -> Sim {
-        let mut tuning = sim::Tuning::default();
-        for (k, v) in parse_flat_json(tuning_json) {
-            tuning.set(&k, v);
-        }
-        let world = World::new(WorldConfig {
-            seed,
-            tuning,
-            ..Default::default()
-        });
-        let mut s = Sim {
-            world,
-            pawns: Vec::new(),
-            events: Vec::new(),
-            applied: Vec::new(),
-            boxes: Vec::new(),
-            pickups: Vec::new(),
-            assist: AimAssist::default(),
-            human: 0,
-            snapshot: None,
-            sensor: VisionSensor::new(),
-        };
-        s.pack_boxes();
-        s.pack();
-        s
+        Sim::build(seed, tuning_json, MapSpec::Arena)
+    }
+
+    /// A populated world on the map `map_json` names: `{"kind":"arena"}` or
+    /// `{"kind":"generated","map_seed":"<u64 as decimal string>","side":"A"|"B"}`.
+    /// Starting tuning as in `with_tuning`.
+    pub fn with_map(seed: u64, tuning_json: &str, map_json: &str) -> Result<Sim, JsError> {
+        let spec = parse_map_json(map_json).map_err(|e| JsError::new(&e))?;
+        Ok(Sim::build(seed, tuning_json, spec))
+    }
+
+    /// The world's level (JSON): `level_id`, `map` (the spec, as `with_map`
+    /// takes it), `symmetry` and generator diagnostics (null on the arena).
+    pub fn level_info(&self) -> String {
+        let l = self.world.level();
+        let g = l.generator;
+        format!(
+            "{{\"level_id\":{},\"map\":{},\"symmetry\":{},\"generator_attempts\":{},\"fallback\":{},\"width\":{},\"depth\":{}}}",
+            json_str(&l.id),
+            self.world.map_spec().to_json(),
+            l.symmetry.map_or("null".into(), |s| json_str(s.as_str())),
+            g.map_or("null".into(), |g| g.attempts.to_string()),
+            g.is_some_and(|g| g.fallback),
+            g.map_or("null".into(), |g| format!("{:?}", g.width)),
+            g.map_or("null".into(), |g| format!("{:?}", g.depth)),
+        )
     }
 
     /// Layout descriptor (JSON): strides, field offsets, flag bits, event types.
+    /// `level_id` is the default level's; a world's own is in `level_info`.
     pub fn layout() -> String {
         let list = |v: &[&str]| v.iter().map(|s| json_str(s)).collect::<Vec<_>>().join(",");
         let events = EVENT_TYPES
@@ -263,7 +281,8 @@ impl Sim {
     pub fn applied_len(&self) -> usize {
         self.applied.len()
     }
-    /// Static level geometry; published once, never changes.
+    /// Static level geometry; published once per `Sim`, never changes (a new
+    /// map is a new `Sim`).
     pub fn boxes_ptr(&self) -> *const f32 {
         self.boxes.as_ptr()
     }
@@ -389,6 +408,34 @@ impl Sim {
 impl Sim {
     pub fn world(&self) -> &World {
         &self.world
+    }
+
+    fn build(seed: u64, tuning_json: &str, map: MapSpec) -> Sim {
+        let mut tuning = sim::Tuning::default();
+        for (k, v) in parse_flat_json(tuning_json) {
+            tuning.set(&k, v);
+        }
+        let world = World::new(WorldConfig {
+            seed,
+            tuning,
+            map,
+            ..Default::default()
+        });
+        let mut s = Sim {
+            world,
+            pawns: Vec::new(),
+            events: Vec::new(),
+            applied: Vec::new(),
+            boxes: Vec::new(),
+            pickups: Vec::new(),
+            assist: AimAssist::default(),
+            human: 0,
+            snapshot: None,
+            sensor: VisionSensor::new(),
+        };
+        s.pack_boxes();
+        s.pack();
+        s
     }
 
     fn pack_boxes(&mut self) {
@@ -584,6 +631,40 @@ mod tests {
         let b = Sim::with_tuning(1, &a.tuning_json());
         assert_eq!(b.get_tuning("jump_height"), 1.35);
         assert_eq!(b.world().tuning(), a.world().tuning());
+    }
+
+    #[test]
+    fn with_map_builds_generated_worlds() {
+        let s = Sim::with_map(
+            3,
+            "{}",
+            r#"{"kind":"generated","map_seed":"18446744073709551615","side":"B"}"#,
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(s.actor_count(), 2);
+        let info = s.level_info();
+        assert!(
+            info.contains(r#""level_id":"gen_v1:ffffffffffffffff""#),
+            "{info}"
+        );
+        assert!(
+            info.contains(r#""map_seed":"18446744073709551615","side":"B""#),
+            "{info}"
+        );
+        let m = sim::mapgen::generate(u64::MAX);
+        assert_eq!(s.boxes_len(), m.boxes.len() * BOX_FIELDS.len());
+        let a = Sim::with_map(1, "{}", r#"{"kind":"arena"}"#).ok().unwrap();
+        assert_eq!(a.actor_count(), 6);
+        assert!(a.level_info().contains(r#""level_id":"arena_v1""#));
+        assert!(parse_map_json(r#"{"kind":"nope"}"#).is_err());
+        assert_eq!(
+            parse_map_json(r#"{"kind": "generated", "map_seed": "0x10", "side": "A"}"#),
+            Ok(MapSpec::Generated {
+                map_seed: 16,
+                player_side: sim::Side::A
+            })
+        );
     }
 
     #[test]

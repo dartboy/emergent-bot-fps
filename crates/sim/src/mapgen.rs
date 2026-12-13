@@ -10,7 +10,9 @@
 //! (z > 0), mirrors them with the map's symmetry, and only converts to `Obb`
 //! at the end. See `docs/procedural-map-plan.md`.
 
-use crate::level::{convex_radius, Level, Obb, Side, SpawnPoint, SurfaceKind, Symmetry};
+use crate::level::{
+    convex_radius, GeneratorInfo, Level, Obb, Side, SpawnPoint, SurfaceKind, Symmetry,
+};
 use crate::math::{atan2, Basis, Vec3};
 use crate::pickup::{PickupKind, PickupSpawn};
 
@@ -231,6 +233,13 @@ impl GeneratedMap {
             symmetry: Some(self.symmetry),
             spawns: Some(self.spawns),
             player_side: Some(side),
+            generator: Some(GeneratorInfo {
+                map_seed: self.map_seed,
+                attempts: self.attempts,
+                fallback: self.fallback,
+                width: self.width,
+                depth: self.depth,
+            }),
         }
     }
 }

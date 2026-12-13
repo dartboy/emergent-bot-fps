@@ -123,6 +123,7 @@ pub struct World {
     seed: u64,
     tuning: Tuning,
     tuning_log: Vec<TuningChange>,
+    map: MapSpec,
     level: Level,
     pawns: Vec<Pawn>,
     pickups: Vec<Pickup>,
@@ -147,6 +148,7 @@ impl World {
             seed: config.seed,
             tuning: config.tuning,
             tuning_log: Vec::new(),
+            map: config.map,
             level,
             pawns: Vec::new(),
             pickups,
@@ -215,6 +217,10 @@ impl World {
     }
     pub fn level(&self) -> &Level {
         &self.level
+    }
+    /// The spec the level was built from.
+    pub fn map_spec(&self) -> MapSpec {
+        self.map
     }
     pub fn pawns(&self) -> &[Pawn] {
         &self.pawns

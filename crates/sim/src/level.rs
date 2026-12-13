@@ -112,6 +112,50 @@ pub enum Symmetry {
     MirrorZ,
 }
 
+impl MapSpec {
+    /// `{"kind":"arena"}` or
+    /// `{"kind":"generated","map_seed":"<decimal u64>","side":"A"}`. The seed
+    /// is a string so JavaScript never rounds it through an f64.
+    pub fn to_json(&self) -> String {
+        match *self {
+            MapSpec::Arena => "{\"kind\":\"arena\"}".to_string(),
+            MapSpec::Generated {
+                map_seed,
+                player_side,
+            } => format!(
+                "{{\"kind\":\"generated\",\"map_seed\":\"{map_seed}\",\"side\":\"{}\"}}",
+                player_side.as_str()
+            ),
+        }
+    }
+
+    /// Build a spec from its parts as `to_json` writes them (`map_seed` as a
+    /// decimal or `0x` hex string, side `A` or `B`).
+    pub fn from_parts(kind: &str, map_seed: Option<&str>, side: Option<&str>) -> Result<MapSpec, String> {
+        match kind {
+            "arena" => Ok(MapSpec::Arena),
+            "generated" => {
+                let s = map_seed.ok_or("generated map without map_seed")?.trim();
+                let map_seed = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                    Some(h) => u64::from_str_radix(h, 16),
+                    None => s.parse(),
+                }
+                .map_err(|_| format!("bad map_seed {s:?}"))?;
+                let player_side = match side.unwrap_or("A") {
+                    "A" | "a" => Side::A,
+                    "B" | "b" => Side::B,
+                    x => return Err(format!("bad side {x:?}")),
+                };
+                Ok(MapSpec::Generated {
+                    map_seed,
+                    player_side,
+                })
+            }
+            k => Err(format!("unknown map kind {k:?}")),
+        }
+    }
+}
+
 impl Symmetry {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -146,6 +190,18 @@ pub struct Level {
     pub spawns: Option<[SpawnPoint; 2]>,
     /// The player's side (generated maps only); the opponent takes the other.
     pub player_side: Option<Side>,
+    /// Generator diagnostics (generated maps only).
+    pub generator: Option<GeneratorInfo>,
+}
+
+/// How a generated level came about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeneratorInfo {
+    pub map_seed: u64,
+    pub attempts: u32,
+    pub fallback: bool,
+    pub width: f64,
+    pub depth: f64,
 }
 
 pub const PLAYER_SPAWN: Vec3 = Vec3::new(0.0, 0.05, 14.0);
@@ -308,6 +364,7 @@ impl Level {
             symmetry: None,
             spawns: None,
             player_side: None,
+            generator: None,
         }
     }
 }
