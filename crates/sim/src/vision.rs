@@ -1,33 +1,44 @@
-//! Bot vision sensor, observation format v3 (rebuild.md): a 96 x 96
-//! perspective view from an actor's eye, 90 degree vertical FOV, written as
-//! two RGBA8 planes into reusable storage. CPU raycast against the same level
-//! boxes and pawn hitboxes that shots use, so it needs no GPU and native and
-//! wasm32 builds produce identical bytes.
+//! Bot vision sensor, observation format v4 (rebuild.md): a 96 x 96
+//! perspective view from an actor's eye, written as three RGBA8 planes into
+//! reusable storage. CPU raycast against the same level boxes and pawn
+//! hitboxes that shots use, so it needs no GPU and native and wasm32 builds
+//! produce identical bytes.
 //!
 //! Plane A: proximity, normal (bot right, world up, bot backward; yaw only).
 //! Plane B: screen displacement since the previous observation (x right,
 //! y down, pixels / 32), flag bits, object-class bits.
+//! Plane C: opponent body spot, opponent head spot, two reserved zero bytes.
 //!
-//! v2 (vs v1): the B.a byte, previously reserved zero, holds object-class
-//! bits (`level::object_class`; bit 0 = ammo pickup). Pickups are also
-//! flagged INTERACTABLE in B.b. Everything else is unchanged.
+//! v4 (vs v3): plane C, and the vertical FOV follows the observer's ADS blend
+//! from 90 to 30 degrees; flow reprojects with each observation's own FOV.
+//! v3: flag bit 7 (climbable). v2: object-class bits in B.a (bit 0 = ammo
+//! pickup), pickups flagged INTERACTABLE.
 //!
 //! The sensor only reads the world; it never changes simulation state.
 
 use crate::body::floor_max_angle;
 use crate::level::{flags, object_class};
 use crate::pickup::PickupKind;
-use crate::math::{cos, deg_to_rad, tan, Vec3};
+use crate::math::{cos, deg_to_rad, lerp, tan, Vec3};
 use crate::world::{RayTarget, World};
 
 pub const SENSOR_SIZE: usize = 96;
+/// Vertical FOV from the hip.
 pub const SENSOR_VFOV_DEG: f64 = 90.0;
+/// Vertical FOV fully aimed down sights (a 3x zoom).
+pub const SENSOR_ADS_VFOV_DEG: f64 = 30.0;
 pub const SENSOR_FAR: f64 = 200.0;
 pub const SENSOR_NEAR: f64 = 0.04;
 /// Observation format version written by this sensor.
-pub const OBSERVATION_FORMAT: u32 = 3;
+pub const OBSERVATION_FORMAT: u32 = 4;
 /// Bytes in one RGBA8 plane.
 pub const PLANE_BYTES: usize = SENSOR_SIZE * SENSOR_SIZE * 4;
+/// Planes per observation (A, B, C).
+pub const PLANES: usize = 3;
+/// Bytes in one observation.
+pub const OBSERVATION_BYTES: usize = PLANE_BYTES * PLANES;
+/// Smallest presence-spot radius in pixels: a spot is at least ~3 px wide.
+pub const SPOT_MIN_RADIUS: f64 = 2.0;
 /// Displacement in pixels is divided by this before encoding.
 pub const FLOW_SCALE: f64 = 32.0;
 /// A pawn moving faster than this (m/s) is flagged MOVING.
@@ -35,23 +46,52 @@ const MOVING_SPEED: f64 = 0.1;
 /// A pawn that jumps further than this between observations has teleported.
 const TELEPORT_DIST: f64 = 4.0;
 
-/// Sensor camera: eye position and view angles (radians), no display effects.
+/// Vertical sensor FOV (degrees) for an ADS blend in 0..1.
+pub fn sensor_vfov_deg(ads: f64) -> f64 {
+    lerp(SENSOR_VFOV_DEG, SENSOR_ADS_VFOV_DEG, ads.clamp(0.0, 1.0))
+}
+
+/// Sensor camera: eye position, view angles (radians) and vertical FOV
+/// (degrees), no display effects.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SensorCamera {
     pub eye: Vec3,
     pub yaw: f64,
     pub pitch: f64,
+    pub vfov_deg: f64,
+}
+
+/// Where a world point lands in the image.
+#[derive(Clone, Copy, Debug)]
+struct Projected {
+    /// Continuous pixel coordinates, x right, y down.
+    x: f64,
+    y: f64,
+    /// Distance along the view axis (m).
+    depth: f64,
 }
 
 impl SensorCamera {
-    /// Eye, yaw and pitch of an actor (recoil, bob and FOV changes excluded).
+    /// Eye, yaw, pitch and ADS-driven FOV of an actor (recoil, bob and display
+    /// FOV effects excluded).
     pub fn of_actor(world: &World, actor: u32) -> SensorCamera {
         let p = world.pawn(actor);
         SensorCamera {
             eye: p.eye_position(),
             yaw: p.yaw,
             pitch: p.pitch,
+            vfov_deg: sensor_vfov_deg(p.weapon.ads_amount),
         }
+    }
+
+    /// tan(vfov / 2).
+    fn th(&self) -> f64 {
+        tan(deg_to_rad(self.vfov_deg) * 0.5)
+    }
+
+    /// Pixels per unit of (lateral offset / depth).
+    fn focal_px(&self) -> f64 {
+        SENSOR_SIZE as f64 * 0.5 / self.th()
     }
 
     /// World-space unit ray through the centre of pixel (i, j), top-left origin.
@@ -65,19 +105,25 @@ impl SensorCamera {
             .rotated_y(self.yaw)
     }
 
-    /// Continuous pixel coordinates (x right, y down) of a world point, or
-    /// None when it is behind the near plane.
-    fn project(&self, p: Vec3, th: f64) -> Option<(f64, f64)> {
+    /// Continuous pixel coordinates (x right, y down) of a world point with
+    /// this camera's own FOV, or None when it is behind the near plane.
+    fn project(&self, p: Vec3) -> Option<(f64, f64)> {
+        self.project_depth(p).map(|q| (q.x, q.y))
+    }
+
+    fn project_depth(&self, p: Vec3) -> Option<Projected> {
         let v = (p - self.eye).rotated_y(-self.yaw).rotated_x(-self.pitch);
         if v.z > -SENSOR_NEAR {
             return None;
         }
         let n = SENSOR_SIZE as f64;
+        let th = self.th();
         let d = -v.z;
-        Some((
-            (v.x / d / th + 1.0) * 0.5 * n,
-            (1.0 - v.y / d / th) * 0.5 * n,
-        ))
+        Some(Projected {
+            x: (v.x / d / th + 1.0) * 0.5 * n,
+            y: (1.0 - v.y / d / th) * 0.5 * n,
+            depth: d,
+        })
     }
 }
 
@@ -88,7 +134,7 @@ struct PawnPose {
     alive: bool,
 }
 
-/// Reusable sensor: two planes plus what the previous observation saw.
+/// Reusable sensor: three planes plus what the previous observation saw.
 pub struct VisionSensor {
     planes: Vec<u8>,
     prev: Option<(SensorCamera, Vec<PawnPose>)>,
@@ -116,13 +162,13 @@ pub fn encode_proximity(t: f64) -> u8 {
 impl VisionSensor {
     pub fn new() -> VisionSensor {
         VisionSensor {
-            planes: vec![0; PLANE_BYTES * 2],
+            planes: vec![0; OBSERVATION_BYTES],
             prev: None,
             observer: None,
         }
     }
 
-    /// Both planes, A then B, 73,728 bytes.
+    /// All planes, A then B then C, 110,592 bytes.
     pub fn planes(&self) -> &[u8] {
         &self.planes
     }
@@ -141,7 +187,7 @@ impl VisionSensor {
         }
         self.observer = Some(actor);
         let cam = SensorCamera::of_actor(world, actor);
-        let th = tan(deg_to_rad(SENSOR_VFOV_DEG) * 0.5);
+        let th = cam.th();
         let right = Vec3::X.rotated_y(cam.yaw);
         let back = Vec3::Z.rotated_y(cam.yaw);
         let walk_cos = cos(floor_max_angle());
@@ -161,7 +207,8 @@ impl VisionSensor {
             let pp = prev.iter().find(|q| q.id == id)?;
             (pp.alive && (now - pp.pos).length() < TELEPORT_DIST).then_some(pp.pos)
         };
-        let (out_a, out_b) = self.planes.split_at_mut(PLANE_BYTES);
+        let (out_a, rest) = self.planes.split_at_mut(PLANE_BYTES);
+        let (out_b, out_c) = rest.split_at_mut(PLANE_BYTES);
         for j in 0..SENSOR_SIZE {
             for i in 0..SENSOR_SIZE {
                 let o = (j * SENSOR_SIZE + i) * 4;
@@ -177,7 +224,7 @@ impl VisionSensor {
                     out_a[o + 3] = encode_signed(n.dot(back));
                     // Static: motion comes from the camera only.
                     let flow = self.prev.as_ref().and_then(|(pc, _)| {
-                        pc.project(p, th)
+                        pc.project(p)
                             .map(|(px, py)| ((i as f64 + 0.5) - px, (j as f64 + 0.5) - py))
                     });
                     let (fx, fy) = flow.unwrap_or((0.0, 0.0));
@@ -221,7 +268,7 @@ impl VisionSensor {
                     }
                 };
                 let flow = match (&self.prev, prev_point) {
-                    (Some((pc, _)), Some(pp)) => pc.project(pp, th).map(|(px, py)| {
+                    (Some((pc, _)), Some(pp)) => pc.project(pp).map(|(px, py)| {
                         ((i as f64 + 0.5) - px, (j as f64 + 0.5) - py)
                     }),
                     _ => None,
@@ -233,19 +280,217 @@ impl VisionSensor {
                 out_b[o + 3] = 0;
             }
         }
+        draw_presence(world, actor, &cam, out_c);
         // A dead observer's next view is after a respawn teleport: no motion.
         self.prev = (!observer.dead).then_some((cam, poses));
+    }
+}
+
+/// Plane C: a soft spot at each visible, on-screen opponent's body centre
+/// (C.r) and head centre (C.g). Max across opponents; C.b and C.a stay zero.
+fn draw_presence(world: &World, actor: u32, cam: &SensorCamera, out: &mut [u8]) {
+    out.fill(0);
+    let focal = cam.focal_px();
+    let visible = |p: Vec3| -> bool {
+        (p - cam.eye).length() <= SENSOR_FAR && world.line_of_sight(cam.eye, p)
+    };
+    for o in world.pawns() {
+        if o.id == actor || o.dead {
+            continue;
+        }
+        let ((a, b, body_r), (head, head_r)) = o.hitboxes();
+        let pos = o.position();
+        let h = o.height();
+        let head_seen = visible(head);
+        let body_seen = head_seen
+            || [
+                pos + Vec3::UP * (h * 0.68),
+                pos + Vec3::UP * (h * 0.45),
+                pos + Vec3::UP * 0.1,
+            ]
+            .into_iter()
+            .any(visible);
+        if body_seen {
+            spot(cam, (a + b) * 0.5, body_r, focal, out, 0);
+        }
+        if head_seen {
+            spot(cam, head, head_r, focal, out, 1);
+        }
+    }
+}
+
+/// Draw `max(0, 1 - d / r)` around the projection of `p` into byte `channel`
+/// of each pixel, keeping the larger value. Off-screen points draw nothing.
+fn spot(cam: &SensorCamera, p: Vec3, radius: f64, focal: f64, out: &mut [u8], channel: usize) {
+    let Some(q) = cam.project_depth(p) else {
+        return;
+    };
+    let n = SENSOR_SIZE as f64;
+    if !(q.x >= 0.0 && q.x < n && q.y >= 0.0 && q.y < n) {
+        return;
+    }
+    let r = (radius * focal / q.depth).max(SPOT_MIN_RADIUS);
+    let lo = |c: f64| (c - r).floor().max(0.0) as usize;
+    let hi = |c: f64| ((c + r).ceil() as usize).min(SENSOR_SIZE - 1);
+    for j in lo(q.y)..=hi(q.y) {
+        for i in lo(q.x)..=hi(q.x) {
+            let dx = i as f64 + 0.5 - q.x;
+            let dy = j as f64 + 0.5 - q.y;
+            let v = 1.0 - (dx * dx + dy * dy).sqrt() / r;
+            if v <= 0.0 {
+                continue;
+            }
+            let o = (j * SENSOR_SIZE + i) * 4 + channel;
+            out[o] = out[o].max((255.0 * v).round() as u8);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{World, WorldConfig};
+    use crate::{ControllerSpec, PawnKind, World, WorldConfig};
+
+    fn plane(s: &VisionSensor, k: usize) -> &[u8] {
+        &s.planes()[k * PLANE_BYTES..(k + 1) * PLANE_BYTES]
+    }
+
+    /// Pixels of plane C channel `ch` above zero, and the brightest one.
+    fn spot_stats(s: &VisionSensor, ch: usize) -> (usize, Option<(usize, usize, u8)>) {
+        let c = plane(s, 2);
+        let mut count = 0;
+        let mut best: Option<(usize, usize, u8)> = None;
+        for (k, px) in c.chunks(4).enumerate() {
+            if px[ch] > 0 {
+                count += 1;
+                if best.is_none_or(|b| px[ch] > b.2) {
+                    best = Some((k % SENSOR_SIZE, k / SENSOR_SIZE, px[ch]));
+                }
+            }
+        }
+        (count, best)
+    }
+
+    /// Arena with dummy 1 standing `dist` m straight ahead of the player
+    /// (offset `down` m below the player's floor level).
+    fn facing_world(dist: f64, down: f64) -> World {
+        let sp = World::new(WorldConfig::default()).level().player_spawn;
+        facing_world_at(sp.pos, sp.yaw, dist, down)
+    }
+
+    /// The same, from `base` facing `yaw`. Far outside the arena nothing
+    /// blocks the view (pawns are only placed, never stepped there).
+    fn facing_world_at(base: Vec3, yaw: f64, dist: f64, down: f64) -> World {
+        let mut w = World::new(WorldConfig {
+            populate: false,
+            ..WorldConfig::default()
+        });
+        w.add_pawn(PawnKind::Player, ControllerSpec::External, base, yaw);
+        let fwd = Vec3::new(0.0, 0.0, -1.0).rotated_y(yaw);
+        let at = base + fwd * dist - Vec3::UP * down;
+        w.add_pawn(PawnKind::Dummy, ControllerSpec::External, at, yaw);
+        w
+    }
+
+    const OPEN: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 1000.0 };
 
     fn px(s: &VisionSensor, plane: usize, i: usize, j: usize) -> [u8; 4] {
         let o = plane * PLANE_BYTES + (j * SENSOR_SIZE + i) * 4;
         s.planes()[o..o + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn fov_follows_ads() {
+        assert_eq!(sensor_vfov_deg(0.0), 90.0);
+        assert_eq!(sensor_vfov_deg(1.0), 30.0);
+        assert_eq!(sensor_vfov_deg(0.5), 60.0);
+        assert_eq!(sensor_vfov_deg(7.0), 30.0);
+    }
+
+    #[test]
+    fn visible_opponent_leaves_body_and_head_spots() {
+        let w = facing_world(8.0, 0.0);
+        let mut s = VisionSensor::new();
+        s.observe(&w, 0);
+        let (body_n, body) = spot_stats(&s, 0);
+        let (head_n, head) = spot_stats(&s, 1);
+        let (bx, by, bv) = body.expect("body spot");
+        let (hx, hy, hv) = head.expect("head spot");
+        assert!(bv >= 150 && hv >= 150, "spots peak near 1: {bv} {hv}");
+        assert!((bx as i32 - 48).abs() <= 1, "body spot centred: {bx}");
+        assert!(hy < by && (hx as i32 - bx as i32).abs() <= 1, "head above body");
+        assert!(body_n > 9 && head_n > 9, "spots wider than the minimum up close");
+        // The reserved bytes stay zero.
+        assert!(plane(&s, 2).chunks(4).all(|c| c[2] == 0 && c[3] == 0));
+    }
+
+    #[test]
+    fn distant_opponent_still_leaves_a_minimum_spot() {
+        let w = facing_world_at(OPEN, 0.0, 150.0, 0.0);
+        let mut s = VisionSensor::new();
+        s.observe(&w, 0);
+        let (n, best) = spot_stats(&s, 0);
+        if let Some((_, _, v)) = best {
+            assert!(v >= 128 && (9..=16).contains(&n), "min spot: {n} px, peak {v}");
+        } else {
+            panic!("no spot for a distant, visible opponent");
+        }
+    }
+
+    #[test]
+    fn hidden_or_off_screen_opponents_leave_no_spot() {
+        let mut s = VisionSensor::new();
+        // Below the floor: on-screen, but every sample is behind the floor box.
+        let w = facing_world(8.0, 5.0);
+        assert!(!w.line_of_sight(w.pawn(0).eye_position(), w.pawn(1).position() + Vec3::UP));
+        s.observe(&w, 0);
+        assert_eq!(spot_stats(&s, 0).0 + spot_stats(&s, 1).0, 0);
+        // Behind the observer.
+        let w = facing_world(-8.0, 0.0);
+        s.reset();
+        s.observe(&w, 0);
+        assert_eq!(spot_stats(&s, 0).0 + spot_stats(&s, 1).0, 0);
+    }
+
+    #[test]
+    fn ads_zooms_the_sensor_and_flow_follows() {
+        let mut w = facing_world_at(OPEN, 0.0, 20.0, 0.0);
+        let at = w.pawn(1).position();
+        let mut s = VisionSensor::new();
+        s.observe(&w, 0);
+        let hip = spot_stats(&s, 0).0;
+        // Hold ADS until fully zoomed; keep the dummy where it was.
+        let n = w.pawns().len();
+        let mut cmd = vec![0f32; n * crate::INPUT_FLOATS];
+        cmd[5] = 1.0;
+        for _ in 0..30 {
+            w.step(&cmd, &[]);
+        }
+        w.set_pawn_position(1, at);
+        assert_eq!(SensorCamera::of_actor(&w, 0).vfov_deg, SENSOR_ADS_VFOV_DEG);
+        s.observe(&w, 0);
+        let ads = spot_stats(&s, 0).0;
+        assert!(ads > hip * 2, "zoomed spot is larger: {hip} -> {ads}");
+    }
+
+    #[test]
+    fn flow_reprojects_through_the_zoom() {
+        let mut w = facing_world(-8.0, 0.0);
+        let mut s = VisionSensor::new();
+        s.observe(&w, 0);
+        let n = w.pawns().len();
+        let mut cmd = vec![0f32; n * crate::INPUT_FLOATS];
+        cmd[5] = 1.0;
+        for _ in 0..3 {
+            w.step(&cmd, &[]);
+        }
+        assert!(SensorCamera::of_actor(&w, 0).vfov_deg < SENSOR_VFOV_DEG);
+        s.observe(&w, 0);
+        // Zooming in pushes the floor outward: the right side moves right,
+        // the left side left, the centre column stays put.
+        let fx = |i: usize| px(&s, 1, i, 90)[0] as i32 - 128;
+        assert!(fx(90) > 0 && fx(5) < 0, "radial flow: {} {}", fx(5), fx(90));
+        assert!(fx(48).abs() <= 1, "centre has no flow: {}", fx(48));
     }
 
     #[test]
@@ -270,7 +515,7 @@ mod tests {
         assert!(a[2] > 240, "floor normal points up: {a:?}");
         assert_ne!(b[2] & flags::WALKABLE, 0);
         // First observation: zero motion everywhere.
-        assert!(s.planes()[PLANE_BYTES..].chunks(4).all(|c| c[0] == 128 && c[1] == 128));
+        assert!(plane(&s, 1).chunks(4).all(|c| c[0] == 128 && c[1] == 128));
     }
 
     #[test]
@@ -306,7 +551,7 @@ mod tests {
         let w = World::new(WorldConfig::default());
         let mut s = VisionSensor::new();
         s.observe(&w, 0);
-        let b = &s.planes()[PLANE_BYTES..];
+        let b = plane(&s, 1);
         let ammo = b
             .chunks(4)
             .filter(|c| c[3] & object_class::AMMO != 0)
@@ -324,7 +569,7 @@ mod tests {
         let any = (0..w.pawns().len() as u32).any(|a| {
             s.reset();
             s.observe(&w, a);
-            s.planes()[PLANE_BYTES..].chunks(4).any(|c| c[2] & flags::OPPONENT != 0)
+            plane(&s, 1).chunks(4).any(|c| c[2] & flags::OPPONENT != 0)
         });
         assert!(any, "some actor sees an opponent");
     }

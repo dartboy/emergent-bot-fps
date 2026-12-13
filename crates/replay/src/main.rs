@@ -8,7 +8,8 @@
 //!       Rerun browser recordings (fps-recording-v1) and check every tick's hash.
 //!   replay gen-fixture [--out FILE] [--ticks N] [--seed S] [--map-seed M [--side A|B]]
 //!       Write a native recording for the native/WASM parity check (arena,
-//!       or the generated map M).
+//!       or the generated map M), with sensor digests from actor 0 every
+//!       third tick.
 //!   replay gen-fixture --traversal [--out FILE] [--seed S]
 //!       The scripted route through the arena's traversal corner.
 //!   replay mapgen --seed S
@@ -60,7 +61,9 @@ fn main() {
         "gen-fixture" if args.iter().any(|a| a == "--traversal") => {
             let out = opt("--out").unwrap_or_else(|| "fixtures/parity/traversal_v1.json".into());
             let seed = opt("--seed").and_then(|s| s.parse().ok()).unwrap_or(7);
-            let (v, summary) = recording::generate_traversal(seed);
+            let (mut v, summary) = recording::generate_traversal(seed);
+            let spotted = recording::add_vision(&mut v);
+            let summary = format!("{summary}; {spotted} observations with a presence spot");
             std::fs::write(&out, serde_json::to_string(&v).unwrap()).expect("write fixture");
             println!("wrote {out}: {summary}");
         }
@@ -75,7 +78,9 @@ fn main() {
                 }
                 None => sim::MapSpec::Arena,
             };
-            let (v, summary) = recording::generate(ticks, seed, map);
+            let (mut v, summary) = recording::generate(ticks, seed, map);
+            let spotted = recording::add_vision(&mut v);
+            let summary = format!("{summary}; {spotted} observations with a presence spot");
             if let Some(dir) = std::path::Path::new(&out).parent() {
                 std::fs::create_dir_all(dir).expect("create fixture dir");
             }

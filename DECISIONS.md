@@ -123,3 +123,57 @@ Implementer's calls:
 | State hash | Unchanged: it covers the level id (which includes the map seed) and box count, so arena hashes are identical to `sim-0.2.0`. |
 | Fixtures | Arena fixtures untouched (they still say `sim-0.2.0`; verify warns and passes). New `gen_rotate_v1.json` (map seed 1, side A) and `gen_mirror_v1.json` (map seed 9, side B), 1800 ticks each, with packed level boxes compared exactly in WASM. |
 | Measured | 1000-seed sweep: 0 fallbacks, 5.8 % of attempts rejected, worst 2.9 ms native; in WASM (Node, release) 1.3 ms mean and under 6 ms worst including world construction. |
+
+## Bot perception, memory, actions and training program, 2026-12-13 (planned, not built)
+
+Agreed with the user; full write-up in `docs/bot-plan.md`, which supersedes the policy-input parts of `rebuild.md` ("External policy contract v1") and the open questions in `docs/handoff-bot-io.md`.
+
+| Topic | Decision |
+| --- | --- |
+| Principle | The bot perceives like a human: mostly vision planes, plus what a player also knows (own motion and inputs, HUD, sound, damage direction). No through-wall, off-screen or map-coordinate knowledge. The sensor is independent of the game's look. |
+| Vision | `[1,10,96,96]`, observation format v4: proximity, 3 normals, 2 flow, opponent mask, ammo mask, opponent body spot, opponent head spot (soft spots with a minimum size, line of sight and on-screen only). Binary planes per category, never a packed colour channel. Climbable and walkable stay out of the first model. |
+| ADS | The sensor zooms 90° → 30° vertical following the ADS blend; flow reprojects with each frame's FOV. |
+| State | `[1,52]`: adds heading sin/cos, traversal kind and progress, jump held time, sprint-airborne, ammo as fraction and raw count, damage direction, 8 hearing sectors (gunshots; sprint and walk footsteps, crouch silent). No hit marker. |
+| Memory | GRU 256, reset on own respawn, round/map change and model change. Recordings keep each life unbroken; the trainer picks the window. Object-permanence auxiliary head: decided later (true opponent poses recorded as diagnostics). |
+| Actions | Model outputs logits `[1,52]`: move mean and spread (continuous), 21 look bins per axis, 6 button logits. Rust samples with a seeded per-bot stream and a temperature, at 20 Hz, one shared jump button. Configurable reaction delay, default 0. |
+| Tuning | Nothing frozen yet; revisit `max_turn_rate`, stand/crouch height, `traversal_hold_time` and sensor FOVs before a large human dataset. Robustness through ±10–15 % feel jitter in self-play; no tuning values as inputs. |
+| Stand-in policies | Scripted and random, switchable per actor; also usable as RL opponents. |
+| Code home | Rust `sim::bot`, shared by native, WASM, the environment and readers. The new senses are built in the I/O phase, before any data exists. |
+| Actors | Browser: the bot takes actor 1. Native tests: bot vs bot. |
+| Training | A separate program in `trainer/` (same repo): a batched Rust environment crate with Python bindings, and a Python/PyTorch trainer on the local NVIDIA GPU (recurrent PPO first, self-play pools, configurable rewards, random maps, free-for-all). RL from scratch first, imitation of human play later. The game never trains. |
+| Watching training (revised same day) | Saved episodes only, no live stream: the trainer saves sample episodes (setup plus every actor's applied inputs per tick; default one every N iterations plus one per checkpoint, configurable), and the client opens them with the file picker and replays them through the deterministic sim. The client never connects to or starts a trainer. Progress charts out of scope for now. |
+| Trainer hardware and Python | Headless CLI with a run config. Network on the RTX 5080 (CUDA 12.8+ PyTorch); sim and vision sensor stay on CPU threads for byte-identical observations, revisited only if measured throughput demands it. Python in a uv-managed `trainer/.venv` pinned to a PyTorch-supported version, with a lockfile. Cloud GPUs later, not built now. |
+| Build order | The plan's order: contracts, sensor v4, `sim::bot`, browser bot, then environment crate, trainer, episode viewer, ONNX in the browser. |
+
+## Bot contracts written, 2026-12-13 (step 1 of `docs/bot-plan.md`)
+
+Contracts only; no code changed. `rebuild.md` now has "Observation format v4" (replacing v3) and "Policy contract v2" (replacing "External policy contract v1").
+
+Implementer's calls, to revisit freely until a dataset exists:
+
+| Topic | Decision |
+| --- | --- |
+| Byte packing | v4 adds a third RGBA8 plane C (r body spot, g head spot, b/a reserved) after the unchanged A and B planes: 110,592 bytes per observation. |
+| Spot visibility | The body spot needs any of head, chest, pelvis, feet + 0.1 m visible; the head spot needs the head sample visible, so a head behind cover is never marked. Pawns don't block the test. A point draws only if it projects inside the image. |
+| Spot shape | `max(0, 1 − d / r)` with `r = max(2 px, projected hitbox radius)`; per-pixel max across opponents. |
+| ADS FOV | Linear in degrees from 90° to 30° with the ADS blend. |
+| State normalisers | Fixed SI divisors with clips (velocity / 10, look deltas / 54°, timers in seconds), fractions only where the plan asked (ammo, health, jump hold against `traversal_hold_time`). |
+| Damage direction | Stored world direction to the shooter's eye, shown relative to the current yaw; intensity 1 on hit, linear to 0 over 1 s; newest hit wins. |
+| Hearing | Sector 0 ahead, clockwise; linear decay to 0 over 0.5 s, then `base / (1 + (d/ref)²)` per sound: gunshot 1.0 / 30 m, sprint step 0.5 / 8 m, walk step 0.25 / 4 m. |
+| Action decode | Move mean `tanh`, log spread clamped to [−5, 0.5]; look bins ±{0.005, 0.01, 0.017, 0.03, 0.05, 0.09, 0.17, 0.3, 0.55, 1} and 0 (0.27°–54° per decision at defaults); fixed draw order; T = 0 draws nothing. |
+| Timing | A capture at tick t (t % 3 == 0) applies from t + 1 + reaction delay; exact in training and native tests, first tick at or after that in the browser. |
+| Versions | `OBSERVATION_FORMAT = 4`, `STATE_LAYOUT = 1`, `ACTION_LAYOUT = 1`, `POLICY_CONTRACT = 2`, `manifest_version = 1`. |
+
+## Sensor v4, sound and damage-origin events, 2026-12-13 (step 2 of `docs/bot-plan.md`)
+
+`sim-0.5.0`, observation format 4. Layout stays v2 (additive changes only).
+
+| Topic | Decision |
+| --- | --- |
+| Sensor | Plane C (body spot, head spot) and the ADS zoom (90° → 30°, linear in degrees) as written in `rebuild.md`. `SensorCamera` carries its own `vfov_deg`, so flow reprojects through the previous observation's FOV. 110,592 bytes per observation. |
+| Sounds | New `EventKind::Sound { kind, at }` with `SoundKind::{Gunshot, SprintStep, WalkStep}` and `SoundKind::loudness()` (base, ref). Gunshots ride along with every `Fired`. |
+| Footstep cadence | Stateless: emitted when `(tick + 7 × actor) % period == 0` (18 ticks sprinting, 27 walking) while alive, grounded, not traversing, sliding or crouched, faster than 1 m/s. No new pawn state, so state hashes are identical to `sim-0.4.0`. |
+| Damage origin | `Damaged` gains `from: Option<Vec3>`: the shooter's eye for shots, `None` for harness/self damage. Hearing and damage direction themselves (decay, sectors, intensity) are per-observer features and come with `sim::bot` in step 3. |
+| Browser layout | Additive, still v2: event type 15 `sound` (kind, x, y, z); `damaged` payload gains `has_from, from_x, from_y, from_z`. The dev bot-vision view gains a "presence" tile and shows the live sensor FOV. |
+| Fixtures | Hashes unchanged; the four native fixtures are regenerated (label `sim-0.5.0`) and now carry a `vision` block: FNV-1a 32 of the sensor bytes from actor 0 every third tick. `parity.mjs` compares them in WASM: 2,815 observations identical, 1,125 of them with presence spots, 1,272 ticks with ADS held. `browser_session_v1.json` is untouched (`sim-0.4.0`, warns, identical hashes). |
+| Measured | `replay bench` release, arena, 600 observations, two runs each on this PC: v3 (`177cb96`) 2.81–2.87 ms mean, v4 2.81 ms mean. Plane C and the zoom add no measurable cost. The earlier ~2 ms figure came from another measurement; on this PC one core gives about 350 observations/s. |

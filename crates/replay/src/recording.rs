@@ -66,6 +66,10 @@ fn step(w: &mut World, cmd: &[f32; INPUT_FLOATS], assist: &[f32; 2]) -> String {
 pub fn load(path: &str) -> Result<Recording, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    parse(&v, path)
+}
+
+fn parse(v: &Value, path: &str) -> Result<Recording, String> {
     if v["format"] != "fps-recording-v1" {
         return Err(format!("{path}: not an fps-recording-v1 file"));
     }
@@ -124,6 +128,44 @@ pub fn load(path: &str) -> Result<Recording, String> {
             .map(|h| h.as_str().unwrap_or("").to_string())
             .collect(),
     })
+}
+
+/// FNV-1a, 32-bit: small enough to recompute quickly in JS.
+pub fn fnv1a32(bytes: &[u8]) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for &b in bytes {
+        h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// Add sensor digests for the native/WASM parity check: replay the recording
+/// and, after every tick whose completed-tick count is a multiple of 3,
+/// observe from actor 0 with one sensor (so flow is exercised) and store the
+/// FNV-1a 32 of all planes. Returns how many observations had a presence spot.
+pub fn add_vision(v: &mut Value) -> usize {
+    use sim::vision::{VisionSensor, OBSERVATION_FORMAT, PLANE_BYTES};
+    let r = parse(v, "generated").expect("own fixture parses");
+    let mut w = world_for(r.seed, &r.tuning, r.map);
+    let mut sensor = VisionSensor::new();
+    let mut digests = Vec::new();
+    let mut spotted = 0;
+    for (c, a) in r.commands.iter().zip(&r.assist) {
+        step(&mut w, c, a);
+        if w.tick() % 3 == 0 {
+            sensor.observe(&w, 0);
+            let planes = sensor.planes();
+            spotted += planes[2 * PLANE_BYTES..].iter().any(|&b| b > 0) as usize;
+            digests.push(format!("{:08x}", fnv1a32(planes)));
+        }
+    }
+    v["vision"] = json!({
+        "observation_format": OBSERVATION_FORMAT,
+        "actor": 0,
+        "every": 3,
+        "digests": digests,
+    });
+    spotted
 }
 
 /// Rerun a recording; Ok(ticks) when every tick's hash matches.

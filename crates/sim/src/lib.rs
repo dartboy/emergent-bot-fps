@@ -27,7 +27,9 @@ pub use level::{Level, MapSpec, ScriptMode, Side, Symmetry};
 pub use math::Vec3;
 pub use pawn::{MoveState, Pawn, PawnKind};
 pub use tuning::{Tuning, PARAMS};
-pub use world::{ControllerSpec, Event, EventKind, Snapshot, World, WorldConfig, DT, TICK_RATE};
+pub use world::{
+    ControllerSpec, Event, EventKind, Snapshot, SoundKind, World, WorldConfig, DT, TICK_RATE,
+};
 
 pub use mapgen::MAPGEN_VERSION;
 
@@ -35,4 +37,7 @@ pub use mapgen::MAPGEN_VERSION;
 /// 0.3.0: worlds are built from a `MapSpec` (arena or generated map).
 /// 0.4.0: vault, mantle and climb on the jump input; `no_mantle` boxes;
 /// playground traversal corner; generator `gen_v2` (vault rails).
-pub const SIM_VERSION: &str = "sim-0.4.0";
+/// 0.5.0: sound events (gunshots, footsteps) and the damage origin on
+/// `Damaged`, for bot hearing and damage direction. State and hashes are
+/// unchanged from 0.4.0.
+pub const SIM_VERSION: &str = "sim-0.5.0";

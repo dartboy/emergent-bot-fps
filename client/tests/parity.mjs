@@ -1,5 +1,7 @@
 // Native/WASM parity: rerun native recordings through the WASM build in Node
-// and require the same state hash after every tick.
+// and require the same state hash after every tick. Recordings with a
+// `vision` block also require identical sensor bytes (FNV-1a 32 of every
+// plane) from actor 0 after every third tick.
 // Usage: node tests/parity.mjs [recording.json ...]
 // (defaults to fixtures/parity/*.json; `npm run parity` rebuilds the WASM first)
 import { readFileSync, readdirSync } from "node:fs";
@@ -15,6 +17,13 @@ let files = process.argv.slice(2);
 if (files.length === 0) {
   const dir = path.join(root, "fixtures/parity");
   files = readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => path.join(dir, f));
+}
+
+/** FNV-1a 32, as `recording::fnv1a32` in the replay tool. */
+function fnv1a32(bytes) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i], 0x01000193);
+  return (h >>> 0).toString(16).padStart(8, "0");
 }
 
 let failed = 0;
@@ -41,6 +50,12 @@ for (const file of files) {
       continue;
     }
   }
+  const layout = JSON.parse(Sim.layout());
+  const vis = rec.vision && rec.vision.observation_format === layout.observation_format ? rec.vision : null;
+  if (rec.vision && !vis) {
+    console.log(`note ${path.relative(root, file)}: vision digests are format ${rec.vision.observation_format}, wasm writes ${layout.observation_format}; skipped`);
+  }
+  let visAt = 0, visBad = -1;
   const n = sim.actor_count();
   const cmd = new Float32Array(n * 10);
   const assist = new Float32Array(n * 2);
@@ -54,14 +69,27 @@ for (const file of files) {
       bad = i;
       break;
     }
+    if (vis && sim.tick() % vis.every === 0) {
+      sim.vision_observe(vis.actor);
+      const bytes = new Uint8Array(wasmMemory.buffer, sim.vision_ptr(), sim.vision_len());
+      if (fnv1a32(bytes) !== vis.digests[visAt]) {
+        visBad = visAt;
+        break;
+      }
+      visAt++;
+    }
   }
   const ms = performance.now() - t0;
   const name = path.relative(root, file);
-  if (bad >= 0) {
+  if (visBad >= 0) {
+    failed++;
+    console.log(`FAIL ${path.relative(root, file)}: vision differs at observation ${visBad} (tick ${sim.tick()})`);
+  } else if (bad >= 0) {
     failed++;
     console.log(`FAIL ${name}: diverged at tick ${bad + 1} (native ${rec.hashes[bad]}, wasm ${sim.state_hash()})`);
   } else {
-    console.log(`ok   ${name}: ${rec.commands.length} ticks identical (${((ms * 1000) / rec.commands.length).toFixed(1)} µs/tick incl. hashing)`);
+    const v = vis ? `, ${visAt} observations identical` : "";
+    console.log(`ok   ${name}: ${rec.commands.length} ticks identical${v} (${((ms * 1000) / rec.commands.length).toFixed(1)} µs/tick incl. hashing${vis ? " and vision" : ""})`);
   }
   sim.free();
 }

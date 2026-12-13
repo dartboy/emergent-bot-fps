@@ -2,7 +2,7 @@
 
 **Build a local, single-player browser FPS.** Keep the player controller and arena deterministic, collect demonstrations for an external trainer, and run a neural opponent on the player's machine. This is the implementation plan for the rebuild and supersedes the two earlier bot plans.
 
-Multiplayer is deferred. Leave servers, sockets, packet formats, remote players, prediction and reconciliation outside this build. Keep training external as well. The native target in this phase is a local test and replay executable. Python bindings, training infrastructure and self-play can follow separately.
+Multiplayer is deferred. Leave servers, sockets, packet formats, remote players, prediction and reconciliation outside this build. Training is a separate program in `trainer/` that drives a headless Rust environment through Python bindings; the game never trains. The plan is `docs/bot-plan.md`.
 
 ## Architecture at a glance
 
@@ -14,7 +14,7 @@ Multiplayer is deferred. Leave servers, sockets, packet formats, remote players,
 | TypeScript + Vite | Own browser time, input devices, UI, saved settings, model selection, recordings and worker lifecycle. |
 | WebGL 2 + GLSL | Render the interpolated player view and provide a comparison path for bot vision. |
 | ONNX Runtime Web worker | Decode observations and run a recurrent policy at 20 Hz. Try WebGPU, with CPU WASM fallback. |
-| External trainer | Consume exported sessions and return an ONNX model and manifest. This document defines the exchange format. |
+| Trainer (`trainer/`) | Separate Python/PyTorch program driving a batched Rust environment. Returns an ONNX model and manifest, and saves sample episodes the client can replay. This document defines the exchange formats. |
 
 The Rust simulation WASM and ONNX Runtime WASM are independent binaries. The former runs every match, including when inference uses WebGPU. A player can launch the arena, play against scripted opponents and record data without loading either an ONNX model or the inference runtime.
 
@@ -88,57 +88,191 @@ Export one downloadable archive per session. Give each file a schema version and
 | vision.bin | Exact packed observations in index order, usually one human view every three ticks. Keep streams distinct if recording both views. |
 | diagnostics.jsonl | Optional world poses, visibility and outcomes keyed by tick. Exclude from inference and policy inputs. |
 
-- Record human observations with the same sensor renderer, projection rules and preprocessing as the bot, from the demonstrator's viewpoint. Use a fixed 96 × 96 sensor projection for v1 and record its exact FOV independently of display effects. Include ADS state. Preserve the entire 60 Hz intent stream.
+- Record human observations with the same sensor renderer, projection rules and preprocessing as the bot, from the demonstrator's viewpoint. Use the 96 × 96 sensor projection of observation format v4, whose FOV follows the ADS blend and ignores display effects. Include ADS state. Preserve the entire 60 Hz intent stream.
 - For an initial 20 Hz imitation dataset, pair the pre-action observation at t with mean movement/look rates over t through t+2 and button occupancy per tick. Preserve brief presses in the raw data. A proposed held-action target uses any press for jump/reload and majority occupancy for other buttons. Flag short taps and release/repress patterns that a held action cannot reproduce. Discard partial windows across resets or gaps. Keep sequences ordered and split evaluation by session.
-- At 20 Hz one view produces about 84.4 MiB per minute before compression. Stream bounded chunks to browser storage or downloadable segments. Surface dropped samples, storage failures and incomplete sessions. Never silently relabel a missing frame. Flush on stop and preserve completed chunks.
+- At 20 Hz one view produces about 126.6 MiB per minute before compression (observation format v4). Stream bounded chunks to browser storage or downloadable segments. Surface dropped samples, storage failures and incomplete sessions. Never silently relabel a missing frame. Flush on stop and preserve completed chunks.
 - Verify alignment by changing only the current look command in a replay. The current image and state must match, while the next pose must differ. Compare same-build state hashes under identical inputs, seeds and tuning.
 
-## Observation format v3
+## Observation format v4
 
-v3 differs from v2 only in flag bit 7 (climbable), reserved and always zero before: it is now set on fragments of cover boxes that traversal may use, meaning any `Cover` box without `no_mantle`. Floors, outer walls and `no_mantle` boxes never set it. It marks candidates only; whether a ledge can actually be reached depends on where the pawn stands. Everything else is unchanged from v2.
+v4 is the bot's vision. It adds a third plane with **opponent presence spots**, and the sensor **zooms with ADS**. Planes A and B, their bytes and their flags are unchanged from v3. The full reasoning is in `docs/bot-plan.md`.
 
-v2 differs from v1 only in byte 7: the reserved B.a byte now carries object-class bits (bit 0 = ammo pickup), and pickups set the interactable flag. Sensor-only pickups never block shots or movement.
+History: v3 set flag bit 7 (climbable) on cover boxes traversal may use (any `Cover` box without `no_mantle`; it marks candidates only). v2 put object-class bits in B.a (bit 0 = ammo pickup) and made pickups set the interactable flag. Sensor-only pickups never block shots or movement.
 
-Render a 96 × 96 perspective view from the observed actor’s eye. Start with a fixed 90° vertical sensor FOV, square aspect and identical clipping planes across backends. Both paths produce the same two RGBA8 planes. For the WebGL benchmark use one framebuffer with two linear RGBA8 colour attachments, drawBuffers and a shared depth attachment. Write both outputs in one fragment pass. Use depth testing, opaque writes, no blending, dithering, MSAA, sRGB conversion or post-processing. Sample data textures with nearest filtering.
+Render a 96 × 96 perspective view from the observed actor's eye: square aspect, identical clipping planes across backends (near 0.04 m, far 200 m). For the WebGL benchmark use one framebuffer with linear RGBA8 colour attachments, drawBuffers and a shared depth attachment. Use depth testing, opaque writes, no blending, dithering, MSAA, sRGB conversion or post-processing. Sample data textures with nearest filtering.
 
-| Byte | Attachment | Meaning |
+| Byte | Plane | Meaning |
 | --- | --- | --- |
 | 0 | A.r | Proximity = 5 / (5 + distance in metres), zero for sky |
 | 1–3 | A.gba | Geometric surface normal along bot right, world up and bot backward, using yaw only |
 | 4–5 | B.rg | Screen displacement X right, Y down, since previous observation |
 | 6 | B.b | Flags in bit order 0–7 below |
-| 7 | B.a | Object class bits: 0 ammo pickup; others reserved, clear to zero (v1: reserved) |
+| 7 | B.a | Object class bits: 0 ammo pickup; others reserved, clear to zero |
+| 8 | C.r | Opponent body spot, round(255 × value) |
+| 9 | C.g | Opponent head spot, round(255 × value) |
+| 10–11 | C.ba | Reserved, clear to zero |
 
-Store attachments as two contiguous 36,864-byte planes, RGBA interleaved within each. Total 72 KiB per observation, about 1.47 MB/s at 20 Hz. Flip WebGL rows once to top-left origin. Round proximity times 255. Encode signed values as round(127 × clamp(value, −1, 1)) + 128. Divide displacement in pixels by 32 before encoding. Use 128 for zero motion. Clear background normals to encoded zero.
+Store the three planes contiguously, 36,864 bytes each, RGBA interleaved within each, rows from the top. Total 110,592 bytes (108 KiB) per observation, about 2.2 MB/s at 20 Hz. Round proximity times 255. Encode signed values as round(127 × clamp(value, −1, 1)) + 128. Divide displacement in pixels by 32 before encoding. Use 128 for zero motion. Clear background normals to encoded zero.
 
-Compute motion by projecting the same surface point with current and previous observation camera and object transforms. Start with rigid objects. Zero motion on reset, newly spawned objects or invalid previous projection. This estimates geometric motion and can be unreliable at disocclusions.
+**Field of view.** The vertical FOV follows the observed pawn's ADS blend `a` (0–1, eased over `ads_time`): `vfov = 90° + (30° − 90°) × a`, linear in degrees. 90° is the hip view and 30° the zoomed view, a 3× zoom. The sensor FOV ignores every display effect (`ads_fov_mult`, sprint and slide FOV, head bob, land dip, traversal camera).
 
-**Flag bits** from least to most significant are opponent, interactable, walkable, hazard, destructible, moving, friendly and climbable. Only visible fragments contribute. A moving opponent encodes as 33. Decode each enabled flag as (byte >> bit) & 1. Keep walkability available for experiments and exclude it from the first model so slope traversal can be learned.
+**Motion.** Project the same surface point with the current and previous observation camera, each with its own FOV, and object transforms. Start with rigid objects. Zero motion on reset, newly spawned objects or invalid previous projection. This estimates geometric motion and can be unreliable at disocclusions and during the zoom.
+
+**Flag bits** from least to most significant are opponent, interactable, walkable, hazard, destructible, moving, friendly and climbable. Only visible fragments contribute. A moving opponent encodes as 33. Decode each enabled flag as (byte >> bit) & 1. In free-for-all every other pawn is an opponent.
+
+**Presence spots.** For each living opponent other than the observer:
+
+- **Points.** Body point: the centre of its capsule at its current height. Head point: the centre of its head sphere.
+- **Visibility.** Sample points are the head centre, chest, pelvis and feet + 0.1 m. A sample is visible if it lies within 200 m and the segment from the observer's eye to it hits no level box. Pawns do not block the test. The body spot needs at least one visible sample, and the head spot needs the head sample visible.
+- **On-screen.** A point draws only if it is in front of the near plane and projects inside the image. Nothing about an off-screen opponent reaches the image.
+- **Shape.** With `r = max(2, projected hitbox radius in pixels)` (capsule radius 0.4 m for the body, head radius 0.26 m for the head), a pixel whose centre is `d` pixels from the projected point gets `max(0, 1 − d / r)`. A sub-pixel opponent still leaves a spot about 3 px wide.
+- **Several opponents.** Take the maximum per pixel, never the sum.
 
 ## Tick and transfer contract
 
-The Rust sensor writes both planes into reusable byte storage. Copy the finished buffer once into a transferable pool for the worker. Only the WebGL path needs a readback ring. Apply the scheduling rules to both paths.
+The Rust sensor writes all three planes into reusable byte storage. Copy the finished buffer once into a transferable pool for the worker. Only the WebGL path needs a readback ring. Apply the scheduling rules to both paths.
 
-- At capture, freeze episode ID, tick, camera, physical state and previous applied controls together. Associate the snapshot with both image planes. Never pair delayed pixels with the latest simulation state.
-- WebGL only — use a three-slot PIXEL_PACK_BUFFER ring. For each attachment select readBuffer and issue readPixels with RGBA, UNSIGNED_BYTE and the corresponding byte offset. Insert a fence after both reads and flush. Poll clientWaitSync with zero timeout on later frames. Call getBufferSubData only after completion. Handle failed fences and release resources.
+- At capture, freeze episode ID, tick, camera, physical state and previous applied controls together. Associate the snapshot with all three image planes. Never pair delayed pixels with the latest simulation state.
+- WebGL only — use a three-slot PIXEL_PACK_BUFFER ring. For each attachment select readBuffer and issue readPixels with RGBA, UNSIGNED_BYTE and the corresponding byte offset. Insert a fence after the last read and flush. Poll clientWaitSync with zero timeout on later frames. Call getBufferSubData only after completion. Handle failed fences and release resources.
 - Transfer pooled ArrayBuffers to the worker and return them for reuse. Keep one inference in flight and at most one newer pending snapshot. Replace stale pending work, count drops and report tick gaps. Skip capture if the ring is full. Never block rendering for inference.
-- Apply the newest valid action on the next simulation tick. Hold movement and look rates between decisions. Hold all six buttons and let the pawn derive edges once per tick. Neutralize controls after 250 ms without a fresh result. Reject stale episode IDs and out-of-order results. Clear hidden state, prior transforms and controls on respawn.
+- Apply decisions on the schedule in "Decision timing" below. Hold movement and look rates between decisions. Hold all six buttons and let the pawn derive edges once per tick. Neutralize controls after 250 ms without a fresh result. Reject stale episode IDs and out-of-order results. Clear hidden state, prior transforms and controls on respawn.
 
-## External policy contract v1
+## Policy contract v2
 
-Ship an ONNX file plus a JSON manifest. Validate names, dtypes, dimensions, feature order, projection, normalization constants, action mapping and version before enabling the bot. Use float32 batch-one tensors. Export a single recurrent step. The offline trainer owns model design and weight updates.
+Replaces the external policy contract v1. The same contract serves the browser (ONNX Runtime Web), the training environment and the scripted and random stand-in policies: every policy source reads the same vision and state tensors and returns the same logits, and Rust code in `sim::bot` builds the inputs and decodes the outputs for every target. The reasoning is in `docs/bot-plan.md`.
+
+Version constants: `OBSERVATION_FORMAT = 4`, `STATE_LAYOUT = 1`, `ACTION_LAYOUT = 1`, `POLICY_CONTRACT = 2`.
+
+### Model tensors
+
+A model is an ONNX file plus a JSON manifest. Float32, batch one, a single recurrent step. The trainer owns the network design and weights.
 
 | Tensor | Shape | Contents |
 | --- | --- | --- |
-| vision | [1,8,96,96] | Proximity, three normals, two flow values, opponent and interactable masks, in that order |
-| state | [1,32] | Self features listed below, all known at capture time |
-| hidden_in | [1,128] | Last committed GRU state, initially zero |
-| action | [1,10] | Four signed axes and six button probabilities in InputState order |
-| hidden_out | [1,128] | Updated recurrent state |
+| `vision` | [1,10,96,96] | Decoded vision planes, below |
+| `state` | [1,52] | State features, below |
+| `hidden_in` | [1,256] | Last committed GRU state, zero after a reset |
+| `logits` | [1,52] | Action logits, below |
+| `hidden_out` | [1,256] | Updated GRU state |
 
-State indices 0–2 are local velocity, 3 pitch, 4–5 previous committed yaw and pitch deltas, 6–10 grounded/crouched/sprinting/sliding/colliding, 11 health, 12–13 magazine and reserve fractions, 14 reload remaining, 15 cooldown remaining, 16 ADS blend, 17 bloom, 18–19 slide remaining and cooldown, 20 time since previous observation, 21 damage received since previous observation, 22–31 previous tick's applied InputState. Zero history on reset. Record raw values plus exact divisors and clipping rules in the manifest. Use the same scales in the external reader and runtime.
+Each actor owns its hidden state. Reset it to zero on the actor's own respawn, on a new round or map, and on a model change. Commit `hidden_out` once per accepted decision. Keep a CPU copy for failover.
 
-Suggested fixture architecture uses a spatial CNN producing 128 values, a 32-value state encoder and a 128-unit GRU. If recurrent operators cause backend incompatibility, export equivalent primitive operations and verify outputs. Threshold buttons at 0.5, constrain movement length and look, reject nonfinite values. Each actor owns its own hidden state. Keep a CPU copy for failover. Invalidate pending results on pause, model change or respawn. On model change reset memory.
+### Vision tensor
+
+Decoded from observation format v4, rows from the top:
+
+| Channel | Source | Decode |
+| --- | --- | --- |
+| 0 | A.r | byte / 255 |
+| 1–3 | A.gba | (byte − 128) / 127 |
+| 4–5 | B.rg | (byte − 128) / 127 (already pixels / 32) |
+| 6 | B.b bit 0 | opponent mask, 0 or 1 |
+| 7 | B.a bit 0 | ammo pickup mask, 0 or 1 |
+| 8 | C.r | body spot, byte / 255 |
+| 9 | C.g | head spot, byte / 255 |
+
+The other flag bits (interactable, walkable, hazard, destructible, moving, friendly, climbable) stay in the observation bytes for experiments and are not model inputs.
+
+### State layout v1
+
+Every value is known at capture time, from the observing pawn and what it has perceived. Feature = clip(raw / divisor, lo, hi). Non-finite values become 0. Directions use the bot frame: right and forward from yaw only, world up. Angles that turn the view are positive right and up, matching the look outputs.
+
+| Index | Feature | Raw | Divisor | Clip |
+| --- | --- | --- | --- | --- |
+| 0–2 | Local velocity: right, up, forward | m/s | 10 | ±3 |
+| 3 | Pitch, positive up | rad | π/2 | ±1 |
+| 4–5 | sin yaw, cos yaw (yaw positive left from −Z) | — | 1 | ±1 |
+| 6–7 | Yaw and pitch change since the previous observation, positive right and up | degrees | 54 | ±2 |
+| 8–12 | Grounded, crouched, sprinting, sliding, colliding | 0/1 | 1 | — |
+| 13–15 | Traversal kind one-hot: vault, mantle, climb (all 0 when not traversing) | 0/1 | 1 | — |
+| 16 | Traversal progress | 0–1 | 1 | 0–1 |
+| 17 | Jump held time | s | `traversal_hold_time` (1 if it is 0) | 0–2 |
+| 18 | Sprint-airborne: left the floor at a sprint, so a landing slide is possible | 0/1 | 1 | — |
+| 19 | Health | HP | own max health | 0–1 |
+| 20 | Magazine fraction | rounds | `mag_size` | 0–1 |
+| 21 | Magazine count | rounds | 30 | 0–4 |
+| 22 | Reserve fraction | rounds | `reserve_ammo` (0 if it is 0) | 0–1 |
+| 23 | Reserve count | rounds | 150 | 0–4 |
+| 24 | Reload remaining | s | 2 | 0–4 |
+| 25 | Fire cooldown remaining | s | 0.1 | 0–4 |
+| 26 | ADS blend (also gives the sensor FOV) | 0–1 | 1 | 0–1 |
+| 27 | Bloom | degrees | 2.5 | 0–4 |
+| 28 | Slide remaining | s | 1 | 0–4 |
+| 29 | Slide cooldown remaining | s | 1 | 0–4 |
+| 30 | Time since the previous observation, 0 on the first after a reset | s | 0.05 | 0–10 |
+| 31 | Damage taken since the previous observation | HP | 100 | 0–2 |
+| 32–33 | Damage direction: I × sin θ, I × cos θ | — | 1 | ±1 |
+| 34–41 | Hearing sectors 0–7 | loudness | 1 | 0–2 |
+| 42–51 | Previous tick's applied `InputState`, in `InputState` order | as applied | 1 | — |
+
+Ammo appears twice on purpose: the fraction says how full, the count keeps its meaning if `mag_size` or `reserve_ammo` change. Crouch-sprinting has no flag; it follows from crouched, sprinting and speed. Hit markers are not an input. Zero the history features (6–7, 30–33, 42–51) on reset.
+
+**Damage direction.** On each hit, store the horizontal world direction from the victim to the shooter's eye at that tick, and set the intensity I to 1. I falls linearly to 0 over 1 s. θ is that stored direction relative to the current yaw, positive right, so the indicator stays correct as the bot turns. A newer hit replaces the direction.
+
+**Hearing.** The sim emits sound events, so hearing is deterministic and part of replays. A pawn never hears itself. Sector k covers relative angles from (45k − 22.5)° to (45k + 22.5)°, with sector 0 straight ahead and k increasing to the right. Each tick every sector first falls linearly by Δt / 0.5 s (not below 0), then each new sound adds `base / (1 + (d / ref)²)` to the sector of its horizontal direction. There is no occlusion in v1.
+
+| Sound | base | ref |
+| --- | --- | --- |
+| Gunshot | 1.0 | 30 m |
+| Sprint footstep | 0.5 | 8 m |
+| Walk footstep | 0.25 | 4 m |
+
+Crouch, crouch-sprint, slides, jumps and landings are silent. The sim emits `Sound` events (`sim-0.5.0`): a gunshot at the shooter's eye with every shot, and a footstep at the feet every 18 ticks while sprinting or 27 ticks while walking, when the pawn is alive, on the floor, not traversing, sliding or crouched, and moving faster than 1 m/s horizontally. The cadence is a pure function of the tick (offset by 7 ticks per actor ID), so it adds no simulation state. `Damaged` events carry the origin (the shooter's eye for shots).
+
+### Action layout v1
+
+| Index | Output | Decode |
+| --- | --- | --- |
+| 0–1 | Move mean: strafe right, forward | μ = tanh(logit) |
+| 2–3 | Move log spread per axis | σ = exp(clamp(logit, −5, 0.5)) |
+| 4–24 | Look x bins | bin value, positive right |
+| 25–45 | Look y bins | bin value, positive up |
+| 46–51 | Buttons: fire, ads, jump, crouch, sprint, reload | held press |
+
+**Look bins** (both axes, index 0–20), as a fraction of `max_turn_rate` per tick:
+
+`−1, −0.55, −0.3, −0.17, −0.09, −0.05, −0.03, −0.017, −0.01, −0.005, 0, 0.005, 0.01, 0.017, 0.03, 0.05, 0.09, 0.17, 0.3, 0.55, 1`
+
+At the default 1080°/s and a decision held for 3 ticks, these turn from 0.27° to 54° per decision.
+
+**Sampling** uses temperature T ≥ 0 and the actor's own seeded policy random stream:
+
+- At T = 0 nothing is drawn: move = μ, look = the highest-logit bin (lowest index on a tie), and a button is pressed when its logit > 0.
+- At T > 0, in this order: move = μ + T × σ × ε with ε standard normal per axis (one Box–Muller pair from two uniforms); look x, then look y, drawn from softmax(logits / T) with one uniform each; then each button in order, pressed when a uniform < sigmoid(logit / T).
+- Clamp move to the unit disk. Reject non-finite logits: the decision is dropped and counts as missing.
+
+The decoded `InputState` holds move and look rates and the six buttons (0 or 1) until the next decision; the pawn derives edges. One jump button covers jump, vault, mantle and ledge grab (hold for `traversal_hold_time`). The **applied** inputs are recorded, so different inference backends cannot change a replay.
+
+### Decision timing
+
+- Capture at the start of every third tick (`tick % 3 == 0`), before that tick's input. A decision from the capture at tick t applies from tick t + 1 + reaction delay and is held until a newer one applies. The reaction delay is a runtime handicap in ticks, 0 by default and never used in training.
+- The training environment and native tests apply exactly on schedule. The browser applies a decision on the first tick at or after its scheduled tick once the result has arrived.
+- Neutralise the controls after 250 ms without a fresh decision. Drop stale or out-of-order results. On respawn, clear the controls, the history features, flow and memory.
+
+### Manifest
+
+`manifest.json` beside the ONNX file. Validate it before enabling the bot; refuse on any mismatch.
+
+| Field | Contents |
+| --- | --- |
+| `manifest_version` | 1 |
+| `model_id`, `created`, `trainer_commit` | Identity and provenance |
+| `onnx_file`, `opset` | The model file and its opset |
+| `contracts` | `observation_format`, `state_layout`, `action_layout`, `policy_contract` |
+| `tensors` | Name, shape and dtype of each tensor above |
+| `vision_channels` | The channel table above, by name |
+| `state_features` | Per index: name, raw unit, divisor, clip |
+| `action` | Look bin values, log-spread clamp, button order |
+| `hidden_size` | 256 |
+| `clock` | 60 Hz ticks, 20 Hz decisions, capture every 3 ticks |
+| `sensor` | Size 96, hip and ADS vertical FOV (90°, 30°), near, far |
+| `training` | Informational: `SIM_VERSION`, `MAPGEN_VERSION`, algorithm, steps, reward config and run id |
+
+`training` never blocks loading; the contract fields do.
+
+### Stand-in policies
+
+Every bot has a policy source, switchable per actor at runtime: **scripted** (reads only the vision and state tensors; for example turn toward the body spot, walk, fire when the spot is centred, reload when the magazine is empty), **random** (logits from a seeded stream) or **model**. All three return logits and go through the same sampling.
 
 ## Backend and verification
 
@@ -197,6 +331,7 @@ How the game behaves today. The code in this repository is the source of truth; 
 - Recoil: 0.55° pitch, ±0.25° yaw. 60% returns on its own and 40% stays in your aim.
 - Separate body (capsule) and head (sphere) hitboxes. Shots hit the world and hitboxes, never movement capsules.
 - Health 100, death, respawn after 2 s with ammo refilled.
+- Sounds for bot hearing: gunshots, and sprint and walk footsteps (see "Hearing" in the policy contract). Crouched movement is silent.
 - Tracers and fading impact marks.
 
 ### Input layer (the part the bot depends on)

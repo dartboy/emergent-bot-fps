@@ -25,10 +25,12 @@ pub enum EventKind {
     TraversalStarted {
         kind: crate::traversal::TraversalKind,
     },
-    /// The actor took damage.
+    /// The actor took damage. `from` is where it came from (the shooter's
+    /// eye for a shot), None for damage with no position (harness, self-damage).
     Damaged {
         amount: f64,
         source: Option<u32>,
+        from: Option<Vec3>,
     },
     Died {
         killer: Option<u32>,
@@ -60,7 +62,41 @@ pub enum EventKind {
     PickupRespawned {
         pickup: u32,
     },
+    /// The actor made a sound at `at` (bot hearing). Gunshots come with every
+    /// `Fired`; footsteps from walking and sprinting on the floor.
+    Sound {
+        kind: SoundKind,
+        at: Vec3,
+    },
 }
+
+/// Sounds other pawns can hear. Crouching, crouch-sprinting, sliding, jumps
+/// and landings are silent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SoundKind {
+    Gunshot = 0,
+    SprintStep = 1,
+    WalkStep = 2,
+}
+
+impl SoundKind {
+    /// Hearing loudness at the source and its reference distance (m):
+    /// a listener at distance d hears `base / (1 + (d / ref)^2)`.
+    pub fn loudness(self) -> (f64, f64) {
+        match self {
+            SoundKind::Gunshot => (1.0, 30.0),
+            SoundKind::SprintStep => (0.5, 8.0),
+            SoundKind::WalkStep => (0.25, 4.0),
+        }
+    }
+}
+
+/// Ticks between footsteps while sprinting and walking.
+pub const SPRINT_STEP_TICKS: u64 = 18;
+pub const WALK_STEP_TICKS: u64 = 27;
+/// Slower than this (m/s, horizontal) makes no footsteps.
+pub const FOOTSTEP_MIN_SPEED: f64 = 1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Event {
@@ -288,6 +324,7 @@ impl World {
             &mut self.pawns[actor as usize],
             amount,
             source,
+            None,
             tick,
             &self.tuning,
             &mut ev,
@@ -393,6 +430,7 @@ impl World {
             self.pawns[i].physics_process(input, &scene, &self.tuning, DT, &mut self.events);
             self.weapon_process(i, tick);
             self.pickup_process(i, tick);
+            self.footstep_process(i, tick);
         }
 
         self.tick += 1;
@@ -510,6 +548,36 @@ impl World {
         }
     }
 
+    /// Footsteps are a pure function of the tick and the pawn's state (no
+    /// stored phase), so they leave the state hash unchanged. Each actor is
+    /// offset so pawns don't step in unison.
+    fn footstep_process(&mut self, i: usize, tick: u64) {
+        let p = &self.pawns[i];
+        if p.dead
+            || !p.is_on_floor()
+            || p.is_traversing()
+            || p.is_sliding
+            || p.crouch_amount > 0.5
+            || p.horizontal_speed() <= FOOTSTEP_MIN_SPEED
+        {
+            return;
+        }
+        let (kind, period) = if p.is_sprinting {
+            (SoundKind::SprintStep, SPRINT_STEP_TICKS)
+        } else {
+            (SoundKind::WalkStep, WALK_STEP_TICKS)
+        };
+        if (tick + 7 * p.id as u64) % period == 0 {
+            self.events.push(Event {
+                actor: p.id,
+                kind: EventKind::Sound {
+                    kind,
+                    at: p.position(),
+                },
+            });
+        }
+    }
+
     /// Closest active pickup box along a ray (sensor only; pickups never stop
     /// shots). Returns distance, normal and pickup index.
     pub fn raycast_pickups(&self, from: Vec3, dir: Vec3, max_t: f64) -> Option<(f64, Vec3, usize)> {
@@ -558,7 +626,8 @@ impl World {
                 let victim = &mut self.pawns[actor as usize];
                 if !victim.dead {
                     let dmg = t.damage * if head { t.headshot_mult } else { 1.0 };
-                    let killed = damage(victim, dmg, Some(id), tick, &t, &mut self.events);
+                    let killed =
+                        damage(victim, dmg, Some(id), Some(from), tick, &t, &mut self.events);
                     self.events.push(Event {
                         actor: id,
                         kind: EventKind::Hit {
@@ -580,6 +649,13 @@ impl World {
                 to: end,
                 normal,
                 hit_world,
+            },
+        });
+        self.events.push(Event {
+            actor: id,
+            kind: EventKind::Sound {
+                kind: SoundKind::Gunshot,
+                at: from,
             },
         });
 
@@ -718,6 +794,7 @@ fn damage(
     p: &mut Pawn,
     amount: f64,
     source: Option<u32>,
+    from: Option<Vec3>,
     tick: u64,
     t: &Tuning,
     events: &mut Vec<Event>,
@@ -729,7 +806,11 @@ fn damage(
     p.damage_taken += amount;
     events.push(Event {
         actor: p.id,
-        kind: EventKind::Damaged { amount, source },
+        kind: EventKind::Damaged {
+            amount,
+            source,
+            from,
+        },
     });
     if p.health <= 0.0 {
         p.die(tick, t, DT);

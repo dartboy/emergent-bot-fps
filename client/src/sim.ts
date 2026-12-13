@@ -70,7 +70,7 @@ export const TRAVERSAL_MOVE_STATES = [8, 9, 10] as const;
 export const EV = {
   jumped: 1, landed: 2, slide_started: 3, damaged: 4, died: 5, respawned: 6,
   fired: 7, hit: 8, dry_fire: 9, reload_started: 10, reload_finished: 11,
-  picked_up: 12, pickup_respawned: 13, traversal_started: 14,
+  picked_up: 12, pickup_respawned: 13, traversal_started: 14, sound: 15,
 } as const;
 
 export class SimHost {
@@ -131,7 +131,7 @@ export class SimHost {
   pickups() {
     return this.view(this.sim.pickups_ptr(), this.sim.pickups_len());
   }
-  /** Bot vision planes A then B (RGBA8, 96x96 each); valid until the next sim call. */
+  /** Bot vision planes A, B, C (RGBA8, 96x96 each); valid until the next sim call. */
   vision() {
     return new Uint8Array(this.memory.buffer, this.sim.vision_ptr(), this.sim.vision_len());
   }

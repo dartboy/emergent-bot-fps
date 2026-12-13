@@ -409,7 +409,8 @@ async function main() {
       const t0 = performance.now();
       host.sim.vision_observe(PLAYER);
       visionMs = lerp(visionMs, performance.now() - t0, 0.2);
-      vision.draw(host.vision(), visionMs);
+      // Sensor FOV follows the ADS blend, 90° to 30° (observation format v4).
+      vision.draw(host.vision(), visionMs, 90 - 60 * host.pawns()[PLAYER * host.stride + P.ads_amount]);
     }
   }
 

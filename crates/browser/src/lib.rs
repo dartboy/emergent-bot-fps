@@ -81,7 +81,7 @@ pub const EVENT_TYPES: &[(&str, &str)] = &[
     ("jumped", ""),
     ("landed", "impact_speed"),
     ("slide_started", ""),
-    ("damaged", "amount,source"),
+    ("damaged", "amount,source,has_from,from_x,from_y,from_z"),
     ("died", "killer"),
     ("respawned", ""),
     (
@@ -95,6 +95,7 @@ pub const EVENT_TYPES: &[(&str, &str)] = &[
     ("picked_up", "pickup,kind"),
     ("pickup_respawned", "pickup"),
     ("traversal_started", "kind"),
+    ("sound", "kind,x,y,z"),
 ];
 /// Pickup record: id, kind (0 = ammo), base xyz, half extents xyz, active,
 /// seconds until it reappears (0 while active).
@@ -301,9 +302,10 @@ impl Sim {
         self.pickups.len()
     }
 
-    // ---- vision sensor (observation format v2; read-only on the world)
+    // ---- vision sensor (observation format v4; read-only on the world)
     /// Render one 96x96 observation from `actor`'s eye into the sensor
-    /// buffer: plane A (proximity, normal) then plane B (flow, flags, object class).
+    /// buffer: plane A (proximity, normal), plane B (flow, flags, object
+    /// class), plane C (opponent body and head spots).
     pub fn vision_observe(&mut self, actor: u32) {
         self.sensor.observe(&self.world, actor);
     }
@@ -559,10 +561,20 @@ impl Sim {
                     r[2] = impact_speed as f32;
                 }
                 EventKind::SlideStarted => r[0] = 3.0,
-                EventKind::Damaged { amount, source } => {
+                EventKind::Damaged {
+                    amount,
+                    source,
+                    from,
+                } => {
                     r[0] = 4.0;
                     r[2] = amount as f32;
                     r[3] = opt(source);
+                    if let Some(f) = from {
+                        r[4] = 1.0;
+                        r[5] = f.x as f32;
+                        r[6] = f.y as f32;
+                        r[7] = f.z as f32;
+                    }
                 }
                 EventKind::Died { killer } => {
                     r[0] = 5.0;
@@ -610,6 +622,13 @@ impl Sim {
                 EventKind::TraversalStarted { kind } => {
                     r[0] = 14.0;
                     r[2] = kind as u8 as f32;
+                }
+                EventKind::Sound { kind, at } => {
+                    r[0] = 15.0;
+                    r[2] = kind as u8 as f32;
+                    r[3] = at.x as f32;
+                    r[4] = at.y as f32;
+                    r[5] = at.z as f32;
                 }
             }
             self.events.extend_from_slice(&r);

@@ -1,6 +1,6 @@
-// Developer view of the bot vision sensor (observation format v3), rendered
-// from the player's eye by the Rust sensor at 20 Hz. Four tiles at 2x with
-// sharp pixels: proximity, normals, motion and flags.
+// Developer view of the bot vision sensor (observation format v4), rendered
+// from the player's eye by the Rust sensor at 20 Hz. Five tiles at 2x with
+// sharp pixels: proximity, normals, motion, flags and presence spots.
 
 const FLAG_OPPONENT = 1 << 0;
 const FLAG_INTERACTABLE = 1 << 1;
@@ -13,24 +13,24 @@ const CLASS_AMMO = 1 << 0;
 /** Motion is small in encoded units; amplify so it's visible. */
 const FLOW_GAIN = 4;
 
-type Decode = (a: Uint8Array, b: Uint8Array, o: number, out: Uint8ClampedArray) => void;
+type Decode = (a: Uint8Array, b: Uint8Array, c: Uint8Array, o: number, out: Uint8ClampedArray) => void;
 
 const TILES: [string, string, Decode][] = [
-  ["proximity", "5 / (5 + metres); black = sky", (a, _b, o, out) => {
+  ["proximity", "5 / (5 + metres); black = sky", (a, _b, _c, o, out) => {
     out[o] = out[o + 1] = out[o + 2] = a[o];
   }],
-  ["normals", "R right · G up · B back (bot yaw)", (a, _b, o, out) => {
+  ["normals", "R right · G up · B back (bot yaw)", (a, _b, _c, o, out) => {
     const sky = a[o] === 0;
     out[o] = sky ? 0 : a[o + 1];
     out[o + 1] = sky ? 0 : a[o + 2];
     out[o + 2] = sky ? 0 : a[o + 3];
   }],
-  ["motion", `R x · G y since last obs (×${FLOW_GAIN})`, (_a, b, o, out) => {
+  ["motion", `R x · G y since last obs (×${FLOW_GAIN})`, (_a, b, _c, o, out) => {
     out[o] = 128 + (b[o] - 128) * FLOW_GAIN;
     out[o + 1] = 128 + (b[o + 1] - 128) * FLOW_GAIN;
     out[o + 2] = 128;
   }],
-  ["flags", "red opponent · yellow moving · cyan interactable · orange ammo · green walkable · violet climbable side (light violet: top)", (a, b, o, out) => {
+  ["flags", "red opponent · yellow moving · cyan interactable · orange ammo · green walkable · violet climbable side (light violet: top)", (a, b, _c, o, out) => {
     const f = b[o + 2];
     let c: [number, number, number] = a[o] === 0 ? [0, 0, 0] : [36, 38, 44];
     if (f & FLAG_CLIMBABLE) c = [96, 64, 128];
@@ -40,6 +40,12 @@ const TILES: [string, string, Decode][] = [
     out[o] = c[0];
     out[o + 1] = c[1];
     out[o + 2] = c[2];
+  }],
+  ["presence", "R body spot · G head spot (visible, on-screen opponents) over dim proximity", (a, _b, c, o, out) => {
+    const g = a[o] >> 2;
+    out[o] = Math.max(g, c[o]);
+    out[o + 1] = Math.max(g, c[o + 1]);
+    out[o + 2] = g;
   }],
 ];
 
@@ -75,18 +81,19 @@ export class BotVisionView {
     this.root.style.display = v ? "grid" : "none";
   }
 
-  /** Draw from the sensor buffer (both planes); `ms` is the sensor time. */
-  draw(planes: Uint8Array, ms: number) {
+  /** Draw from the sensor buffer (planes A, B, C); `ms` is the sensor time,
+   *  `vfov` the sensor's vertical FOV in degrees (it zooms with ADS). */
+  draw(planes: Uint8Array, ms: number, vfov: number) {
     const n = this.size * this.size * 4;
-    const a = planes.subarray(0, n), b = planes.subarray(n, 2 * n);
+    const a = planes.subarray(0, n), b = planes.subarray(n, 2 * n), c = planes.subarray(2 * n, 3 * n);
     TILES.forEach(([, , decode], t) => {
       const out = this.images[t].data;
       for (let o = 0; o < n; o += 4) {
-        decode(a, b, o, out);
+        decode(a, b, c, o, out);
         out[o + 3] = 255;
       }
       this.ctx[t].putImageData(this.images[t], 0, 0);
     });
-    this.info.textContent = `bot vision ${this.size}×${this.size} · 90° v · 20 Hz · ${ms.toFixed(1)} ms`;
+    this.info.textContent = `bot vision ${this.size}×${this.size} · ${vfov.toFixed(0)}° v · 20 Hz · ${ms.toFixed(1)} ms`;
   }
 }
