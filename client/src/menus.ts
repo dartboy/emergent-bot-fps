@@ -1,5 +1,4 @@
-// Pause menu, settings menu and developer tuning panel, ported from
-// menus.gd, settings_menu.gd and dev_panel.gd. Every keyboard shortcut also
+// Pause menu, settings menu and developer tuning panel. Every keyboard shortcut also
 // has a clickable control here (browsers reserve some keys, e.g. Esc exits
 // pointer lock and F1/F5 may be taken by the browser or OS).
 

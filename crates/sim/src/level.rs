@@ -1,5 +1,4 @@
-//! Static level geometry: oriented boxes with stable IDs, ported from
-//! `scripts/level/level_builder.gd` and `scripts/main.gd`.
+//! Static level geometry: oriented boxes with stable IDs.
 
 use crate::math::{atan2, Basis, Vec3};
 use crate::pickup::{PickupKind, PickupSpawn};
@@ -40,7 +39,7 @@ pub struct Obb {
     pub center: Vec3,
     pub half: Vec3,
     pub basis: Basis,
-    /// Edge rounding used by movement collision, as in Jolt's box shape:
+    /// Edge rounding used by movement collision:
     /// `min(0.04, shortest half extent * 0.08)`. Faces are unaffected; shots
     /// use the exact box.
     pub convex_radius: f64,
@@ -57,9 +56,8 @@ impl Obb {
     }
 }
 
-/// Godot's default shape margin (0.04) limited by Jolt's
-/// `collision_margin_fraction` (0.08) of the shortest half extent.
-pub fn jolt_convex_radius(half: Vec3) -> f64 {
+/// Edge radius of 0.04, limited to 0.08 of the shortest half extent.
+pub fn convex_radius(half: Vec3) -> f64 {
     let shortest = half.x.min(half.y).min(half.z);
     (shortest * 0.08).min(0.04)
 }
@@ -102,7 +100,7 @@ impl Level {
                 center,
                 half,
                 basis,
-                convex_radius: jolt_convex_radius(half),
+                convex_radius: convex_radius(half),
                 kind,
                 flags: 0,
             });

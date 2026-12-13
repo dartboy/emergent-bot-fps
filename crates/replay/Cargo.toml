@@ -1,6 +1,6 @@
 [package]
 name = "replay"
-description = "Native runner: Godot trace parity, replay checks and timing"
+description = "Native runner: replay checks, benchmark and tuning dump"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

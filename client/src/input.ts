@@ -1,5 +1,4 @@
-// Keyboard/mouse and Gamepad API -> per-tick commands, ported from
-// human_input_source.gd and game_input.gd.
+// Keyboard/mouse and Gamepad API -> per-tick commands.
 //
 // Look is previewed every frame and accumulated; each tick commits the total
 // as a normalised turn rate, clamped to max_turn_rate (18° per tick), and

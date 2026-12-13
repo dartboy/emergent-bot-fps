@@ -10,10 +10,10 @@ bot-vision work landed on `master` (commits `681ad73`, `c71245f`).
 
 ## The project in one paragraph
 
-A single-player browser FPS ported from a Godot prototype. The simulation is a
+A single-player browser FPS. The simulation is a
 deterministic 60 Hz Rust crate (`crates/sim`). It's compiled to wasm through
 `crates/browser` (wasm-bindgen) and driven by a TypeScript + Vite + WebGL2
-client (`client/src`). `crates/replay` is a native CLI covering Godot parity,
+client (`client/src`). `crates/replay` is a native CLI covering
 bench, tuning dump and recording verification. Long-term goal (`rebuild.md`):
 record human demonstrations and run a neural opponent locally. Phases 1–3 are
 done (`DECISIONS.md`). Bot vision now exists as a sensor; recording of
@@ -25,7 +25,7 @@ observations and ONNX are later.
 npm --prefix client run dev
 ```
 
-- This builds wasm (`client/scripts/build-wasm.mjs`) and starts Vite on 5173. `.claude/launch.json` has a `client` config for 5173. It also has an uncommitted `client-5174` config (`--bypass-lock`) for when another session already holds 5173.
+- This builds wasm (`client/scripts/build-wasm.mjs`) and starts Vite on 5173. `.claude/launch.json` has a `client` config for 5173. It also has a `client-5174` config (`--bypass-lock`) for when another session already holds 5173.
 - After changing Rust, the dev script must rebuild wasm, so restart it or run `node client/scripts/build-wasm.mjs`.
 - Automated browsers refuse pointer lock. The game then falls back to drag-to-look, so **raw mouse input and real mouse feel can't be verified by an agent**. Only the user can judge feel. Your job is to make changes fast and explain them.
 - `window.__game` exposes `host`, `input`, `menus`, `live`, `pawns`, `rawMouseActive`, `resume()`, `pause()` for scripted checks.
@@ -51,7 +51,7 @@ npm --prefix client run dev
    - **Look beyond the clamp is discarded.** The design intent is that humans can't out-turn bots.
    - Default 1080 °/s gives 18° per tick. At sens 2.0 that's about 409 counts per tick before clipping.
    - The user chose to keep the cap and tune `max_turn_rate` live (up to 3600) rather than exempt the mouse.
-   - If they still feel clipping, the follow-up is a mouse-only exemption. That needs a sim change, because commands are normalized by `max_turn_rate` (`pawn.rs` `physics_process`: `k = max_turn_rate × dt`). It would also affect recordings and parity, so discuss it first.
+   - If they still feel clipping, the follow-up is a mouse-only exemption. That needs a sim change, because commands are normalized by `max_turn_rate` (`pawn.rs` `physics_process`: `k = max_turn_rate × dt`). It would also invalidate recordings, so discuss it first.
 4. **Preview:** the camera uses the sim's yaw/pitch minus the not-yet-committed `previewDeg()`, every frame, with no lerp (`main.ts` "player pose"). Rotation should feel immediate.
 5. **Commit:** `sampleTick` writes the normalized look into the command, and `sim.step` applies it.
 
@@ -91,17 +91,12 @@ Player settings (client-only, `client/src/settings.ts` plus `SETTING_SLIDERS` in
 ## Rules when changing things
 
 - **Determinism matters.** Tuning values are part of the state hash, and `set_tuning` changes are logged. Recordings store starting tuning.
-- **Changing defaults in `tuning.rs` may break Godot parity.** Before committing new defaults, run these and see whether parity fixtures depend on defaults:
-
-  ```powershell
-  cargo run -p replay -- parity
-  ```
+- **Changing defaults in `tuning.rs` or sim behaviour** is allowed; the code is the source of truth. Bump `SIM_VERSION` (`crates/sim/src/lib.rs`) when behaviour changes, regenerate the parity fixtures (`docs/handoff-bot-training.md`, "Rules when changing things"), update the game specification in `rebuild.md`, and run:
 
   ```powershell
   npm --prefix client run parity
   ```
 
-  If the fixtures depend on defaults, say so and agree an approach with the user, for example keeping the Godot values for parity and storing a "feel" preset separately. Bump `SIM_VERSION` (`crates/sim/src/lib.rs`) if sim behaviour changes.
 - **Client-only feel changes are cheap and safe:** settings defaults, camera.ts smoothing constants, viewmodel. They don't affect the sim, recordings or parity.
 - **Tests:**
 
@@ -120,4 +115,4 @@ Player settings (client-only, `client/src/settings.ts` plus `SETTING_SLIDERS` in
 
 1. Ask what feels off, and in which situation (flicks, tracking, strafing, after landing, while sprinting, ADS).
 2. Set live-adjust slots to the two most likely values and have them sweep while playing. Ask for the numbers they settle on.
-3. Turn the settled numbers into presets or new defaults (respecting the parity rule above). For anything the sliders can't reach (smoothing constants in `camera.ts`, the turn cap behaviour), propose a code change and explain the trade-off.
+3. Turn the settled numbers into presets or new defaults. For anything the sliders can't reach (smoothing constants in `camera.ts`, the turn cap behaviour), propose a code change and explain the trade-off.

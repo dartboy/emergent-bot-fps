@@ -1,4 +1,4 @@
-// Placeholder box gun, ported from scripts/player/viewmodel.gd: hip/ADS
+// Placeholder box gun: hip/ADS
 // blend, look sway, move bob, fire kick, muzzle flash, sprint tilt, slide cant,
 // reload dip. Purely cosmetic and drawn in camera space.
 
@@ -101,7 +101,7 @@ export class Viewmodel {
       this.rot[i] = lerp(this.rot[i], rot[i], kr);
     }
     this.flashT -= dt;
-    // Euler YXZ like Godot.
+    // Euler YXZ order.
     const r = (u: Vec3) => rotY(rotX(rotZ(u, this.rot[2]), this.rot[0]), this.rot[1]);
     compose(this.gunToCamera, r([1, 0, 0]), r([0, 1, 0]), r([0, 0, 1]), [1, 1, 1], this.pos);
   }

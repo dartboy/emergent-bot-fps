@@ -6,7 +6,7 @@ use core::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
 pub const PI: f64 = core::f64::consts::PI;
 pub const TAU: f64 = core::f64::consts::TAU;
-/// Godot's CMP_EPSILON.
+/// Tolerance for approximate comparisons.
 pub const CMP_EPSILON: f64 = 0.00001;
 
 #[inline]
@@ -33,7 +33,7 @@ pub fn atan2(y: f64, x: f64) -> f64 {
 pub fn floor(x: f64) -> f64 {
     libm::floor(x)
 }
-/// Godot's `Math::acos`, which clamps its argument.
+/// `acos` with its argument clamped to [-1, 1].
 #[inline]
 pub fn acos(x: f64) -> f64 {
     if x < -1.0 {
@@ -66,7 +66,7 @@ pub fn clamp(x: f64, lo: f64, hi: f64) -> f64 {
 pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
-/// Godot's `move_toward` for scalars.
+/// Step `from` toward `to` by at most `delta`.
 #[inline]
 pub fn move_toward(from: f64, to: f64, delta: f64) -> f64 {
     if (to - from).abs() <= delta {
@@ -75,7 +75,7 @@ pub fn move_toward(from: f64, to: f64, delta: f64) -> f64 {
         from + (to - from).signum() * delta
     }
 }
-/// Godot's `wrapf`.
+/// Wrap `value` into [min, max).
 #[inline]
 pub fn wrapf(value: f64, min: f64, max: f64) -> f64 {
     let range = max - min;
@@ -138,7 +138,7 @@ impl Vec3 {
     pub fn length(self) -> f64 {
         self.length_squared().sqrt()
     }
-    /// Godot semantics: a zero vector stays zero.
+    /// A zero vector stays zero.
     #[inline]
     pub fn normalized(self) -> Vec3 {
         let l = self.length();
@@ -183,13 +183,13 @@ impl Vec3 {
         }
         eq(self.x, o.x) && eq(self.y, o.y) && eq(self.z, o.z)
     }
-    /// Rotation about +Y by `angle` (Godot `Basis(Vector3.UP, angle) * v`).
+    /// Rotation about +Y by `angle`.
     #[inline]
     pub fn rotated_y(self, angle: f64) -> Vec3 {
         let (s, c) = (sin(angle), cos(angle));
         Vec3::new(self.x * c + self.z * s, self.y, -self.x * s + self.z * c)
     }
-    /// Rotation about +X by `angle` (Godot `Basis(Vector3.RIGHT, angle) * v`).
+    /// Rotation about +X by `angle`.
     #[inline]
     pub fn rotated_x(self, angle: f64) -> Vec3 {
         let (s, c) = (sin(angle), cos(angle));
@@ -200,7 +200,7 @@ impl Vec3 {
         let (s, c) = (sin(angle), cos(angle));
         self * c + axis.cross(self) * s + axis * (axis.dot(self) * (1.0 - c))
     }
-    /// Godot's `Vector3::slerp`.
+    /// Spherical interpolation, falling back to `lerp` for degenerate inputs.
     pub fn slerp(self, to: Vec3, weight: f64) -> Vec3 {
         let start_sq = self.length_squared();
         let end_sq = to.length_squared();
@@ -291,7 +291,7 @@ impl Basis {
         z: Vec3::Z,
     };
 
-    /// Rotation by Euler angles in degrees, Godot's default YXZ order.
+    /// Rotation by Euler angles in degrees, YXZ order.
     pub fn from_euler_deg(rx: f64, ry: f64, rz: f64) -> Basis {
         let (ax, ay, az) = (deg_to_rad(rx), deg_to_rad(ry), deg_to_rad(rz));
         let rot = |v: Vec3| v.rotated(Vec3::Z, az).rotated_x(ax).rotated_y(ay);
@@ -322,14 +322,14 @@ mod tests {
     }
 
     #[test]
-    fn ramp_basis_matches_godot() {
+    fn ramp_basis_from_pitch() {
         let b = Basis::from_euler_deg(10.0, 0.0, 0.0);
         assert!((b.y.y - 0.98480775).abs() < 1e-7);
         assert!((b.y.z - 0.17364818).abs() < 1e-7);
     }
 
     #[test]
-    fn wrapf_matches_godot() {
+    fn wrapf_wraps_past_pi() {
         assert!((wrapf(4.0, -PI, PI) - (4.0 - TAU)).abs() < 1e-12);
         assert!((wrapf(-4.0, -PI, PI) - (-4.0 + TAU)).abs() < 1e-12);
     }

@@ -1,4 +1,4 @@
-//! Full-auto hitscan rifle state, ported from `scripts/combat/hitscan_weapon.gd`.
+//! Full-auto hitscan rifle state.
 //! The per-tick update lives in `World` because shots query the whole scene.
 
 use crate::math::{clamp, lerp};

@@ -1,7 +1,6 @@
-//! Port of Godot 4.5 `CharacterBody3D::move_and_slide` (grounded mode) with the
-//! settings the prototype uses: margin 0.001, snap 0.35 m, max floor 46°,
+//! Grounded move-and-slide character movement: margin 0.001, snap 0.35 m, max floor 46°,
 //! stop on slope, block on wall, no constant speed, slide on ceiling, six slides,
-//! wall_min_slide_angle 15°. Platform velocity handling is omitted (no moving
+//! wall_min_slide_angle 15°. There is no platform velocity handling (no moving
 //! platforms in the arena).
 
 use crate::collide::{Capsule, MotionResult, Scene};

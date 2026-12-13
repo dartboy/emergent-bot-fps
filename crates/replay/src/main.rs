@@ -1,7 +1,5 @@
 //! Native runner for the simulation.
 //!
-//!   replay parity [--dir DIR] [--scenario NAME] [--verbose] [--markdown FILE]
-//!       Replay Godot reference traces through `sim` and report divergence.
 //!   replay bench [--ticks N]
 //!       Time the full arena (player + five dummies) in this build.
 //!   replay tuning
@@ -11,7 +9,6 @@
 //!   replay gen-fixture [--out FILE] [--ticks N] [--seed S]
 //!       Write the native recording used by the native/WASM parity check.
 
-mod parity;
 mod recording;
 
 use std::time::Instant;
@@ -20,7 +17,7 @@ use sim::{World, WorldConfig};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let cmd = args.first().map(String::as_str).unwrap_or("parity");
+    let cmd = args.first().map(String::as_str).unwrap_or("");
     let rest = if args.is_empty() {
         &args[..]
     } else {
@@ -32,18 +29,7 @@ fn main() {
             .and_then(|i| rest.get(i + 1))
             .cloned()
     };
-    let flag = |name: &str| rest.iter().any(|a| a == name);
     match cmd {
-        "parity" => {
-            let dir = opt("--dir").unwrap_or_else(|| "fixtures/godot_traces".into());
-            let ok = parity::run(
-                &dir,
-                opt("--scenario").as_deref(),
-                flag("--verbose"),
-                opt("--markdown").as_deref(),
-            );
-            std::process::exit(if ok { 0 } else { 1 });
-        }
         "bench" => bench(
             opt("--ticks")
                 .and_then(|s| s.parse().ok())
@@ -75,7 +61,7 @@ fn main() {
             println!("wrote {out}: {summary}");
         }
         _ => {
-            eprintln!("usage: replay [parity|bench|tuning|verify|gen-fixture] ...");
+            eprintln!("usage: replay [bench|tuning|verify|gen-fixture] ...");
             std::process::exit(2);
         }
     }
@@ -148,14 +134,4 @@ fn tuning() {
     }
     s.push(']');
     println!("{s}");
-}
-
-#[cfg(test)]
-mod tests {
-    /// Phase 2 gate: every Godot reference trace replays within the limits.
-    #[test]
-    fn godot_traces_within_limits() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/godot_traces");
-        assert!(crate::parity::run(dir, None, false, None));
-    }
 }

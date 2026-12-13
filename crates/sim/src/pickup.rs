@@ -1,4 +1,4 @@
-//! Level pickups. Not part of the Godot prototype.
+//! Level pickups.
 //!
 //! A pickup is a small static box resting on a surface. A live pawn whose
 //! capsule overlaps its trigger volume collects it, then the pickup is hidden

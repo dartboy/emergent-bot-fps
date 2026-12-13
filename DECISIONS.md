@@ -1,40 +1,38 @@
 # Build decisions (agreed 2026-12-12)
 
-Source of truth for the port: `rebuild.md` plus the Godot project at
-`C:\Users\nmdar\OneDrive\Documents\first-person-prototype` (Godot 4.7, Jolt).
+`rebuild.md` holds the plan and contracts. The code in this repository is the
+source of truth for behaviour.
 
 | Topic | Decision |
 | --- | --- |
 | Scope of first push | Phases 1–3: baseline, headless Rust sim, playable browser build. Vision, recording and ONNX later. |
-| Godot traces | Add `scripts/dev/trace_export.gd` to the Godot project (no other Godot changes). User runs Godot headless to produce traces. |
 | Visuals | Flat-shaded minimum: solid colours, simple lighting, no textures or shadows. Placeholder box gun. |
 | Input | Keyboard/mouse **and** gamepad (Gamepad API) with deadzones, curve, sprint latch and aim assist in phase 3. |
 | Location | `C:\dev\fps-rust` (outside OneDrive). |
 | Version control | Local git, no remote. Commit at each phase gate. |
-| Toolchain | rustc 1.100.1 (MSVC) with `wasm32-unknown-unknown`; `wasm-bindgen-cli` 0.2.130, so the `wasm-bindgen` crate is pinned to `=0.2.130`; Node 26 + Vite. Godot 4.7.2 at `C:\Users\nmdar\Downloads\Godot_v4.7.2-stable_win64.exe\`. |
+| Toolchain | rustc 1.100.1 (MSVC) with `wasm32-unknown-unknown`; `wasm-bindgen-cli` 0.2.130, so the `wasm-bindgen` crate is pinned to `=0.2.130`; Node 26 + Vite. |
 
-## Notes from reading the Godot source
+## Behaviour notes
 
 - Pawns collide with each other (`CHARACTERS` mask) and the stand-up headroom check includes other pawns.
-- Scripted dummies and weapon spread use unseeded RNGs; the port seeds them per world.
+- Scripted dummy timing and weapon spread are seeded per world.
 - Weapon runs after the pawn each tick, so sprint reads the previous tick's `is_firing` / `is_ads`.
 - Mid-air crouch raises the feet (`position.y += old_h - new_h`).
-- Mouse look is clamped per frame in Godot; the port clamps the committed tick command at 18°/axis.
-- Movement uses Jolt `move_and_slide` (snap 0.35 m, max floor 46°); the Rust capsule-vs-OBB solver will differ slightly, to be measured against traces.
+- Look is clamped on the committed tick command at 18°/axis.
 
 ## Phase 2 (headless Rust), 2026-12-12
 
 | Topic | Decision |
 | --- | --- |
-| Workspace | `crates/sim` (library, only dependency `libm`), `crates/replay` (native runner: Godot parity, bench, tuning export). `crates/vision` and `crates/browser` come in later phases. |
+| Workspace | `crates/sim` (library, only dependency `libm`), `crates/replay` (native runner: bench, tuning export, recording checks). `crates/vision` and `crates/browser` come in later phases. |
 | Numbers | f64 state. Every transcendental function goes through `libm`, so native and wasm32 builds produce the same bits. Packed buffers for JS can narrow to f32 in the adapter. |
-| Collision | Port of Godot 4.5's `move_and_slide`, plus a Jolt-style `body_test_motion` (4 × 40 % recovery, exact convex time of impact, contacts within the 0.001 margin). Boxes are rounded by Jolt's convex radius. Parity results and residuals are in `docs/parity.md`. |
+| Collision | Grounded move-and-slide over a motion test (4 × 40 % penetration recovery, exact convex time of impact, contacts within the 0.001 margin). Movement treats box edges as rounded (radius up to 0.04); shots use the exact box. |
 | Randomness | SplitMix64 streams per (world seed, kind, actor), version `splitmix64-v1`. Kinds: scripted timing and weapon spread/recoil. |
-| Tick order | Respawn timers first, then each pawn in ID order: sample input, look, move, weapon. A pawn's shots see later pawns at their pre-move positions, as in Godot's tree order. |
+| Tick order | Respawn timers first, then each pawn in ID order: sample input, look, move, weapon. A pawn's shots see later pawns at their pre-move positions. |
 | Commands | Ten f32 per actor in ID order, plus an optional two-float look assist per actor. Scripted actors ignore their slot unless replay override is on. Scripted output is passed through the f32 wire format, so `applied_inputs()` replays exactly. Replay needs the same seed, because weapon spread and recoil draw from the gameplay streams. |
 | Snapshots | `World::snapshot()` / `restore()` clone the whole world. `state_hash()` covers tick, seed, tuning and its change log, every pawn field (timers, latches, previous inputs, lifetimes), weapons, controllers and stream state. |
-| Respawn | On death tick + round(respawn_time × 60) + 1, which matches Godot's idle-step timer (died t30, respawned t151). |
-| Every pawn has a weapon | Dummies never press fire, so the behaviour matches Godot's weapon-less dummies. Bots will need weapons. |
+| Respawn | On death tick + round(respawn_time × 60) + 1 (died t30, respawned t151). |
+| Every pawn has a weapon | Dummies never press fire. Bots will need weapons. |
 | Deferred to phase 3 | Aim assist (computes `look_assist`), camera, viewmodel and FOV effects, frame-look preview, settings, and the native/WASM parity run. |
 
 ## Phase 3 (playable browser), 2026-12-12
@@ -46,7 +44,7 @@ Source of truth for the port: `rebuild.md` plus the Godot project at
 | Aim assist | Lives in `sim::assist` (pure reads of the world) and belongs to the human input source, not the world. Target choice and tracking rate run once per tick (`assist_tick`). Slowdown and correction run per frame (`assist_frame`) against the displayed angles. Corrections accumulate separately and travel as the two-float assist per actor. Line of sight uses level boxes only (`World::line_of_sight`). |
 | Time | TypeScript owns time. Whole 1/60 s ticks, at most 5 per frame. Any further backlog is dropped and counted as an overrun, shown in the debug readout. Frame dt is capped at 0.25 s. Pausing clears controls. Resuming resets the accumulator. |
 | Look preview | Mouse and stick degrees accumulate per frame (human look clamped to 18° per axis per tick, assist clamped to the remaining room). The camera shows tick pose + accumulated preview. Each tick commits the accumulated total as the normalised look command and zeroes it, so rotation is applied exactly once. The body position is interpolated between the previous and current tick. |
-| Rendering | WebGL 2 and one shader: flat colour, a hemisphere-plus-sun light (Godot's sun direction), a faint 1 m world-space grid on level boxes, distance fog. No textures or shadows. Dummies are capsules with a visor. The placeholder box gun is drawn in camera space after a depth clear, so it never clips into walls. Godot's muzzle flash light is omitted, since there are no dynamic lights. |
+| Rendering | WebGL 2 and one shader: flat colour, a hemisphere-plus-sun light, a faint 1 m world-space grid on level boxes, distance fog. No textures or shadows. Dummies are capsules with a visor. The placeholder box gun is drawn in camera space after a depth clear, so it never clips into walls. There are no dynamic lights, so the muzzle flash casts none. |
 | FOV | The settings FOV is horizontal at 16:9 and converted to vertical. Windows narrower than 16:9 keep the 16:9 horizontal FOV instead of losing width. |
 | Pointer capture | Click Play to capture. Losing capture, focus or visibility pauses (losing focus only pauses keyboard/mouse play). Esc is not user activation, so Esc only pauses and steps back through menus; P or Play resumes. If capture is refused before ever succeeding (embedded or automated browsers), play continues with drag-to-look. If it is refused after Esc (Chrome's re-lock cooldown), the menu stays open with a hint. |
 | Shortcuts | Browser defaults are blocked for F1, F3, F5, Space, arrows, Tab and backquote. Tested in the Chromium pane: F1/F3/F5 reach the game, with no help page, find bar or reload. Every shortcut also has a clickable control: the pause menu has Play, Settings, Dev tuning, Toggle debug readout and Take 25 damage; the dev panel has Record, Respawn dummies, presets, Copy JSON and snapshot/restore/hash. Crouch is C only (Ctrl+W and similar cannot be blocked). |
@@ -58,11 +56,19 @@ Source of truth for the port: `rebuild.md` plus the Godot project at
 
 | Topic | Decision |
 | --- | --- |
-| Sprint-jump slide | A pawn remembers whether it left the floor at a sprint (`sprint_airborne`, set on take-off from a jump or a ledge). Crouch held on the first floor tick then starts a slide, under the usual speed and cooldown gates. A walking jump never qualifies, and neither does a slide-jump (sliding is not sprinting). Crouch pressed after landing still uses the old rule (sprint held). No Godot trace changes. |
-| Crouch sprint | New `MoveState::CrouchSprint` (7) and tuning `crouch_sprint_speed` (default 5.0 = walk). Gates mirror sprint: sprint held, forward ≥ threshold, on floor, not sliding, ADS or firing, with crouch held or forced by headroom. Godot parity runs set `crouch_sprint_speed = crouch_speed` and compare crouch sprint as crouch, which reproduces the prototype exactly. |
+| Sprint-jump slide | A pawn remembers whether it left the floor at a sprint (`sprint_airborne`, set on take-off from a jump or a ledge). Crouch held on the first floor tick then starts a slide, under the usual speed and cooldown gates. A walking jump never qualifies, and neither does a slide-jump (sliding is not sprinting). Crouch pressed after landing still uses the old rule (sprint held). |
+| Crouch sprint | New `MoveState::CrouchSprint` (7) and tuning `crouch_sprint_speed` (default 5.0 = walk). Gates mirror sprint: sprint held, forward ≥ threshold, on floor, not sliding, ADS or firing, with crouch held or forced by headroom. |
 | Ammo pickups | `sim::pickup`: three static crates in `arena_v1`, world state (`active`, `respawn_tick`) in the state hash. Checked after each pawn's weapon step, in ID order. Collecting sets reserve to `reserve_ammo`, leaves the magazine and any reload alone, and is skipped when the reserve is already full. Respawn after `ammo_pickup_respawn` (default 10 s). Events `PickedUp`, `PickupRespawned`. Pickups never block movement or shots. |
 | Sensor | Observation format v2: pickups are drawn by the sensor (nearer than the scene hit wins), flagged INTERACTABLE in B.b, and the AMMO bit (bit 0) goes in B.a, previously reserved zero. |
 | Adapter | Layout v2: `crouch_sprinting` pawn flag (bit 9), move state `crouch_sprint`, events 12/13, a pickup buffer (`pickups_ptr/len`, 10 floats each) and `observation_format`. |
 | -0 in commands | `InputState::from_array` turns -0 into +0. The browser produced `move_y = -0` with no stick input; JSON writes it as 0, so replays hashed differently. Physics was never affected. |
 | Rebinding | Keyboard and mouse only, two slots per action, codes are `KeyboardEvent.code` or `Mouse<n>`; binding steals the code from other actions. Esc stays fixed (browsers own it for pointer lock). Live-adjust keys are ordinary actions. Gamepad stays fixed. |
 | Fixtures | `wasm_parity_v1.json` regenerated; `browser_session_v1.json` re-recorded in the browser (180 ticks: sprint, sprint jump into a landing slide, crouch sprint, reload). |
+
+## Source of truth, 2026-12-12
+
+| Topic | Decision |
+| --- | --- |
+| Behaviour | The Rust sim in this repository is the source of truth for game behaviour. There is no external reference to match, so movement, camera and weapon feel may change freely. |
+| When behaviour changes | Bump `SIM_VERSION`, regenerate the parity fixtures and update the game specification in `rebuild.md`. |
+| Guards | Determinism, movement and pickup tests, plus native/WASM parity over `fixtures/parity`. |

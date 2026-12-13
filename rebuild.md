@@ -1,6 +1,6 @@
 # rebuild.md · Rust and WebAssembly browser FPS
 
-**Build a local, single-player browser port of the Godot prototype.** Preserve the player controller and arena, collect demonstrations for an external trainer, and run a neural opponent on the player's machine. This is the implementation plan for the rebuild and supersedes the two earlier bot plans.
+**Build a local, single-player browser FPS.** Keep the player controller and arena deterministic, collect demonstrations for an external trainer, and run a neural opponent on the player's machine. This is the implementation plan for the rebuild and supersedes the two earlier bot plans.
 
 Multiplayer is deferred. Leave servers, sockets, packet formats, remote players, prediction and reconciliation outside this build. Keep training external as well. The native target in this phase is a local test and replay executable. Python bindings, training infrastructure and self-play can follow separately.
 
@@ -27,9 +27,9 @@ The Rust simulation WASM and ONNX Runtime WASM are independent binaries. The for
 | crates/browser | wasm-bindgen adapter using sim and vision |
 | crates/replay | Small native runner for input traces, checkpoint comparisons and timing |
 | client/src | TypeScript shell, WebGL renderer, inputs, recorder, UI and inference worker |
-| fixtures | Versioned reference traces, sensor scenes, example manifest and tiny ONNX integration fixture |
+| fixtures | Versioned parity recordings, sensor scenes, example manifest and tiny ONNX integration fixture |
 
-Start with a Cargo workspace and a Vite client. Keep browser imports confined to the adapter and client. Compile the adapter for wasm32-unknown-unknown with matching wasm-bindgen tooling. Provide one development command and one release build command that rebuild the WASM package before bundling. Commit lockfiles. Keep the original Godot project runnable for comparison.
+Start with a Cargo workspace and a Vite client. Keep browser imports confined to the adapter and client. Compile the adapter for wasm32-unknown-unknown with matching wasm-bindgen tooling. Provide one development command and one release build command that rebuild the WASM package before bundling. Commit lockfiles.
 
 ## Rust boundary and tick lifecycle
 
@@ -46,8 +46,8 @@ Start with a Cargo workspace and a Vite client. Keep browser imports confined to
 
 ## Delivery sequence and acceptance gates
 
-1. **Baseline.** Inspect the Godot sources in the appendix. Export tuning defaults, ranges and steps. Capture per-tick traces for walking, sliding, jumping, air control, crouch clearance, ramp traversal, camera and respawn. Treat the supplied smoke numbers as reference measurements.
-2. **Headless Rust.** Reproduce the fixed arena and five scripted dummies. Implement capsule collision against oriented boxes, slope handling, floor snap and headroom tests. Pass same-build replay, snapshot restore and independent-world tests. Document residual differences from Godot.
+1. **Baseline.** Define tuning defaults, ranges and steps for movement, camera, weapon and aim assist.
+2. **Headless Rust.** Build the fixed arena and five scripted dummies. Implement capsule collision against oriented boxes, slope handling, floor snap and headroom tests. Pass same-build replay, snapshot restore and independent-world tests.
 3. **Playable browser.** Add the WASM adapter, render interpolation, responsive camera, player controls, effects, HUD, settings and developer tools. Test actual browser shortcut conflicts and provide clickable alternatives. Verify native/WASM parity before optimizing.
 4. **Vision experiment.** Implement the Rust sensor first and compare it against a minimal WebGL 2 pass using identical snapshots. Select one production path using the measurements below. Keep a native reference fixture for external dataset checks.
 5. **Recording.** Export a short human session and validate file lengths, tick joins, pre-action timing, resets and replay. A capture must survive a slow inference worker. Give recording buffers independent ownership.
@@ -72,7 +72,7 @@ Use metres, seconds, +Y up, forward −Z, origin at feet and positive yaw left. 
 | 2–3 | look.x, look.y | Signed fractions of 1080°/s, maximum 18° per axis per tick |
 | 4–9 | fire, ads, jump, crouch, sprint, reload | Six independent held buttons in this order |
 
-Keep responsive per-frame mouse preview. Accumulate and clamp the tick command, commit it once and avoid applying preview rotation twice. Preserve the original pitch sign and document it in the schema. Store gamepad look assist separately from intent. Replays apply recorded assistance exactly once. Neural input bypasses gamepad assistance. Use one edge detector for all sources. Verify crouch-toggle behaviour against the reference before changing the unused jump hook.
+Keep responsive per-frame mouse preview. Accumulate and clamp the tick command, commit it once and avoid applying preview rotation twice. Pitch is positive up; document it in the schema. Store gamepad look assist separately from intent. Replays apply recorded assistance exactly once. Neural input bypasses gamepad assistance. Use one edge detector for all sources.
 
 ## Recording contract for the offline trainer
 
@@ -90,9 +90,8 @@ Export one downloadable archive per session. Give each file a schema version and
 
 - Record human observations with the same sensor renderer, projection rules and preprocessing as the bot, from the demonstrator's viewpoint. Use a fixed 96 × 96 sensor projection for v1 and record its exact FOV independently of display effects. Include ADS state. Preserve the entire 60 Hz intent stream.
 - For an initial 20 Hz imitation dataset, pair the pre-action observation at t with mean movement/look rates over t through t+2 and button occupancy per tick. Preserve brief presses in the raw data. A proposed held-action target uses any press for jump/reload and majority occupancy for other buttons. Flag short taps and release/repress patterns that a held action cannot reproduce. Discard partial windows across resets or gaps. Keep sequences ordered and split evaluation by session.
-- Earlier Godot JSONL mixes post-look and pre-move state and lacks visual observations. Treat it as reference material. Require verified reconstruction before using it for imitation.
 - At 20 Hz one view produces about 84.4 MiB per minute before compression. Stream bounded chunks to browser storage or downloadable segments. Surface dropped samples, storage failures and incomplete sessions. Never silently relabel a missing frame. Flush on stop and preserve completed chunks.
-- Verify alignment by changing only the current look command in a replay. The current image and state must match, while the next pose must differ. Compare same-build state hashes under identical inputs, seeds and tuning. Cross-engine parity uses measured tolerances.
+- Verify alignment by changing only the current look command in a replay. The current image and state must match, while the next pose must differ. Compare same-build state hashes under identical inputs, seeds and tuning.
 
 ## Observation format v2
 
@@ -158,43 +157,44 @@ Serve on localhost or HTTPS. Pin ONNX Runtime Web and serve matching WASM assets
 - [ONNX Runtime Web setup](https://onnxruntime.ai/docs/get-started/with-javascript/web.html)
 - [WebGPU execution and GPU tensors](https://onnxruntime.ai/docs/tutorials/web/ep-webgpu.html)
 
-## Godot parity checklist and source map
+## Game specification
 
-The following reference details come from the supplied Godot handoff. Verify them against the project before sign-off. They describe the baseline and do not override the browser and recording contracts above.
+How the game behaves today. The code in this repository is the source of truth; update this section when behaviour changes. Numbers are tuning defaults (`crates/sim/src/tuning.rs`). This section does not override the browser and recording contracts above.
 
-### 1.1 Movement (`scripts/pawn/bean_pawn.gd`)
+### Movement (`crates/sim/src/pawn.rs`, `body.rs`)
 
 | Feature | Behaviour |
 |---|---|
-| Walk / sprint / crouch | 5.0 / 7.5 / 2.6 m/s. Accel 70, decel 55, air accel 14 m/s² |
+| Walk / sprint / crouch | 5.0 / 7.5 / 2.6 m/s. Accel 70, decel 55, air accel 14 m/s². ADS multiplies speed by 0.6 |
 | Sprint rules | Needs forward input ≥ 0.5 and to be on the floor. Blocked by crouch, ADS, firing and slide. Carries through a jump |
-| Slide | Crouch pressed while sprinting at ≥ 5.5 m/s. +3 m/s boost (cap 11), friction 7, steerable, at most 1 s, 0.4 s cooldown. Ends on low speed, timeout, releasing crouch, or 0.15 s airborne |
+| Crouch sprint | Crouch plus sprint moves at 5.0 m/s, with the same forward, floor, ADS, firing and slide gates |
+| Slide | Starts from a crouch press while sprinting at ≥ 5.5 m/s, or crouch held on landing after leaving the floor at a sprint. +3 m/s boost (cap 11), friction 7, steerable, at most 1 s, 0.4 s cooldown. Ends on low speed, timeout, releasing crouch, or 0.15 s airborne |
 | Jump | Separate rise (0.33 s) and fall (0.28 s) times, 1.1 m height, 0.1 s coyote time, 0.12 s jump buffer. A slide-jump keeps horizontal speed |
 | Air control | Steers without removing existing momentum |
 | Crouch | Height 1.8 → 1.1 m with a visual "squish". In the air the legs tuck up, so crouch-jumps clear more. Standing is blocked when there is no headroom |
-| Collision | Capsule, radius 0.4. Floor snap 0.35 m, max floor angle 46° |
+| Collision | Capsule, radius 0.4. Floor snap 0.35 m, max floor angle 46°. Pawns collide with each other |
 
-### 1.2 Camera and viewmodel (`scripts/player/`)
+### Camera and viewmodel (`client/src/camera.ts`, `viewmodel.ts`)
 
 - Look is applied every rendered frame. The camera follows the interpolated 60 Hz body.
 - Pitch is limited to ±89°.
-- The FOV setting is horizontal at 16:9 and converted to vertical (wider screens see more). Sprint adds 6 and slide adds 10, each scaled by 0.6. ADS multiplies by 0.72.
+- The FOV setting (default 90) is horizontal at 16:9 and converted to vertical (wider screens see more). Sprint adds 6 and slide adds 10, each scaled by 0.6. ADS multiplies by 0.72.
 - Eye height smoothing, spring-damped landing dip, head bob.
-- Gun model with hip/ADS blend, look sway, move bob, fire kick, muzzle flash and light, sprint tilt, slide cant, reload dip.
+- Placeholder box gun with hip/ADS blend, look sway, move bob, fire kick, muzzle flash, sprint tilt, slide cant, reload dip.
 
-### 1.3 Weapon and combat (`scripts/combat/`)
+### Weapon and combat (`crates/sim/src/weapon.rs`, `world.rs`)
 
 - One full-auto hitscan rifle: 600 RPM, 20 damage, 2× headshot, 30-round magazine, 150 reserve, 1.8 s reload, 200 m range.
 - Reload by button, or automatically on a trigger pull with an empty magazine. No firing while sprinting, sliding or reloading.
 - Spread: hip 1.2°, ADS 0.15°, plus movement (1.5°), airborne (3°) and bloom (0.25° per shot, max 2.5°).
 - Recoil: 0.55° pitch, ±0.25° yaw. 60% returns on its own and 40% stays in your aim.
 - Separate body (capsule) and head (sphere) hitboxes. Shots hit the world and hitboxes, never movement capsules.
-- Health (100), death, respawn after 2 s with ammo refilled.
+- Health 100, death, respawn after 2 s with ammo refilled.
 - Tracers and fading impact marks.
 
-### 1.4 Input layer (the part the bot depends on)
+### Input layer (the part the bot depends on)
 
-A pawn acts **only** on the `InputState` returned by its `InputSource`, once per 60 Hz tick.
+A pawn acts **only** on the `InputState` it is given once per 60 Hz tick.
 
 | # | Field | Range |
 |---|---|---|
@@ -204,81 +204,33 @@ A pawn acts **only** on the `InputState` returned by its `InputSource`, once per
 
 - `look_assist` is stored separately from human intent. It is not one of the 10 floats.
 - Mouse movement faster than the maximum turn rate is clipped, so a human can't exceed what a bot can output.
-- Sources that exist: **human** (keyboard/mouse and gamepad) and **scripted** (static, strafe, strafe-crouch, strafe-jump).
-- A **replay** source and a **bot** source do not exist yet. `from_dict()` and `from_array()` are ready for them.
+- Sources that exist: **human** (keyboard/mouse and gamepad), **scripted** (static, strafe, strafe-crouch, strafe-jump) and **replay**. A **bot** source does not exist yet.
 
-### 1.5 Controller support and aim assist
+### Controller support and aim assist
 
 - Radial deadzones, response curve, separate pitch rate, click-to-latch sprint.
 - Aim assist (controller only) slows the stick near a target, tracks the target's angular movement and pulls toward the chest.
 - It is limited by line of sight, distance (45 m, falloff from 20 m), stick input, a 120°/s cap, and a 1.3× strength while aiming.
 
-### 1.6 Recording
+### Level (`crates/sim/src/level.rs`, `pickup.rs`)
 
-- F5 or the dev panel records JSON Lines: a header (format version, tick rate, tuning, settings), then one line per tick with input and pawn state.
-- Desktop saves to `%APPDATA%/Godot/app_userdata/firstPersonPrototype/recordings/`. Web downloads the file.
-
-### 1.7 Level (`scripts/level/level_builder.gd`)
-
-- A 40 × 40 m arena with 5 m walls, built in code from boxes.
+- A 40 × 40 m arena (`arena_v1`) with 5 m walls, built in code from boxes.
 - Cover: low wall, jumpable crate, tall wall, side wall, crawlspace (1.25 m clearance), raised platform with a 10° ramp.
-- Player spawn at (0, 0.05, 14). Five orange dummies, one or more per scripted mode.
-- World-space grid textures, one directional light with shadows, flat ambient light, filmic tonemapping.
+- Player spawn at (0, 0.05, 14). Five orange dummies, one or more per scripted mode. They don't shoot.
+- Three ammo crates that refill the reserve and reappear after 10 s.
+- Flat colours, hemisphere-plus-sun light, faint world-space grid, distance fog. No textures or shadows.
 
-### 1.8 UI and tools
+### UI and tools
 
 - **HUD:** crosshair sized to the real spread cone, hitmarkers (white, yellow for headshot, red for kill), ammo, reload bar, health, damage vignette, REC indicator, toasts, death message, debug readout (F3).
-- **Menus:** pause, click-to-play, automatic pause on focus or pointer-lock loss.
-- **Settings (saved):** FOV, mouse/stick/ADS sensitivity, invert Y, crouch hold/toggle, aim assist, debug readout, deadzones, stick curve.
-- **Dev panel (F1):** live sliders for every tuning value, named presets, copy as JSON, record button, respawn dummies.
-- **Testing:** self-damage key (K) and a scripted smoke test (`scripts/dev/autotest.gd`).
-- **Web export:** preset configured with threads off.
+- **Menus:** pause, click-to-play, automatic pause on focus or pointer-lock loss, settings, controls rebinding.
+- **Settings (saved):** FOV, mouse/stick/ADS sensitivity, invert Y, crouch hold/toggle, aim assist, debug readout, deadzones, stick curve, raw mouse input, live adjust.
+- **Dev panel (F1):** live sliders for every tuning value, named presets, copy as JSON, record button, respawn dummies, snapshot/restore/hash, bot vision view.
+- **Recording:** F5 or the dev panel records an `fps-recording-v1` replay (see `DECISIONS.md`).
+- **Testing:** self-damage key (K).
 
-### Controls
+Controls and rebinding are listed in `docs/browser.md`.
 
-| Action | Keyboard / mouse | Xbox layout |
-|---|---|---|
-| Move / look | WASD or arrows / mouse | Left / right stick |
-| Fire / aim | LMB / RMB | RT / LT |
-| Jump / sprint / crouch | Space / Shift / C (Ctrl on desktop) | A / L3 / B or R3 |
-| Reload / pause | R / Esc or P | X / Start |
-| Dev panel / debug / record / self-damage | F1 or ` / F3 / F5 / K | Back / none |
+## Credits
 
----
-
-### 3.4 Baseline from the smoke test
-
-| Measure | Value |
-|---|---|
-| Walk / sprint speed | 5.00 / 7.50 m/s |
-| Slide speed at start / later | 9.80 / 6.30 m/s |
-| Jump peak | 1.16 m (tuned 1.10) |
-| Sprint FOV (vertical, at saved FOV 110) | 81.2° |
-| Crouched height under slab | stays 1.10 m |
-| Static dummy at 8 m, ADS burst | 6 shots, 5 hits, killed |
-| Reload after 6 shots | magazine 30, reserve 144 |
-
-The shot and hit counts depend on unseeded spread and timing, so treat them as approximate. These measurements are coarse. For real parity testing, record per-tick traces in Godot and replay the same inputs in the new engine **before retiring the prototype**.
-
----
-
-## Appendix: file map
-
-```
-scripts/
-  main.gd              builds arena, player, dummies, HUD, menus
-  autoload/            settings.gd, tuning.gd, game_input.gd
-  core/layers.gd       collision masks
-  pawn/bean_pawn.gd    body, movement, crouch, slide, hitboxes, respawn
-  player/              player.gd (camera), viewmodel.gd
-  input/               input_state, input_source, human, scripted, aim_assist, recorder
-  combat/              hitscan_weapon, hitbox, health, shot_fx
-  level/               level_builder.gd
-  ui/                  hud, crosshair, menus, settings_menu, dev_panel, ui_util
-  dev/autotest.gd      smoke test
-assets/                blasterL.glb, four grid textures
-```
-
-Credits (from the README): jump timing model, coyote time and jump buffering from Chaff Games' Godot 4 FPS Template (MIT); Kenney Blaster Kit (CC0, see §3.3 item 7).
-
-The original handoff reports conflicting metadata in blasterL.glb. Verify the asset's provenance before distribution and use a placeholder while unresolved. Preserve applicable credits.
+Jump timing model, coyote time and jump buffering from Chaff Games' Godot 4 FPS Template (MIT).

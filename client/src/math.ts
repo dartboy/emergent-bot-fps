@@ -41,7 +41,7 @@ export function perspective(out: Mat4, fovy: number, aspect: number, near: numbe
   return out;
 }
 
-/** Rotate v about +Y by a (Godot Basis(UP, a)). */
+/** Rotate v about +Y by a. */
 export function rotY(v: Vec3, a: number): Vec3 {
   const s = Math.sin(a), c = Math.cos(a);
   return [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c];

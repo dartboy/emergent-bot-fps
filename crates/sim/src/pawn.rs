@@ -1,4 +1,4 @@
-//! The bean pawn, ported from `scripts/pawn/bean_pawn.gd`. Driven only by an
+//! The bean pawn. Driven only by an
 //! `InputState` per tick. Origin at the feet; crouching shrinks the capsule
 //! from the top, and in the air it tucks the legs so the feet rise.
 
@@ -55,7 +55,7 @@ impl MoveState {
     }
 }
 
-/// Port of `scripts/input/scripted_input_source.gd`.
+/// Scripted input source for the dummies.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scripted {
     pub mode: ScriptMode,
@@ -280,7 +280,7 @@ impl Pawn {
         self.pitch = clamp(self.pitch + deg_to_rad(dy), -pitch_limit(), pitch_limit());
     }
 
-    /// One 60 Hz tick of `_physics_process` for an already-sampled input.
+    /// One 60 Hz physics tick for an already-sampled input.
     pub fn physics_process(
         &mut self,
         input: InputState,
@@ -519,7 +519,7 @@ impl Pawn {
         if self.crouch_amount <= 0.0 {
             return true;
         }
-        // Godot: capsule r 0.35, height stand-0.1, centred stand/2 + 0.05 above the feet.
+        // Headroom probe: capsule r 0.35, height stand-0.1, centred stand/2 + 0.05 above the feet.
         let shape = Capsule {
             radius: RADIUS - 0.05,
             height: stand - 0.1,
@@ -549,8 +549,7 @@ impl Pawn {
         self.is_crouch_sprinting = false;
         self.sprint_airborne = false;
         self.body.velocity = Vec3::ZERO;
-        // Godot's SceneTree timer fires in the idle step after `respawn_time`
-        // seconds of frames, so the pawn is back for the tick after that.
+        // The pawn is back on the tick after `respawn_time` seconds have passed.
         let ticks = (tuning.respawn_time.max(0.05) / dt).round() as u64;
         self.respawn_tick = Some(tick + ticks + 1);
     }

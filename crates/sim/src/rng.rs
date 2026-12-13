@@ -59,7 +59,7 @@ impl Rng {
         (self.next_u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
     }
 
-    /// Uniform in [a, b), Godot `randf_range`.
+    /// Uniform in [a, b).
     #[inline]
     pub fn randf_range(&mut self, a: f64, b: f64) -> f64 {
         a + self.randf() * (b - a)

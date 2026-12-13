@@ -1,4 +1,4 @@
-// HUD and crosshair, ported from scripts/ui/hud.gd and crosshair.gd.
+// HUD and crosshair.
 // DOM overlay for text and bars; a 2D canvas for the crosshair and hitmarker.
 
 import { clamp } from "./math";

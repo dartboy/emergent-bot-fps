@@ -1,4 +1,4 @@
-// Shot effects, ported from scripts/fx/shot_fx.gd: thin tracers that fade in
+// Shot effects: thin tracers that fade in
 // 0.06 s and impact marks that hold 3 s, then fade over 1 s. Purely visual.
 
 import { Mat4, Vec3, compose, cross, length, mat4, normalize, sub } from "./math";

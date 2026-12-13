@@ -1,5 +1,4 @@
-// First-person camera effects, ported from scripts/player/player.gd:
-// eye-height smoothing, spring-damped landing dip, head bob, Hor+ FOV with
+// First-person camera effects: eye-height smoothing, spring-damped landing dip, head bob, Hor+ FOV with
 // sprint/slide additions and ADS zoom.
 
 import { DEG, Vec3, applyBasis, clamp, lerp, smoothstep01, yawPitchBasis } from "./math";
@@ -43,7 +42,7 @@ export class CameraRig {
   private bobT = 0;
   private fovExtra = 0;
 
-  /** Godot `_on_landed`: hard landings kick the spring. */
+  /** Hard landings kick the spring. */
   landed(impact: number, t: CameraTuning) {
     if (impact > 3) this.landVel -= impact * t.land_dip_scale * 12;
   }

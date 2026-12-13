@@ -1,4 +1,4 @@
-//! Controller aim assist, ported from `scripts/input/aim_assist.gd`.
+//! Controller aim assist.
 //!
 //! Belongs to a human input source, not to the world: it reads the world but
 //! never changes it. Its output is `look_assist`, stored apart from intent.
@@ -34,7 +34,7 @@ const NONE: AssistFrame = AssistFrame {
     correction: (0.0, 0.0),
 };
 
-/// Godot-convention yaw and pitch (degrees) of the direction eye -> p.
+/// Yaw and pitch (degrees, positive left and up) of the direction eye -> p.
 fn world_angles(eye: Vec3, p: Vec3) -> (f64, f64) {
     let d = p - eye;
     (

@@ -1,4 +1,4 @@
-// Player settings, saved in localStorage. Ported from scripts/autoload/settings.gd.
+// Player settings, saved in localStorage.
 
 /** Degrees per mouse count = mouse_sensitivity * MOUSE_YAW (Source/Quake m_yaw). */
 export const MOUSE_YAW = 0.022;

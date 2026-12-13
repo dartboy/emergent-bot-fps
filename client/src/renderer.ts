@@ -92,7 +92,7 @@ export class Renderer {
     }
     this.cube = this.upload(...cubeGeometry());
     this.capsule = this.upload(...capsuleGeometry(0.4, 1.8, 24, 6));
-    // Sun from Godot: rotation (-55°, 35°, 0); light travels along its -Z.
+    // Sun direction: rotation (-55°, 35°, 0); light travels along its -Z.
     const fwd = rotY(rotX([0, 0, -1], -55 * DEG), 35 * DEG);
     this.sunDir = normalize([-fwd[0], -fwd[1], -fwd[2]]);
     gl.enable(gl.DEPTH_TEST);

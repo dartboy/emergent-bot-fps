@@ -1,14 +1,13 @@
-//! Shape queries against the static level and other pawns, modelled on
-//! Godot's Jolt `body_test_motion`: partial recovery from contacts within the
+//! Shape queries against the static level and other pawns: partial recovery from contacts within the
 //! margin, a swept cast, then contact collection at the end position.
 
 use crate::geom::{capsule_capsule, capsule_obb, Separation};
 use crate::level::Obb;
 use crate::math::Vec3;
 
-/// Jolt `motion_queries/recovery_iterations`.
+/// Penetration recovery iterations per motion.
 pub const RECOVERY_ITERATIONS: usize = 4;
-/// Jolt `motion_queries/recovery_amount`.
+/// Fraction of the penetration removed per iteration.
 pub const RECOVERY_AMOUNT: f64 = 0.4;
 /// The cast stops when the gap falls below this.
 const CAST_TOLERANCE: f64 = 1e-7;
@@ -102,7 +101,7 @@ impl Scene<'_> {
         (0..self.count()).any(|k| self.separation(k, shape, feet).0.distance < 0.0)
     }
 
-    /// Godot `body_test_motion` with `recovery_as_collision = true`.
+    /// Recover, sweep, then collect contacts. Recovery counts as a collision.
     pub fn test_motion(
         &self,
         shape: Capsule,

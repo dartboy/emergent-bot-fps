@@ -8,12 +8,12 @@ far is in `DECISIONS.md`. Read those two before you change any contract.
 
 ## The project in one paragraph
 
-This is a single-player browser FPS, ported from a Godot prototype.
+This is a single-player browser FPS.
 
 - **Simulation:** a deterministic 60 Hz Rust crate (`crates/sim`, only dependency `libm`, f64 state). It owns the world, movement, collision, combat, pickups, seeded RNG streams, snapshots and a state hash.
 - **Browser adapter:** `crates/browser` compiles it to wasm with wasm-bindgen `=0.2.130`.
 - **Client:** TypeScript + Vite + WebGL2 (`client/src`). It owns time, input, UI and rendering.
-- **Replay tool:** `crates/replay` is a native CLI that covers Godot parity, benchmarks, the tuning dump, recording verification and fixture generation.
+- **Replay tool:** `crates/replay` is a native CLI that covers benchmarks, the tuning dump, recording verification and fixture generation.
 
 The goal is to record human play with the bot's own sensor, train a recurrent policy outside this repo, and run it in the browser through ONNX Runtime Web as an opponent.
 
@@ -21,7 +21,7 @@ The goal is to record human play with the bot's own sensor, train a recurrent po
 
 | Area | State |
 | --- | --- |
-| Movement | Walk, sprint, crouch, **crouch sprint** (`crouch_sprint_speed`, default 5.0), jump with coyote and buffer, slide, slide-jump, **landing slide out of a sprint jump**, air control, mid-air tuck. 33 of 33 Godot traces pass (`docs/parity.md`). |
+| Movement | Walk, sprint, crouch, **crouch sprint** (`crouch_sprint_speed`, default 5.0), jump with coyote and buffer, slide, slide-jump, **landing slide out of a sprint jump**, air control, mid-air tuck. |
 | Combat | Full-auto hitscan rifle (spread, bloom, recoil, reload), body and head hitboxes, health, death and respawn. Every pawn has a weapon, but dummies never press fire. |
 | Pickups | Three **ammo crates** in `arena_v1` (`crates/sim/src/pickup.rs`). Collecting one sets reserve to `reserve_ammo` and leaves the magazine alone. A pawn with a full reserve leaves the crate. Crates respawn after `ammo_pickup_respawn` (10 s). Events `PickedUp` and `PickupRespawned`. |
 | Opponents | Five scripted dummies (static, strafe, strafe-crouch, strafe-jump). They don't shoot. |
@@ -101,13 +101,7 @@ The order is a suggestion. Each step should end with something testable.
   ```
 
   Then re-record `fixtures/parity/browser_session_v1.json` from the browser: start a recording (F5 or `__game.toggleRecord()`), play, then stop. The dev server writes it to `recordings/`. Copy it in and update the tick count in `crates/replay/src/recording.rs`. The browser fixture is the only cross-check that a real browser session replays natively, so don't regenerate it natively.
-- **Godot parity:** run this after any movement change:
-
-  ```powershell
-  cargo run --release -p replay -- parity
-  ```
-
-  The harness models the prototype, which had no crouch sprint (`crates/replay/src/parity.rs`). New mechanics need the same treatment, or an agreed reason to diverge.
+- **Behaviour is defined here.** The code is the source of truth for how the game plays. When you change it, update the game specification in `rebuild.md`.
 - **Contract versions:**
   - layout `Sim.layout().version` (2) is checked by `client/src/sim.ts`
   - the observation format is `vision::OBSERVATION_FORMAT` (2) and is also in the layout

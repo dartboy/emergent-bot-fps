@@ -1,11 +1,11 @@
-//! Per-tick control state, ported from `scripts/input/input_state.gd`.
+//! Per-tick control state.
 //!
 //! Layout of the ten floats (stable, shared with recordings and the policy):
 //! `[move.x, move.y, look.x, look.y, fire, ads, jump, crouch, sprint, reload]`
 //!
 //! - move: x = strafe right (+), y = forward (+), length <= 1.
 //! - look: signed fraction of `max_turn_rate` (1080°/s, 18° per tick).
-//!   x = turn right (+), y = look up (+). Pitch is positive up, as in Godot.
+//!   x = turn right (+), y = look up (+). Pitch is positive up.
 //! - buttons: held levels, not edges; the pawn derives edges itself.
 //!
 //! `look_assist` (gamepad aim assist) is stored separately from intent and is

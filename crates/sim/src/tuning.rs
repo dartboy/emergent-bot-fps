@@ -1,4 +1,4 @@
-//! Feel-tuning parameters, ported from `scripts/autoload/tuning.gd`.
+//! Feel-tuning parameters.
 //! Each world owns its own copy; changes are clamped to the declared range and
 //! logged by tick in the world.
 
@@ -14,7 +14,7 @@ pub struct ParamMeta {
 
 macro_rules! tuning {
     ($( $field:ident : $default:expr, $min:expr, $max:expr, $step:expr, $cat:expr; )*) => {
-        /// All tuning values, in the Godot declaration order.
+        /// All tuning values, in declaration order.
         #[derive(Clone, Debug, PartialEq)]
         pub struct Tuning { $( pub $field: f64, )* }
 
@@ -45,7 +45,7 @@ tuning! {
     walk_speed: 5.0, 1.0, 12.0, 0.1, "Movement";
     sprint_speed: 7.5, 2.0, 16.0, 0.1, "Movement";
     crouch_speed: 2.6, 0.5, 8.0, 0.1, "Movement";
-    // Crouch + sprint held: a faster crouch walk (not in the Godot prototype).
+    // Crouch + sprint held: a faster crouch walk.
     crouch_sprint_speed: 5.0, 0.5, 10.0, 0.1, "Movement";
     ads_move_mult: 0.6, 0.2, 1.0, 0.05, "Movement";
     ground_accel: 70.0, 5.0, 200.0, 1.0, "Movement";
@@ -117,7 +117,7 @@ tuning! {
     dummy_max_health: 100.0, 1.0, 1000.0, 1.0, "Health";
     respawn_time: 2.0, 0.0, 10.0, 0.1, "Health";
     dummy_strafe_speed: 3.5, 0.0, 10.0, 0.1, "Health";
-    // Pickups (not in the Godot prototype)
+    // Pickups
     ammo_pickup_respawn: 10.0, 1.0, 60.0, 0.5, "Pickups";
 }
 
