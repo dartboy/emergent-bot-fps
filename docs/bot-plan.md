@@ -366,7 +366,10 @@ scope for now.
    native against WASM.
 3. `sim::bot`: features, sampling and decoding, scheduling, scripted and
    random policies, per-actor sensors. Bot-vs-bot native tests and a replay
-   fixture with bots, checked for WASM parity.
+   fixture with bots, checked for WASM parity. **Done 2026-12-13:**
+   `sim::bot`, `fixtures/parity/bots_v1.json`. The fixture replays the
+   bots' commands in WASM; running the bot code itself in WASM comes with
+   step 4.
 4. Browser: bot in actor 1 with a policy toggle, and recordings that replay.
 5. Environment crate and Python bindings: batched worlds, rewards, episode
    setup, a free-for-all spawn plan.
@@ -386,8 +389,13 @@ recording pipeline, the archive reader and behaviour cloning in the trainer.
   points and a rule for picking one on respawn (for example, the one farthest
   from any opponent), so this is a map-generator change.
 - **The sim needs N-bot worlds.** Today the world assumes a player in actor 0
-  and an opponent in actor 1. The training environment needs worlds where
-  every actor is a bot, and the world must grow to allow that.
+  and an opponent in actor 1. Step 3 made the opponent slot optionally
+  external (`WorldConfig::opponent`), so 1v1 bot duels work. Free-for-all
+  worlds with more pawns still need spawns and a spawn rule.
+- **The scripted policy is weak at finding opponents.** It wanders forward
+  and steers off walls. Two identical deterministic bots on a symmetric map
+  can mirror each other and never meet (map seed 1). Use a temperature or
+  mixed opponents in training.
 - **Watching depends on determinism.** The episode viewer requires the
   trainer to apply exactly what it records, which it does if every action
   goes through `World::step` commands.

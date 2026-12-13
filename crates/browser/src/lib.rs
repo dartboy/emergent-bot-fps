@@ -178,7 +178,7 @@ impl Sim {
     /// (`{"name": value, ...}`, as `tuning_json` writes). Unlike `set_tuning`,
     /// this is starting configuration, not a logged change.
     pub fn with_tuning(seed: u64, tuning_json: &str) -> Sim {
-        Sim::build(seed, tuning_json, MapSpec::Arena)
+        Sim::build(seed, tuning_json, MapSpec::Arena, sim::world::opponent_controller())
     }
 
     /// A populated world on the map `map_json` names: `{"kind":"arena"}` or
@@ -186,7 +186,22 @@ impl Sim {
     /// Starting tuning as in `with_tuning`.
     pub fn with_map(seed: u64, tuning_json: &str, map_json: &str) -> Result<Sim, JsError> {
         let spec = parse_map_json(map_json).map_err(|e| JsError::new(&e))?;
-        Ok(Sim::build(seed, tuning_json, spec))
+        Ok(Sim::build(seed, tuning_json, spec, sim::world::opponent_controller()))
+    }
+
+    /// As `with_map`, with the opponent slot (actor 1) driven by `opponent`:
+    /// `external` (a bot or a replay drives it), `static`, `strafe`,
+    /// `strafe_crouch` or `strafe_jump`.
+    pub fn with_opponent(
+        seed: u64,
+        tuning_json: &str,
+        map_json: &str,
+        opponent: &str,
+    ) -> Result<Sim, JsError> {
+        let spec = parse_map_json(map_json).map_err(|e| JsError::new(&e))?;
+        let op = sim::ControllerSpec::from_name(opponent)
+            .ok_or_else(|| JsError::new(&format!("unknown opponent controller {opponent}")))?;
+        Ok(Sim::build(seed, tuning_json, spec, op))
     }
 
     /// The world's level (JSON): `level_id`, `map` (the spec, as `with_map`
@@ -416,7 +431,7 @@ impl Sim {
         &self.world
     }
 
-    fn build(seed: u64, tuning_json: &str, map: MapSpec) -> Sim {
+    fn build(seed: u64, tuning_json: &str, map: MapSpec, opponent: sim::ControllerSpec) -> Sim {
         let mut tuning = sim::Tuning::default();
         for (k, v) in parse_flat_json(tuning_json) {
             tuning.set(&k, v);
@@ -425,6 +440,7 @@ impl Sim {
             seed,
             tuning,
             map,
+            opponent,
             ..Default::default()
         });
         let mut s = Sim {

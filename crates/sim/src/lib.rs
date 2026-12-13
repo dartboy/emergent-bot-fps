@@ -7,6 +7,7 @@
 
 pub mod assist;
 pub mod body;
+pub mod bot;
 pub mod collide;
 pub mod geom;
 pub mod input;

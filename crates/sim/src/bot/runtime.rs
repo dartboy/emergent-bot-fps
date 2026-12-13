@@ -1,0 +1,293 @@
+//! One bot actor: its sensor, senses, sampler and decision schedule.
+//!
+//! Per tick, with `t = world.tick()` the tick about to be simulated:
+//!
+//! 1. `capture(world)`: on ticks where `t % 3 == 0` and the pawn is alive,
+//!    render the observation and build the state vector. Scripted and random
+//!    policies decide immediately; a `PolicySource::External` bot waits for
+//!    `submit(t, logits)` from its model.
+//! 2. `command(t)`: the newest decision scheduled at or before `t`
+//!    (scheduled for capture tick + 1 + reaction delay), held until a newer
+//!    one; neutral once it is `STALE_TICKS` past its start.
+//! 3. `World::step` with that command, then `after_step(world)`: hearing and
+//!    damage, and a full reset when the pawn respawns.
+//!
+//! [`step_world`] does 2–3 for every bot in a world.
+
+use super::action::decode;
+use super::features::{build_state, decode_vision, PrevObs};
+use super::policy::{random_logits, scripted_logits};
+use super::senses::Senses;
+use super::{DECISION_EVERY, LOGITS_SIZE, STALE_TICKS, STATE_SIZE, VISION_SIZE};
+use crate::input::INPUT_FLOATS;
+use crate::rng::{Rng, StreamKind};
+use crate::vision::VisionSensor;
+use crate::world::{EventKind, World};
+
+/// Where a bot's logits come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolicySource {
+    Scripted,
+    Random,
+    /// A model outside the sim (trainer or ONNX runtime) answers each capture
+    /// through `Bot::submit`.
+    External,
+}
+
+impl PolicySource {
+    pub fn name(self) -> &'static str {
+        match self {
+            PolicySource::Scripted => "scripted",
+            PolicySource::Random => "random",
+            PolicySource::External => "external",
+        }
+    }
+    pub fn from_name(s: &str) -> Option<PolicySource> {
+        Some(match s {
+            "scripted" => PolicySource::Scripted,
+            "random" => PolicySource::Random,
+            "external" => PolicySource::External,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BotConfig {
+    pub policy: PolicySource,
+    /// Sampling temperature; 0 = always the most likely action.
+    pub temperature: f64,
+    /// Extra ticks before a decision applies (a difficulty handicap, never
+    /// used in training).
+    pub reaction_delay: u64,
+}
+
+impl Default for BotConfig {
+    fn default() -> Self {
+        BotConfig {
+            policy: PolicySource::Scripted,
+            temperature: 0.0,
+            reaction_delay: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Decision {
+    /// Capture tick it answers.
+    capture: u64,
+    /// First tick it applies on.
+    start: u64,
+    command: [f32; INPUT_FLOATS],
+}
+
+/// One bot-driven actor. Its world controller must be `External`.
+#[derive(Clone)]
+pub struct Bot {
+    pub actor: u32,
+    pub config: BotConfig,
+    sensor: VisionSensor,
+    senses: Senses,
+    sampler: Rng,
+    random: Rng,
+    prev_obs: Option<PrevObs>,
+    /// Capture tick of the latest observation, if it has not been answered.
+    awaiting: Option<u64>,
+    /// The latest observation is the first of a life: a model resets memory.
+    first_of_life: bool,
+    pending: Vec<Decision>,
+    held: Option<Decision>,
+    vision: Vec<f32>,
+    state: [f32; STATE_SIZE],
+    logits: [f32; LOGITS_SIZE],
+    decisions: u64,
+    dropped: u64,
+}
+
+impl Bot {
+    /// A bot for `actor` in a world with seed `world_seed`. Its sampler and
+    /// random-policy streams derive from the seed and actor ID.
+    pub fn new(world_seed: u64, actor: u32, config: BotConfig) -> Bot {
+        Bot {
+            actor,
+            config,
+            sensor: VisionSensor::new(),
+            senses: Senses::default(),
+            sampler: Rng::stream(world_seed, StreamKind::Policy, actor),
+            random: Rng::stream(world_seed, StreamKind::PolicyRandom, actor),
+            prev_obs: None,
+            awaiting: None,
+            first_of_life: true,
+            pending: Vec::new(),
+            held: None,
+            vision: vec![0.0; VISION_SIZE],
+            state: [0.0; STATE_SIZE],
+            logits: [0.0; LOGITS_SIZE],
+            decisions: 0,
+            dropped: 0,
+        }
+    }
+
+    /// Forget everything about the current life: controls, history, flow,
+    /// senses and pending decisions. A model must also zero its memory (the
+    /// next capture reports `first_of_life`).
+    pub fn reset(&mut self) {
+        self.sensor.reset();
+        self.senses.reset();
+        self.prev_obs = None;
+        self.awaiting = None;
+        self.first_of_life = true;
+        self.pending.clear();
+        self.held = None;
+    }
+
+    /// Change the policy source (a model change also resets memory).
+    pub fn set_policy(&mut self, policy: PolicySource) {
+        if policy != self.config.policy {
+            self.config.policy = policy;
+            self.reset();
+        }
+    }
+
+    /// Observe and, for in-sim policies, decide. Call before stepping tick
+    /// `world.tick()`. Returns true when a new observation was captured.
+    pub fn capture(&mut self, world: &World) -> bool {
+        let t = world.tick();
+        if !t.is_multiple_of(DECISION_EVERY) || world.pawn(self.actor).dead {
+            return false;
+        }
+        self.first_of_life = self.prev_obs.is_none();
+        self.sensor.observe(world, self.actor);
+        decode_vision(self.sensor.planes(), &mut self.vision);
+        build_state(world, self.actor, &self.senses, self.prev_obs, &mut self.state);
+        let p = world.pawn(self.actor);
+        self.prev_obs = Some(PrevObs {
+            tick: t,
+            yaw: p.yaw,
+            pitch: p.pitch,
+        });
+        self.senses.damage_since_obs = 0.0;
+        self.awaiting = Some(t);
+        match self.config.policy {
+            PolicySource::Scripted => {
+                scripted_logits(&self.vision, &self.state, &mut self.logits);
+                let l = self.logits;
+                self.submit(t, &l);
+            }
+            PolicySource::Random => {
+                random_logits(&mut self.random, &mut self.logits);
+                let l = self.logits;
+                self.submit(t, &l);
+            }
+            PolicySource::External => {}
+        }
+        true
+    }
+
+    /// Answer the capture made at `capture_tick` with logits. Returns false
+    /// (and drops it) when it is stale, out of order or non-finite.
+    pub fn submit(&mut self, capture_tick: u64, logits: &[f32]) -> bool {
+        if self.awaiting != Some(capture_tick) {
+            self.dropped += 1;
+            return false;
+        }
+        self.awaiting = None;
+        let Some(command) = decode(logits, self.config.temperature, &mut self.sampler) else {
+            self.dropped += 1;
+            return false;
+        };
+        self.decisions += 1;
+        self.pending.push(Decision {
+            capture: capture_tick,
+            start: capture_tick + 1 + self.config.reaction_delay,
+            command,
+        });
+        true
+    }
+
+    /// The command for tick `t`.
+    pub fn command(&mut self, t: u64) -> [f32; INPUT_FLOATS] {
+        // Promote every decision whose start has come; the newest capture wins.
+        let mut i = 0;
+        while i < self.pending.len() {
+            let d = self.pending[i];
+            if d.start <= t {
+                if self.held.is_none_or(|h| d.capture > h.capture) {
+                    self.held = Some(d);
+                }
+                self.pending.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        match self.held {
+            Some(d) if t >= d.start && t - d.start < STALE_TICKS => d.command,
+            _ => [0.0; INPUT_FLOATS],
+        }
+    }
+
+    /// Update senses from the tick just stepped; reset on the pawn's respawn.
+    pub fn after_step(&mut self, world: &World) {
+        let respawned = world
+            .events()
+            .iter()
+            .any(|e| e.actor == self.actor && e.kind == EventKind::Respawned);
+        if respawned {
+            self.reset();
+        }
+        self.senses.tick(world, self.actor);
+    }
+
+    /// Raw observation planes (format v4) of the latest capture.
+    pub fn planes(&self) -> &[u8] {
+        self.sensor.planes()
+    }
+    /// Decoded `[10, 96, 96]` vision tensor of the latest capture.
+    pub fn vision(&self) -> &[f32] {
+        &self.vision
+    }
+    /// State vector of the latest capture.
+    pub fn state(&self) -> &[f32; STATE_SIZE] {
+        &self.state
+    }
+    /// Logits of the latest in-sim decision (scripted or random).
+    pub fn logits(&self) -> &[f32; LOGITS_SIZE] {
+        &self.logits
+    }
+    /// Capture tick still waiting for `submit`, if any.
+    pub fn awaiting(&self) -> Option<u64> {
+        self.awaiting
+    }
+    /// The latest capture is the first of a life (zero the model's memory).
+    pub fn first_of_life(&self) -> bool {
+        self.first_of_life
+    }
+    pub fn senses(&self) -> &Senses {
+        &self.senses
+    }
+    /// Accepted decisions so far.
+    pub fn decisions(&self) -> u64 {
+        self.decisions
+    }
+    /// Dropped submissions (stale, out of order or non-finite).
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+}
+
+/// Step `world` one tick with every bot's command written into its actor's
+/// slot of `commands` (ten floats per actor; other slots are left as given),
+/// then update the bots. Call `Bot::capture` (and `submit` for external
+/// policies) first. Returns the tick simulated.
+pub fn step_world(world: &mut World, bots: &mut [Bot], commands: &mut [f32]) -> u64 {
+    let t = world.tick();
+    for b in bots.iter_mut() {
+        let a = b.actor as usize * INPUT_FLOATS;
+        commands[a..a + INPUT_FLOATS].copy_from_slice(&b.command(t));
+    }
+    let tick = world.step(commands, &[]);
+    for b in bots.iter_mut() {
+        b.after_step(world);
+    }
+    tick
+}

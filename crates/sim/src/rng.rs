@@ -15,6 +15,10 @@ pub enum StreamKind {
     Weapon = 2,
     /// Map generation (`mapgen`); keyed by the map seed, actor 0.
     MapGen = 3,
+    /// Bot action sampling (`bot::action`), per actor.
+    Policy = 4,
+    /// Logits of the random stand-in policy (`bot::policy`), per actor.
+    PolicyRandom = 5,
 }
 
 #[inline]

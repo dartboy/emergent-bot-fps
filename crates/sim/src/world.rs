@@ -117,6 +117,30 @@ pub enum ControllerSpec {
     Scripted(ScriptMode),
 }
 
+impl ControllerSpec {
+    /// Wire name: `external`, `static`, `strafe`, `strafe_crouch`, `strafe_jump`.
+    pub fn name(self) -> &'static str {
+        match self {
+            ControllerSpec::External => "external",
+            ControllerSpec::Scripted(ScriptMode::Static) => "static",
+            ControllerSpec::Scripted(ScriptMode::Strafe) => "strafe",
+            ControllerSpec::Scripted(ScriptMode::StrafeCrouch) => "strafe_crouch",
+            ControllerSpec::Scripted(ScriptMode::StrafeJump) => "strafe_jump",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<ControllerSpec> {
+        Some(match name {
+            "external" => ControllerSpec::External,
+            "static" => ControllerSpec::Scripted(ScriptMode::Static),
+            "strafe" => ControllerSpec::Scripted(ScriptMode::Strafe),
+            "strafe_crouch" => ControllerSpec::Scripted(ScriptMode::StrafeCrouch),
+            "strafe_jump" => ControllerSpec::Scripted(ScriptMode::StrafeJump),
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct WorldConfig {
     pub seed: u64,
@@ -128,6 +152,9 @@ pub struct WorldConfig {
     /// Which level to build. Independent of `seed`: the same map can be
     /// replayed with other gameplay randomness and vice versa.
     pub map: MapSpec,
+    /// Controller of the opponent slot (actor 1) on generated maps.
+    /// `External` lets a bot (`crate::bot`) or a replay drive it.
+    pub opponent: ControllerSpec,
 }
 
 impl Default for WorldConfig {
@@ -137,12 +164,13 @@ impl Default for WorldConfig {
             tuning: Tuning::default(),
             populate: true,
             map: MapSpec::Arena,
+            opponent: opponent_controller(),
         }
     }
 }
 
-/// Controller of the opponent slot (actor 1) on generated maps. A scripted
-/// strafing dummy until the bot exists; the bot swaps in by changing only this.
+/// Default controller of the opponent slot (actor 1) on generated maps: a
+/// scripted strafing dummy. `WorldConfig::opponent` overrides it.
 pub fn opponent_controller() -> ControllerSpec {
     ControllerSpec::Scripted(ScriptMode::Strafe)
 }
@@ -203,7 +231,7 @@ impl World {
             if let (Some(spawns), Some(side)) = (w.level.spawns, w.level.player_side) {
                 // Actor 1: the opponent slot, on the other side's spawn.
                 let op = spawns[side.other().index()];
-                w.add_pawn(PawnKind::Dummy, opponent_controller(), op.pos, op.yaw);
+                w.add_pawn(PawnKind::Dummy, config.opponent, op.pos, op.yaw);
             }
             for (sp, mode) in w.level.dummy_spawns.clone() {
                 w.add_pawn(
@@ -567,7 +595,7 @@ impl World {
         } else {
             (SoundKind::WalkStep, WALK_STEP_TICKS)
         };
-        if (tick + 7 * p.id as u64) % period == 0 {
+        if (tick + 7 * p.id as u64).is_multiple_of(period) {
             self.events.push(Event {
                 actor: p.id,
                 kind: EventKind::Sound {

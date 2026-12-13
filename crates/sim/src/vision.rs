@@ -135,6 +135,7 @@ struct PawnPose {
 }
 
 /// Reusable sensor: three planes plus what the previous observation saw.
+#[derive(Clone)]
 pub struct VisionSensor {
     planes: Vec<u8>,
     prev: Option<(SensorCamera, Vec<PawnPose>)>,

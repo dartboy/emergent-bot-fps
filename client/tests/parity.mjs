@@ -30,7 +30,11 @@ let failed = 0;
 for (const file of files) {
   const rec = JSON.parse(readFileSync(file, "utf8"));
   // Recordings without a map are on the arena.
-  const sim = Sim.with_map(BigInt(rec.seed), JSON.stringify(rec.tuning), JSON.stringify(rec.map ?? { kind: "arena" }));
+  const map = JSON.stringify(rec.map ?? { kind: "arena" });
+  // Bot recordings drive the opponent slot externally and record every actor.
+  const sim = rec.opponent
+    ? Sim.with_opponent(BigInt(rec.seed), JSON.stringify(rec.tuning), map, rec.opponent)
+    : Sim.with_map(BigInt(rec.seed), JSON.stringify(rec.tuning), map);
   const level = JSON.parse(sim.level_info()).level_id;
   if (rec.level_id && rec.level_id !== level) {
     failed++;
@@ -62,7 +66,7 @@ for (const file of files) {
   let bad = -1;
   const t0 = performance.now();
   for (let i = 0; i < rec.commands.length; i++) {
-    cmd.set(rec.commands[i], 0);
+    cmd.set(rec.commands[i], 0); // actor 0, or every actor in bot recordings
     assist.set(rec.assist[i], 0);
     sim.step(cmd, assist);
     if (sim.state_hash() !== rec.hashes[i]) {

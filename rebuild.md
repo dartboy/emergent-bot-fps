@@ -186,12 +186,12 @@ Every value is known at capture time, from the observing pawn and what it has pe
 | 8–12 | Grounded, crouched, sprinting, sliding, colliding | 0/1 | 1 | — |
 | 13–15 | Traversal kind one-hot: vault, mantle, climb (all 0 when not traversing) | 0/1 | 1 | — |
 | 16 | Traversal progress | 0–1 | 1 | 0–1 |
-| 17 | Jump held time | s | `traversal_hold_time` (1 if it is 0) | 0–2 |
+| 17 | Jump held time | s | `traversal_hold_time` (feature 0 while it is 0) | 0–2 |
 | 18 | Sprint-airborne: left the floor at a sprint, so a landing slide is possible | 0/1 | 1 | — |
 | 19 | Health | HP | own max health | 0–1 |
 | 20 | Magazine fraction | rounds | `mag_size` | 0–1 |
 | 21 | Magazine count | rounds | 30 | 0–4 |
-| 22 | Reserve fraction | rounds | `reserve_ammo` (0 if it is 0) | 0–1 |
+| 22 | Reserve fraction | rounds | `reserve_ammo` (feature 0 while it is 0) | 0–1 |
 | 23 | Reserve count | rounds | 150 | 0–4 |
 | 24 | Reload remaining | s | 2 | 0–4 |
 | 25 | Fire cooldown remaining | s | 0.1 | 0–4 |
@@ -274,6 +274,10 @@ The decoded `InputState` holds move and look rates and the six buttons (0 or 1) 
 
 Every bot has a policy source, switchable per actor at runtime: **scripted** (reads only the vision and state tensors; for example turn toward the body spot, walk, fire when the spot is centred, reload when the magazine is empty), **random** (logits from a seeded stream) or **model**. All three return logits and go through the same sampling.
 
+### Implementation
+
+`crates/sim/src/bot` (`sim::bot`), shared by every target: `features` (state vector and vision decode; `STATE_FEATURES` holds each feature's name, unit, divisor and clip), `senses` (hearing and damage direction), `action` (look bins, decode and sampling), `policy` (scripted and random) and `Bot`, which owns one actor's sensor, senses, sampler (stream `Policy`) and schedule. A bot drives an actor whose world controller is `External`; `WorldConfig::opponent` makes the opponent slot external. Per tick: `Bot::capture` (and `submit` for a model), then `bot::step_world`. Colliding (state 12) is wall contact. A `PolicySource::External` bot reports `first_of_life` on the first capture after a reset so the model zeroes its memory.
+
 ## Backend and verification
 
 Serve on localhost or HTTPS. Pin ONNX Runtime Web and serve matching WASM assets locally. In a dedicated worker, use the WebGPU entry point and try session creation plus real inference. On unavailable adapter, initialization failure, device loss or inference error, release the failed session and switch once to single-threaded WASM. Retry the latest valid observation from the last committed state. Commit memory once per accepted decision. Surface failures if both paths fail. Provide auto, forced WASM and diagnostic WebGPU modes. Report mixed operator execution when detected.
@@ -346,7 +350,7 @@ A pawn acts **only** on the `InputState` it is given once per 60 Hz tick.
 
 - `look_assist` is stored separately from human intent. It is not one of the 10 floats.
 - Mouse movement faster than the maximum turn rate is clipped, so a human can't exceed what a bot can output.
-- Sources that exist: **human** (keyboard/mouse and gamepad), **scripted** (static, strafe, strafe-crouch, strafe-jump) and **replay**. A **bot** source does not exist yet. On generated maps actor 1 is the opponent slot, driven by `world::opponent_controller()` (scripted strafe for now); the bot swaps in there.
+- Sources that exist: **human** (keyboard/mouse and gamepad), **scripted** (static, strafe, strafe-crouch, strafe-jump) and **replay**. **Bots** (`sim::bot`) drive external actors through the same command path. On generated maps actor 1 is the opponent slot: scripted strafe by default (`world::opponent_controller()`), or external when `WorldConfig::opponent` says so, so a bot can drive it.
 
 ### Controller support and aim assist
 

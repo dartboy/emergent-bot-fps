@@ -10,6 +10,11 @@
 //!       Write a native recording for the native/WASM parity check (arena,
 //!       or the generated map M), with sensor digests from actor 0 every
 //!       third tick.
+//!   replay gen-fixture --bots [--out FILE] [--ticks N] [--seed S] [--map-seed M] [--side A|B]
+//!                     [--a POLICY@T] [--b POLICY@T]
+//!       A bot-vs-bot match on a generated map (policies scripted|random,
+//!       temperature T; default scripted@0 vs random@1), every actor's
+//!       command recorded.
 //!   replay gen-fixture --traversal [--out FILE] [--seed S]
 //!       The scripted route through the arena's traversal corner.
 //!   replay mapgen --seed S
@@ -57,6 +62,31 @@ fn main() {
                 }
             }
             std::process::exit(if ok { 0 } else { 1 });
+        }
+        "gen-fixture" if args.iter().any(|a| a == "--bots") => {
+            let out = opt("--out").unwrap_or_else(|| "fixtures/parity/bots_v1.json".into());
+            let ticks = opt("--ticks").and_then(|s| s.parse().ok()).unwrap_or(3600);
+            let seed = opt("--seed").and_then(|s| s.parse().ok()).unwrap_or(7);
+            let map = sim::MapSpec::from_parts(
+                "generated",
+                Some(&opt("--map-seed").unwrap_or_else(|| "1".into())),
+                opt("--side").as_deref(),
+            )
+            .expect("--map-seed: decimal or 0x hex, --side A|B");
+            let policy = |name: &str, default: &str| {
+                let s = opt(name).unwrap_or_else(|| default.into());
+                let (p, t) = s.split_once('@').unwrap_or((&s, "0"));
+                (
+                    sim::bot::PolicySource::from_name(p).expect("policy: scripted|random"),
+                    t.parse::<f64>().expect("temperature"),
+                )
+            };
+            let policies = [policy("--a", "scripted@0"), policy("--b", "random@1")];
+            let (mut v, summary) = recording::generate_bots(ticks, seed, map, policies);
+            let spotted = recording::add_vision(&mut v);
+            let summary = format!("{summary}; {spotted} observations with a presence spot");
+            std::fs::write(&out, serde_json::to_string(&v).unwrap()).expect("write fixture");
+            println!("wrote {out}: {summary}");
         }
         "gen-fixture" if args.iter().any(|a| a == "--traversal") => {
             let out = opt("--out").unwrap_or_else(|| "fixtures/parity/traversal_v1.json".into());

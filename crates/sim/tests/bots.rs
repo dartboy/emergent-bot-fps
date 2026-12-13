@@ -1,0 +1,280 @@
+//! Bots: bot-vs-bot matches, decision scheduling, state features, hearing
+//! and damage direction, and resets on respawn.
+
+use sim::bot::action::{intent_logits, LOOK_BINS};
+use sim::bot::{step_world, Bot, BotConfig, PolicySource, LOGITS_SIZE, STALE_TICKS};
+use sim::{ControllerSpec, EventKind, MapSpec, PawnKind, Vec3, World, WorldConfig};
+
+/// A generated map whose opponent slot (actor 1) is external, so both
+/// actors can be bots.
+fn duel_map(map_seed: &str, seed: u64) -> World {
+    World::new(WorldConfig {
+        seed,
+        map: MapSpec::from_parts("generated", Some(map_seed), Some("A")).unwrap(),
+        opponent: ControllerSpec::External,
+        ..Default::default()
+    })
+}
+
+fn bots(w: &World, a: PolicySource, b: PolicySource) -> Vec<Bot> {
+    let cfg = |policy| BotConfig {
+        policy,
+        ..BotConfig::default()
+    };
+    vec![Bot::new(w.seed(), 0, cfg(a)), Bot::new(w.seed(), 1, cfg(b))]
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct Tally {
+    shots: [u32; 2],
+    hits: [u32; 2],
+    kills: [u32; 2],
+    commands: Vec<f32>,
+}
+
+fn play(w: &mut World, bots: &mut [Bot], ticks: usize) -> Tally {
+    let n = w.pawns().len();
+    let mut cmd = vec![0f32; n * 10];
+    let mut tally = Tally::default();
+    for _ in 0..ticks {
+        for b in bots.iter_mut() {
+            b.capture(w);
+        }
+        cmd.fill(0.0);
+        step_world(w, bots, &mut cmd);
+        tally.commands.extend_from_slice(&cmd);
+        for e in w.events() {
+            let a = e.actor as usize;
+            match e.kind {
+                EventKind::Fired { .. } if a < 2 => tally.shots[a] += 1,
+                EventKind::Hit { killed, .. } if a < 2 => {
+                    tally.hits[a] += 1;
+                    tally.kills[a] += killed as u32;
+                }
+                _ => {}
+            }
+        }
+    }
+    tally
+}
+
+#[test]
+fn scripted_bots_find_and_shoot_each_other() {
+    let mut w = duel_map("3", 7);
+    assert_eq!(w.pawns().len(), 2);
+    let mut b = bots(&w, PolicySource::Scripted, PolicySource::Scripted);
+    let t = play(&mut w, &mut b, 60 * 60);
+    eprintln!("scripted vs scripted: {:?} {:?} {:?}", t.shots, t.hits, t.kills);
+    assert!(t.hits[0] + t.hits[1] > 0, "someone lands a hit: {t:?}");
+    assert!(b.iter().all(|b| b.decisions() > 900 && b.dropped() == 0));
+}
+
+#[test]
+fn bot_matches_are_deterministic() {
+    let run = || {
+        let mut w = duel_map("3", 11);
+        let mut b = bots(&w, PolicySource::Scripted, PolicySource::Random);
+        b[1].config.temperature = 1.0;
+        let t = play(&mut w, &mut b, 1800);
+        (t, w.state_hash())
+    };
+    let (a, ha) = run();
+    let (b, hb) = run();
+    assert_eq!(ha, hb);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn recorded_commands_replay_without_bots() {
+    let mut w = duel_map("2", 5);
+    let mut b = bots(&w, PolicySource::Scripted, PolicySource::Random);
+    let t = play(&mut w, &mut b, 900);
+    let mut r = duel_map("2", 5);
+    for row in t.commands.chunks(20) {
+        r.step(row, &[]);
+    }
+    assert_eq!(r.state_hash(), w.state_hash());
+}
+
+// ---------------------------------------------------------------- scheduling
+
+/// Arena floor with two external pawns facing each other 10 m apart.
+fn facing() -> World {
+    let mut w = World::new(WorldConfig {
+        populate: false,
+        ..Default::default()
+    });
+    // Actor 0 faces -Z (yaw 0); actor 1 faces +Z (yaw pi).
+    w.add_pawn(PawnKind::Player, ControllerSpec::External, Vec3::new(-14.0, 0.05, 16.0), 0.0);
+    w.add_pawn(
+        PawnKind::Dummy,
+        ControllerSpec::External,
+        Vec3::new(-14.0, 0.05, 6.0),
+        std::f64::consts::PI,
+    );
+    w
+}
+
+fn external(w: &World, actor: u32, delay: u64) -> Bot {
+    Bot::new(
+        w.seed(),
+        actor,
+        BotConfig {
+            policy: PolicySource::External,
+            temperature: 0.0,
+            reaction_delay: delay,
+        },
+    )
+}
+
+fn turn_right_logits() -> [f32; LOGITS_SIZE] {
+    let mut l = [0f32; LOGITS_SIZE];
+    intent_logits([0.0, 0.0], [0.3, 0.0], [false; 6], &mut l);
+    l
+}
+
+#[test]
+fn decisions_apply_on_the_next_tick_and_go_stale() {
+    let mut w = facing();
+    let mut b = external(&w, 0, 0);
+    assert!(b.capture(&w));
+    assert!(b.first_of_life());
+    assert_eq!(b.awaiting(), Some(0));
+    assert!(b.submit(0, &turn_right_logits()));
+    assert!(!b.submit(0, &turn_right_logits()), "answered twice");
+    // Not on the capture tick itself.
+    assert_eq!(b.command(0)[2], 0.0);
+    assert_eq!(b.command(1)[2], LOOK_BINS[18] as f32);
+    // Held, then neutral once stale with nothing newer.
+    assert_eq!(b.command(1 + STALE_TICKS - 1)[2], LOOK_BINS[18] as f32);
+    assert_eq!(b.command(1 + STALE_TICKS)[2], 0.0);
+    // Only capture ticks capture.
+    let mut cmd = vec![0f32; 20];
+    step_world(&mut w, std::slice::from_mut(&mut b), &mut cmd);
+    assert!(!b.capture(&w));
+}
+
+#[test]
+fn reaction_delay_and_stale_answers() {
+    let mut w = facing();
+    let mut b = external(&w, 0, 4);
+    b.capture(&w);
+    let mut cmd = vec![0f32; 20];
+    for _ in 0..3 {
+        step_world(&mut w, std::slice::from_mut(&mut b), &mut cmd);
+    }
+    // Tick 3: a new capture; the tick-0 one can no longer be answered.
+    assert!(b.capture(&w));
+    assert!(!b.submit(0, &turn_right_logits()));
+    assert_eq!(b.dropped(), 1);
+    assert!(b.submit(3, &turn_right_logits()));
+    assert_eq!(b.command(3 + 4)[2], 0.0);
+    assert_eq!(b.command(3 + 1 + 4)[2], LOOK_BINS[18] as f32);
+}
+
+#[test]
+fn turning_bot_turns_right() {
+    let mut w = facing();
+    let mut b = external(&w, 0, 0);
+    let yaw0 = w.pawn(0).yaw;
+    let mut cmd = vec![0f32; 20];
+    for _ in 0..30 {
+        if b.capture(&w) {
+            let t = b.awaiting().unwrap();
+            b.submit(t, &turn_right_logits());
+        }
+        step_world(&mut w, std::slice::from_mut(&mut b), &mut cmd);
+    }
+    // Yaw is positive left, so turning right lowers it.
+    assert!(w.pawn(0).yaw < yaw0 - 1.0);
+    // The state saw the turn: look_delta_x positive (right).
+    assert!(b.state()[6] > 0.0, "{}", b.state()[6]);
+}
+
+// ---------------------------------------------------------------- features
+
+#[test]
+fn first_observation_has_full_health_and_ammo_and_no_history() {
+    let mut w = facing();
+    let mut b = external(&w, 0, 0);
+    // Let the pawns settle onto the floor; the first capture is at tick 9.
+    let mut cmd = vec![0f32; 20];
+    for _ in 0..9 {
+        step_world(&mut w, std::slice::from_mut(&mut b), &mut cmd);
+    }
+    assert!(b.capture(&w));
+    assert!(b.first_of_life());
+    let s = b.state();
+    assert_eq!(s[19], 1.0, "health");
+    assert_eq!(s[20], 1.0, "mag fraction");
+    assert_eq!(s[21], 1.0, "30 rounds / 30");
+    assert_eq!(s[22], 1.0, "reserve fraction");
+    assert_eq!(s[8], 1.0, "grounded");
+    assert_eq!((s[4], s[5]), (0.0, 1.0), "yaw 0");
+    assert!(s[6..8].iter().chain(&s[30..34]).chain(&s[42..]).all(|&x| x == 0.0));
+    // The opponent straight ahead shows up in the spot channels, centred.
+    let v = b.vision();
+    let plane = 96 * 96;
+    let (k, peak) = v[8 * plane..9 * plane]
+        .iter()
+        .enumerate()
+        .fold((0, 0.0f32), |a, (k, &x)| if x > a.1 { (k, x) } else { a });
+    assert!(peak > 0.5 && ((k % 96) as i32 - 48).abs() <= 1, "peak {peak} at {k}");
+}
+
+#[test]
+fn hearing_and_damage_point_at_the_shooter() {
+    let mut w = facing();
+    // Actor 0 (listener) turns to face +X: actor 1 is then on its left.
+    let mut listener = external(&w, 0, 0);
+    let mut shooter = Bot::new(w.seed(), 1, BotConfig::default());
+    let mut cmd = vec![0f32; 20];
+    // Turn the listener 90 degrees right: 5 ticks at full rate = 90 degrees.
+    for _ in 0..5 {
+        cmd.fill(0.0);
+        cmd[2] = 1.0;
+        w.step(&cmd, &[]);
+    }
+    // Shooter fires straight at the listener for half a second.
+    for _ in 0..30 {
+        cmd.fill(0.0);
+        cmd[10 + 4] = 1.0;
+        w.step(&cmd, &[]);
+        listener.after_step(&w);
+        shooter.after_step(&w);
+    }
+    let h = listener.senses().hearing;
+    let loudest = (0..8).max_by(|&a, &b| h[a].total_cmp(&h[b])).unwrap();
+    assert_eq!(loudest, 6, "shots from the left: {h:?}");
+    assert!(w.pawn(0).health < w.pawn(0).max_health, "the listener was hit");
+    // Intensity fades after each hit; the direction is what matters here.
+    let (s, c) = listener.senses().damage_feature(w.pawn(0).yaw);
+    let i = (s * s + c * c).sqrt();
+    assert!(i > 0.5 && s / i < -0.95, "damage from the left: {s} {c}");
+}
+
+#[test]
+fn respawn_resets_the_bot() {
+    let mut w = facing();
+    let mut b = external(&w, 0, 0);
+    b.capture(&w);
+    b.submit(0, &turn_right_logits());
+    let mut cmd = vec![0f32; 20];
+    step_world(&mut w, std::slice::from_mut(&mut b), &mut cmd);
+    w.apply_damage(0, 1000.0, None);
+    assert!(w.pawn(0).dead);
+    // Dead: no captures.
+    while w.pawn(0).dead {
+        if w.tick().is_multiple_of(3) {
+            assert!(!b.capture(&w));
+        }
+        step_world(&mut w, std::slice::from_mut(&mut b), &mut cmd);
+    }
+    // Respawned this tick: the next capture starts a new life.
+    while !b.capture(&w) {
+        step_world(&mut w, std::slice::from_mut(&mut b), &mut cmd);
+    }
+    assert!(b.first_of_life());
+    assert!(b.state()[42..].iter().all(|&x| x == 0.0));
+    assert_eq!(b.command(w.tick())[2], 0.0, "old decisions are gone");
+}

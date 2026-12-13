@@ -9,3 +9,8 @@ license = "MIT"
 
 [profile.release]
 debug = 1
+
+# The bot tests run whole matches with the vision sensor; an unoptimised sim
+# makes them minutes long. Debug assertions and overflow checks stay on.
+[profile.dev.package.sim]
+opt-level = 2

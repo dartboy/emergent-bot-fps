@@ -177,3 +177,18 @@ Implementer's calls, to revisit freely until a dataset exists:
 | Browser layout | Additive, still v2: event type 15 `sound` (kind, x, y, z); `damaged` payload gains `has_from, from_x, from_y, from_z`. The dev bot-vision view gains a "presence" tile and shows the live sensor FOV. |
 | Fixtures | Hashes unchanged; the four native fixtures are regenerated (label `sim-0.5.0`) and now carry a `vision` block: FNV-1a 32 of the sensor bytes from actor 0 every third tick. `parity.mjs` compares them in WASM: 2,815 observations identical, 1,125 of them with presence spots, 1,272 ticks with ADS held. `browser_session_v1.json` is untouched (`sim-0.4.0`, warns, identical hashes). |
 | Measured | `replay bench` release, arena, 600 observations, two runs each on this PC: v3 (`177cb96`) 2.81–2.87 ms mean, v4 2.81 ms mean. Plane C and the zoom add no measurable cost. The earlier ~2 ms figure came from another measurement; on this PC one core gives about 350 observations/s. |
+
+## `sim::bot`, 2026-12-13 (step 3 of `docs/bot-plan.md`)
+
+No simulation behaviour changed: still `sim-0.5.0`, and every earlier hash is identical.
+
+| Topic | Decision |
+| --- | --- |
+| Shape | `sim::bot`: `features`, `senses`, `action`, `policy` and `Bot` (one per actor: its own `VisionSensor`, senses, `Policy` sampler stream and `PolicyRandom` stream). Bots sit outside `World` and feed it ordinary external commands, so a recording of the commands replays with no bot code. |
+| Opponent slot | `WorldConfig::opponent` (default scripted strafe); `ControllerSpec::name/from_name`. Browser adapter `Sim.with_opponent(seed, tuning, map, opponent)`. |
+| Schedule | `capture` on `tick % 3 == 0` while alive; decisions start at capture + 1 + reaction delay, newest capture wins, neutral after 15 ticks; answers to anything but the latest capture are dropped and counted. Respawn resets senses, flow, history and pending decisions; the next capture reports `first_of_life`. No captures while dead. |
+| Contract clarifications | Tuning divisors that are 0 give feature 0 (also for jump hold, which said "1"). "Colliding" is wall contact. `tanh`, `ln` and `atan` go through `libm`. |
+| Scripted policy | Aims at the body spot, or the head spot when the body point's pixel shows no opponent (cover), and fires only with a visible opponent pixel under the crosshair within 1.5°. Assumes the default turn rate. Otherwise turns to the last hit or the loudest sector, or wanders and steers off walls. Two minutes on map seeds 2–5: 11–15 kills each; on map seed 1 the bots never meet. |
+| Recordings | `fps-recording-v1` gains an optional `opponent` (controller name) and command rows of ten floats per actor; browser recordings keep ten-float rows. `replay gen-fixture --bots`. |
+| Fixture | `bots_v1.json`: map seed 2, scripted@0 vs scripted@0.5, 3600 ticks (13 kills), with sensor digests; identical in WASM. Running the bot code in WASM (features, sampling) is checked in step 4. |
+| Build | `[profile.dev.package.sim] opt-level = 2`, so bot matches run in tests quickly (bot tests 15 s; mapgen tests 25 s → 3 s). |

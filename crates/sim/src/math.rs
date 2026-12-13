@@ -26,6 +26,19 @@ pub fn exp(x: f64) -> f64 {
     libm::exp(x)
 }
 #[inline]
+pub fn tanh(x: f64) -> f64 {
+    libm::tanh(x)
+}
+/// Natural logarithm.
+#[inline]
+pub fn ln(x: f64) -> f64 {
+    libm::log(x)
+}
+#[inline]
+pub fn atan(x: f64) -> f64 {
+    libm::atan(x)
+}
+#[inline]
 pub fn atan2(y: f64, x: f64) -> f64 {
     libm::atan2(y, x)
 }

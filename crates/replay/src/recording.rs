@@ -8,19 +8,23 @@
 //! reruns through the WASM build. Same hashes on every tick = parity.
 
 use serde_json::{json, Value};
-use sim::{EventKind, MapSpec, Tuning, World, WorldConfig, INPUT_FLOATS};
+use sim::{ControllerSpec, EventKind, MapSpec, Tuning, World, WorldConfig, INPUT_FLOATS};
 
 pub struct Recording {
     pub seed: u64,
     pub map: MapSpec,
+    /// Controller of the opponent slot; `external` in bot recordings.
+    pub opponent: ControllerSpec,
     pub level_id: Option<String>,
     pub tuning: Vec<(String, f64)>,
-    pub commands: Vec<[f32; INPUT_FLOATS]>,
+    /// Per tick: ten floats for actor 0 (browser recordings) or ten per
+    /// actor (bot recordings, where every actor's command is recorded).
+    pub commands: Vec<Vec<f32>>,
     pub assist: Vec<[f32; 2]>,
     pub hashes: Vec<String>,
 }
 
-fn world_for(seed: u64, tuning: &[(String, f64)], map: MapSpec) -> World {
+fn world_for(seed: u64, tuning: &[(String, f64)], map: MapSpec, opponent: ControllerSpec) -> World {
     let mut t = Tuning::default();
     for (k, v) in tuning {
         t.set(k, *v);
@@ -29,6 +33,7 @@ fn world_for(seed: u64, tuning: &[(String, f64)], map: MapSpec) -> World {
         seed,
         tuning: t,
         map,
+        opponent,
         ..Default::default()
     })
 }
@@ -53,11 +58,11 @@ pub fn map_json(map: MapSpec) -> Value {
     serde_json::from_str(&map.to_json()).unwrap()
 }
 
-fn step(w: &mut World, cmd: &[f32; INPUT_FLOATS], assist: &[f32; 2]) -> String {
+fn step(w: &mut World, cmd: &[f32], assist: &[f32; 2]) -> String {
     let n = w.pawns().len();
     let mut c = vec![0.0f32; n * INPUT_FLOATS];
     let mut a = vec![0.0f32; n * 2];
-    c[..INPUT_FLOATS].copy_from_slice(cmd);
+    c[..cmd.len()].copy_from_slice(cmd);
     a[..2].copy_from_slice(assist);
     w.step(&c, &a);
     format!("{:016x}", w.state_hash())
@@ -90,12 +95,12 @@ fn parse(v: &Value, path: &str) -> Result<Recording, String> {
         .ok_or("missing commands")?
         .iter()
         .map(|c| {
-            let f = floats(c);
-            let mut out = [0.0f32; INPUT_FLOATS];
-            out.iter_mut().zip(f).for_each(|(o, x)| *o = x);
-            out
+            let mut f = floats(c);
+            let rows = f.len().div_ceil(INPUT_FLOATS).max(1);
+            f.resize(rows * INPUT_FLOATS, 0.0);
+            f
         })
-        .collect();
+        .collect::<Vec<_>>();
     let assist = v["assist"]
         .as_array()
         .ok_or("missing assist")?
@@ -114,7 +119,12 @@ fn parse(v: &Value, path: &str) -> Result<Recording, String> {
         .iter()
         .map(|(k, x)| (k.clone(), x.as_f64().unwrap_or(f64::NAN)))
         .collect();
+    let opponent = match v["opponent"].as_str() {
+        None => sim::world::opponent_controller(),
+        Some(s) => ControllerSpec::from_name(s).ok_or(format!("{path}: unknown opponent {s}"))?,
+    };
     Ok(Recording {
+        opponent,
         seed: v["seed"].as_u64().ok_or("missing seed")?,
         map: parse_map(&v["map"]).map_err(|e| format!("{path}: {e}"))?,
         level_id: v["level_id"].as_str().map(str::to_string),
@@ -146,13 +156,13 @@ pub fn fnv1a32(bytes: &[u8]) -> u32 {
 pub fn add_vision(v: &mut Value) -> usize {
     use sim::vision::{VisionSensor, OBSERVATION_FORMAT, PLANE_BYTES};
     let r = parse(v, "generated").expect("own fixture parses");
-    let mut w = world_for(r.seed, &r.tuning, r.map);
+    let mut w = world_for(r.seed, &r.tuning, r.map, r.opponent);
     let mut sensor = VisionSensor::new();
     let mut digests = Vec::new();
     let mut spotted = 0;
     for (c, a) in r.commands.iter().zip(&r.assist) {
         step(&mut w, c, a);
-        if w.tick() % 3 == 0 {
+        if w.tick().is_multiple_of(3) {
             sensor.observe(&w, 0);
             let planes = sensor.planes();
             spotted += planes[2 * PLANE_BYTES..].iter().any(|&b| b > 0) as usize;
@@ -171,7 +181,7 @@ pub fn add_vision(v: &mut Value) -> usize {
 /// Rerun a recording; Ok(ticks) when every tick's hash matches.
 pub fn verify(path: &str) -> Result<usize, String> {
     let r = load(path)?;
-    let mut w = world_for(r.seed, &r.tuning, r.map);
+    let mut w = world_for(r.seed, &r.tuning, r.map, r.opponent);
     // The level id carries the generator version: a recording made with
     // another generator must not replay on a different map.
     if let Some(id) = &r.level_id {
@@ -233,7 +243,7 @@ impl Gen {
 /// A recording that exercises movement, look, combat, deaths and assist.
 pub fn generate(ticks: usize, seed: u64, map: MapSpec) -> (Value, String) {
     let tuning: Vec<(String, f64)> = Vec::new();
-    let mut w = world_for(seed, &tuning, map);
+    let mut w = world_for(seed, &tuning, map, sim::world::opponent_controller());
     let mut g = Gen(0xC0FFEE ^ seed);
     let (mut commands, mut assist, mut hashes) = (Vec::new(), Vec::new(), Vec::new());
     let mut seg_left = 0;
@@ -375,7 +385,7 @@ pub fn generate_traversal(seed: u64) -> (Value, String) {
         Go(19.0, 7.0), Go(18.9, 7.0), Face(WEST), Press(45), Wait(60),
     ];
     let tuning: Vec<(String, f64)> = Vec::new();
-    let mut w = world_for(seed, &tuning, MapSpec::Arena);
+    let mut w = world_for(seed, &tuning, MapSpec::Arena, sim::world::opponent_controller());
     let (mut commands, mut assist, mut hashes) = (Vec::new(), Vec::new(), Vec::new());
     let (mut kinds, mut jumps) = (Vec::new(), 0);
     let none = [0.0f32; 2];
@@ -457,6 +467,97 @@ pub fn generate_traversal(seed: u64) -> (Value, String) {
     });
     (v, summary)
 }
+
+/// A bot-vs-bot match on `map`: the opponent slot is external and both
+/// actors are `sim::bot` bots with the given policies and temperatures. Every
+/// actor's command is recorded, so replaying needs no bot code.
+pub fn generate_bots(
+    ticks: usize,
+    seed: u64,
+    map: MapSpec,
+    policies: [(sim::bot::PolicySource, f64); 2],
+) -> (Value, String) {
+    use sim::bot::{step_world, Bot, BotConfig};
+    let tuning: Vec<(String, f64)> = Vec::new();
+    let mut w = world_for(seed, &tuning, map, ControllerSpec::External);
+    let n = w.pawns().len();
+    let mut bots: Vec<Bot> = policies
+        .iter()
+        .enumerate()
+        .map(|(a, &(policy, temperature))| {
+            Bot::new(
+                seed,
+                a as u32,
+                BotConfig {
+                    policy,
+                    temperature,
+                    reaction_delay: 0,
+                },
+            )
+        })
+        .collect();
+    let (mut commands, mut hashes) = (Vec::new(), Vec::new());
+    let mut cmd = vec![0f32; n * INPUT_FLOATS];
+    let (mut shots, mut hits, mut kills) = ([0u32; 2], [0u32; 2], [0u32; 2]);
+    let mut travelled = [0.0f64; 2];
+    let mut closest = f64::INFINITY;
+    for _ in 0..ticks {
+        for b in bots.iter_mut() {
+            b.capture(&w);
+        }
+        cmd.fill(0.0);
+        let before: Vec<_> = (0..2).map(|a| w.pawn(a).position()).collect();
+        step_world(&mut w, &mut bots, &mut cmd);
+        for a in 0..2u32 {
+            let p = w.pawn(a);
+            if !p.dead {
+                let d = (p.position() - before[a as usize]).length();
+                if d < 1.0 {
+                    travelled[a as usize] += d;
+                }
+            }
+        }
+        if !w.pawn(0).dead && !w.pawn(1).dead {
+            closest = closest.min((w.pawn(0).position() - w.pawn(1).position()).length());
+        }
+        for e in w.events() {
+            let a = e.actor as usize;
+            match e.kind {
+                EventKind::Fired { .. } if a < 2 => shots[a] += 1,
+                EventKind::Hit { killed, .. } if a < 2 => {
+                    hits[a] += 1;
+                    kills[a] += killed as u32;
+                }
+                _ => {}
+            }
+        }
+        commands.push(cmd.clone());
+        hashes.push(format!("{:016x}", w.state_hash()));
+    }
+    let names = policies.map(|(p, t)| format!("{}@{t}", p.name()));
+    let summary = format!(
+        "{ticks} ticks, {} vs {}: shots {shots:?}, hits {hits:?}, kills {kills:?}, travelled [{:.0}, {:.0}] m, closest {closest:.1} m",
+        names[0], names[1], travelled[0], travelled[1]
+    );
+    let v = json!({
+        "format": "fps-recording-v1",
+        "sim_version": sim::SIM_VERSION,
+        "level_id": w.level().id,
+        "map": map_json(map),
+        "level_boxes": level_boxes(&w),
+        "opponent": ControllerSpec::External.name(),
+        "bots": names,
+        "seed": seed,
+        "actors": n,
+        "tuning": serde_json::from_str::<Value>(&Tuning::default().to_json()).unwrap(),
+        "commands": commands,
+        "assist": vec![[0.0f32; 2]; ticks],
+        "hashes": hashes,
+        "summary": summary,
+    });
+    (v, summary)
+}
+
 
 #[cfg(test)]
 mod tests {
