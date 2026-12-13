@@ -92,4 +92,8 @@ export class SimHost {
   boxes() {
     return this.view(this.sim.boxes_ptr(), this.sim.boxes_len());
   }
+  /** Bot vision planes A then B (RGBA8, 96x96 each); valid until the next sim call. */
+  vision() {
+    return new Uint8Array(this.memory.buffer, this.sim.vision_ptr(), this.sim.vision_len());
+  }
 }

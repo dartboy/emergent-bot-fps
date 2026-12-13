@@ -7,6 +7,7 @@
 
 use sim::assist::AimAssist;
 use sim::level::SurfaceKind;
+use sim::vision::VisionSensor;
 use sim::{EventKind, Snapshot, World, WorldConfig, INPUT_FLOATS};
 use wasm_bindgen::prelude::*;
 
@@ -95,6 +96,7 @@ pub struct Sim {
     assist: AimAssist,
     human: u32,
     snapshot: Option<Snapshot>,
+    sensor: VisionSensor,
 }
 
 /// Parse `{"a": 1.5, "b": 2}` (no nesting, no escapes in keys).
@@ -147,6 +149,7 @@ impl Sim {
             assist: AimAssist::default(),
             human: 0,
             snapshot: None,
+            sensor: VisionSensor::new(),
         };
         s.pack_boxes();
         s.pack();
@@ -235,6 +238,26 @@ impl Sim {
         self.boxes.len()
     }
 
+    // ---- vision sensor (observation format v1; read-only on the world)
+    /// Render one 96x96 observation from `actor`'s eye into the sensor
+    /// buffer: plane A (proximity, normal) then plane B (flow, flags, 0).
+    pub fn vision_observe(&mut self, actor: u32) {
+        self.sensor.observe(&self.world, actor);
+    }
+    pub fn vision_ptr(&self) -> *const u8 {
+        self.sensor.planes().as_ptr()
+    }
+    pub fn vision_len(&self) -> usize {
+        self.sensor.planes().len()
+    }
+    /// Zero motion on the next observation (respawn, restore, reset).
+    pub fn vision_reset(&mut self) {
+        self.sensor.reset();
+    }
+    pub fn vision_size() -> u32 {
+        sim::vision::SENSOR_SIZE as u32
+    }
+
     // ---- tuning
     pub fn tuning_meta() -> String {
         let items: Vec<String> = sim::PARAMS
@@ -302,6 +325,7 @@ impl Sim {
         };
         self.world.restore(s);
         self.assist.reset();
+        self.sensor.reset();
         self.pack();
         true
     }

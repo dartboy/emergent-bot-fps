@@ -15,6 +15,7 @@ pub mod math;
 pub mod pawn;
 pub mod rng;
 pub mod tuning;
+pub mod vision;
 pub mod weapon;
 pub mod world;
 

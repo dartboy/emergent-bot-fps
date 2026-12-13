@@ -46,6 +46,14 @@ OS pointer acceleration (Windows "Enhance pointer precision") doesn't apply;
 unsupported platforms fall back to plain capture. Mouse look has no aim assist;
 assist is pad-only. The per-tick `max_turn_rate` cap still applies to mouse.
 
+Bot vision (Dev panel → "Show bot vision") runs the real sensor
+(`crates/sim/src/vision.rs`, observation format v1 in rebuild.md) from the
+player's eye every third tick and shows proximity, normals, motion and flags
+at 2x. It is a CPU raycast against the shot geometry (level boxes, pawn
+hitboxes), so it needs no GPU, reads the world without changing it, and gives
+identical bytes natively and in wasm. Cost: about 2 ms native, 1-2 ms in wasm
+per observation (`replay bench` prints it).
+
 ## Shortcut conflicts
 
 | Key | Browser default | Result |

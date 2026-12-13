@@ -111,6 +111,25 @@ fn bench(ticks: u64) {
         (ticks as f64 / 60.0) / el
     );
     println!("final hash {:016x}", w.state_hash());
+
+    // Vision sensor: one 96x96 observation every third tick (20 Hz).
+    let mut sensor = sim::vision::VisionSensor::new();
+    let obs = (ticks / 3).clamp(1, 600);
+    let mut worst = 0.0f64;
+    let start = Instant::now();
+    for _ in 0..obs {
+        let t0 = Instant::now();
+        sensor.observe(&w, 0);
+        worst = worst.max(t0.elapsed().as_secs_f64());
+        w.step(&cmds, &[]);
+    }
+    let el = start.elapsed().as_secs_f64();
+    println!(
+        "vision: {} observations, {:.2} ms mean, {:.2} ms worst",
+        obs,
+        el / obs as f64 * 1e3,
+        worst * 1e3
+    );
 }
 
 fn tuning() {

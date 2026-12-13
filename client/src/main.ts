@@ -2,6 +2,7 @@
 // previews look between ticks. The simulation itself lives in WASM.
 
 import "./style.css";
+import { BotVisionView } from "./botvision";
 import { CameraRig } from "./camera";
 import { ShotFx } from "./fx";
 import { Hud } from "./hud";
@@ -55,6 +56,9 @@ async function main() {
   const vm = new Viewmodel();
   const fx = new ShotFx();
   const hud = new Hud();
+  const vision = new BotVisionView(96);
+  vision.visible = settings.show_bot_vision;
+  let visionMs = 0;
 
   // ---- state shared by the loop
   let acc = 0;
@@ -135,7 +139,11 @@ async function main() {
     host.tuningMeta,
     live.targets,
   );
-  onSettingsChanged(() => (showDebug = settings.show_debug));
+  onSettingsChanged(() => {
+    showDebug = settings.show_debug;
+    if (settings.show_bot_vision && !vision.visible) host.sim.vision_reset();
+    vision.visible = settings.show_bot_vision;
+  });
 
   function pause(mode: "paused" | "dev" = "paused") {
     if (menus.mode === "playing") {
@@ -311,7 +319,10 @@ async function main() {
           if (actor === PLAYER) hud.showToast("Eliminated");
           break;
         case EV.respawned:
-          if (actor === PLAYER) cam.reset();
+          if (actor === PLAYER) {
+            cam.reset();
+            host.sim.vision_reset();
+          }
           break;
       }
     }
@@ -333,6 +344,13 @@ async function main() {
     handleEvents();
     if (settings.aim_assist && input.device === "pad") host.sim.assist_tick(cmd[5] > 0.5);
     else host.sim.assist_reset();
+    // Bot vision debug view: the real sensor from the player's eye at 20 Hz.
+    if (settings.show_bot_vision && host.sim.tick() % 3 === 0) {
+      const t0 = performance.now();
+      host.sim.vision_observe(PLAYER);
+      visionMs = lerp(visionMs, performance.now() - t0, 0.2);
+      vision.draw(host.vision(), visionMs);
+    }
   }
 
   // ---- static level meshes
