@@ -1,0 +1,113 @@
+//! Native runner for the simulation.
+//!
+//!   replay parity [--dir DIR] [--scenario NAME] [--verbose] [--markdown FILE]
+//!       Replay Godot reference traces through `sim` and report divergence.
+//!   replay bench [--ticks N]
+//!       Time the full arena (player + five dummies) in this build.
+//!   replay tuning
+//!       Print tuning defaults, ranges and steps as JSON.
+
+mod parity;
+
+use std::time::Instant;
+
+use sim::{World, WorldConfig};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = args.first().map(String::as_str).unwrap_or("parity");
+    let rest = if args.is_empty() {
+        &args[..]
+    } else {
+        &args[1..]
+    };
+    let opt = |name: &str| {
+        rest.iter()
+            .position(|a| a == name)
+            .and_then(|i| rest.get(i + 1))
+            .cloned()
+    };
+    let flag = |name: &str| rest.iter().any(|a| a == name);
+    match cmd {
+        "parity" => {
+            let dir = opt("--dir").unwrap_or_else(|| "fixtures/godot_traces".into());
+            let ok = parity::run(
+                &dir,
+                opt("--scenario").as_deref(),
+                flag("--verbose"),
+                opt("--markdown").as_deref(),
+            );
+            std::process::exit(if ok { 0 } else { 1 });
+        }
+        "bench" => bench(
+            opt("--ticks")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(60 * 60 * 5),
+        ),
+        "tuning" => tuning(),
+        _ => {
+            eprintln!("usage: replay [parity|bench|tuning] ...");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn bench(ticks: u64) {
+    let mut w = World::new(WorldConfig::default());
+    let n = w.pawns().len();
+    let mut cmds = vec![0.0f32; n * 10];
+    let start = Instant::now();
+    let mut worst = 0.0f64;
+    for i in 0..ticks {
+        // Player runs a looping pattern: sprint forward, turn, jump, fire.
+        let phase = (i / 90) % 4;
+        cmds[0] = if phase == 2 { 1.0 } else { 0.0 };
+        cmds[1] = 1.0;
+        cmds[2] = if phase == 1 { 0.3 } else { 0.0 };
+        cmds[4] = if phase == 3 { 1.0 } else { 0.0 };
+        cmds[6] = if i % 45 == 0 { 1.0 } else { 0.0 };
+        cmds[8] = if phase == 0 { 1.0 } else { 0.0 };
+        let t0 = Instant::now();
+        w.step(&cmds, &[]);
+        worst = worst.max(t0.elapsed().as_secs_f64());
+    }
+    let el = start.elapsed().as_secs_f64();
+    println!(
+        "{} ticks, {} pawns: {:.3} s total, {:.2} us/tick mean, {:.2} us worst, {:.0}x real time",
+        ticks,
+        n,
+        el,
+        el / ticks as f64 * 1e6,
+        worst * 1e6,
+        (ticks as f64 / 60.0) / el
+    );
+    println!("final hash {:016x}", w.state_hash());
+}
+
+fn tuning() {
+    let mut s = String::from("[\n");
+    for (i, p) in sim::PARAMS.iter().enumerate() {
+        s.push_str(&format!(
+            "  {{\"name\":\"{}\",\"default\":{:?},\"min\":{:?},\"max\":{:?},\"step\":{:?},\"category\":\"{}\"}}{}\n",
+            p.name,
+            p.default,
+            p.min,
+            p.max,
+            p.step,
+            p.category,
+            if i + 1 < sim::PARAMS.len() { "," } else { "" }
+        ));
+    }
+    s.push(']');
+    println!("{s}");
+}
+
+#[cfg(test)]
+mod tests {
+    /// Phase 2 gate: every Godot reference trace replays within the limits.
+    #[test]
+    fn godot_traces_within_limits() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/godot_traces");
+        assert!(crate::parity::run(dir, None, false, None));
+    }
+}

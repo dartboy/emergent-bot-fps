@@ -1,0 +1,28 @@
+//! Headless, deterministic simulation for the browser FPS port.
+//!
+//! Units: metres and seconds, +Y up, forward is -Z, pawn origin at the feet,
+//! positive yaw turns left, positive pitch looks up. One `World::step` is one
+//! 60 Hz tick. No wall-clock time, threads or platform APIs are used, and all
+//! transcendental math goes through `libm`, so native and wasm32 builds agree.
+
+pub mod body;
+pub mod collide;
+pub mod geom;
+pub mod input;
+pub mod level;
+pub mod math;
+pub mod pawn;
+pub mod rng;
+pub mod tuning;
+pub mod weapon;
+pub mod world;
+
+pub use input::{InputState, INPUT_FLOATS};
+pub use level::{Level, ScriptMode};
+pub use math::Vec3;
+pub use pawn::{MoveState, Pawn, PawnKind};
+pub use tuning::{Tuning, PARAMS};
+pub use world::{ControllerSpec, Event, EventKind, Snapshot, World, WorldConfig, DT, TICK_RATE};
+
+/// Version of the simulation rules; bump when any behaviour changes.
+pub const SIM_VERSION: &str = "sim-0.1.0";

@@ -1,0 +1,720 @@
+//! An isolated simulation instance: level, pawns, tuning, seeded streams and
+//! its own clock. `step` advances exactly one 60 Hz tick.
+
+use crate::collide::{PawnCollider, Scene};
+use crate::geom::{ray_capsule, ray_obb, ray_sphere};
+use crate::input::{InputState, INPUT_FLOATS};
+use crate::level::{Level, ScriptMode};
+use crate::math::{cos, deg_to_rad, exp, lerp, move_toward, sin, tan, Vec3, TAU};
+use crate::pawn::{Controller, Pawn, PawnKind, Scripted};
+use crate::rng::{Rng, StreamKind};
+use crate::tuning::Tuning;
+
+pub const TICK_RATE: u32 = 60;
+pub const DT: f64 = 1.0 / TICK_RATE as f64;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EventKind {
+    Jumped,
+    Landed {
+        impact_speed: f64,
+    },
+    SlideStarted,
+    /// The actor took damage.
+    Damaged {
+        amount: f64,
+        source: Option<u32>,
+    },
+    Died {
+        killer: Option<u32>,
+    },
+    Respawned,
+    /// A shot from `from` ending at `to`; `normal` is zero on a miss.
+    Fired {
+        from: Vec3,
+        to: Vec3,
+        normal: Vec3,
+        hit_world: bool,
+    },
+    /// The actor's shot hit `victim`.
+    Hit {
+        victim: u32,
+        damage: f64,
+        headshot: bool,
+        killed: bool,
+    },
+    DryFire,
+    ReloadStarted,
+    ReloadFinished,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Event {
+    pub actor: u32,
+    pub kind: EventKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TuningChange {
+    pub tick: u64,
+    pub name: &'static str,
+    pub value: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControllerSpec {
+    External,
+    Scripted(ScriptMode),
+}
+
+#[derive(Clone, Debug)]
+pub struct WorldConfig {
+    pub seed: u64,
+    pub tuning: Tuning,
+    /// Add the player (actor 0, external) and the five scripted dummies.
+    pub populate: bool,
+}
+
+impl Default for WorldConfig {
+    fn default() -> Self {
+        WorldConfig {
+            seed: 1,
+            tuning: Tuning::default(),
+            populate: true,
+        }
+    }
+}
+
+/// A saved world. Restoring it reproduces every later tick exactly.
+#[derive(Clone, Debug)]
+pub struct Snapshot(World);
+
+impl Snapshot {
+    pub fn tick(&self) -> u64 {
+        self.0.tick
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct World {
+    tick: u64,
+    seed: u64,
+    tuning: Tuning,
+    tuning_log: Vec<TuningChange>,
+    level: Level,
+    pawns: Vec<Pawn>,
+    events: Vec<Event>,
+    applied: Vec<InputState>,
+    /// When set, every actor (scripted ones included) takes the external command.
+    replay_override: bool,
+    scratch: Vec<PawnCollider>,
+}
+
+impl World {
+    pub fn new(config: WorldConfig) -> World {
+        let level = Level::arena();
+        let mut w = World {
+            tick: 0,
+            seed: config.seed,
+            tuning: config.tuning,
+            tuning_log: Vec::new(),
+            level,
+            pawns: Vec::new(),
+            events: Vec::new(),
+            applied: Vec::new(),
+            replay_override: false,
+            scratch: Vec::new(),
+        };
+        if config.populate {
+            let sp = w.level.player_spawn;
+            w.add_pawn(PawnKind::Player, ControllerSpec::External, sp.pos, sp.yaw);
+            for (sp, mode) in w.level.dummy_spawns.clone() {
+                w.add_pawn(
+                    PawnKind::Dummy,
+                    ControllerSpec::Scripted(mode),
+                    sp.pos,
+                    sp.yaw,
+                );
+            }
+        }
+        w
+    }
+
+    /// Add a pawn; returns its actor ID (its index in stable order).
+    pub fn add_pawn(
+        &mut self,
+        kind: PawnKind,
+        controller: ControllerSpec,
+        pos: Vec3,
+        yaw: f64,
+    ) -> u32 {
+        let id = self.pawns.len() as u32;
+        let controller = match controller {
+            ControllerSpec::External => Controller::External,
+            ControllerSpec::Scripted(mode) => Controller::Scripted(Scripted::new(
+                mode,
+                Rng::stream(self.seed, StreamKind::Script, id),
+            )),
+        };
+        let weapon_rng = Rng::stream(self.seed, StreamKind::Weapon, id);
+        self.pawns.push(Pawn::new(
+            id,
+            kind,
+            controller,
+            pos,
+            yaw,
+            &self.tuning,
+            weapon_rng,
+        ));
+        self.applied.push(InputState::default());
+        id
+    }
+
+    // ------------------------------------------------------------ accessors
+
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+    pub fn level(&self) -> &Level {
+        &self.level
+    }
+    pub fn pawns(&self) -> &[Pawn] {
+        &self.pawns
+    }
+    pub fn pawn(&self, actor: u32) -> &Pawn {
+        &self.pawns[actor as usize]
+    }
+    /// Events produced by the last `step`.
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+    /// Validated input each actor used on the last tick (before dead masking),
+    /// so a replay of these commands reproduces the run.
+    pub fn applied_inputs(&self) -> &[InputState] {
+        &self.applied
+    }
+    pub fn tuning(&self) -> &Tuning {
+        &self.tuning
+    }
+    pub fn tuning_log(&self) -> &[TuningChange] {
+        &self.tuning_log
+    }
+    pub fn set_replay_override(&mut self, on: bool) {
+        self.replay_override = on;
+    }
+
+    /// Change one tuning value (clamped). Logged with the next tick number.
+    pub fn set_tuning(&mut self, name: &str, value: f64) -> Option<f64> {
+        let meta = Tuning::meta(name)?;
+        let v = self.tuning.set(name, value)?;
+        self.tuning_log.push(TuningChange {
+            tick: self.tick,
+            name: meta.name,
+            value: v,
+        });
+        Some(v)
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot(self.clone())
+    }
+    pub fn restore(&mut self, s: &Snapshot) {
+        *self = s.0.clone();
+    }
+
+    // ------------------------------------------------------------ debug / harness
+
+    /// Teleport a pawn (developer tools and trace harness).
+    pub fn set_pawn_position(&mut self, actor: u32, pos: Vec3) {
+        self.pawns[actor as usize].body.position = pos;
+    }
+
+    /// Damage outside a tick (self-damage key, harness). Counts as the last tick.
+    pub fn apply_damage(&mut self, actor: u32, amount: f64, source: Option<u32>) -> bool {
+        let tick = self.tick.saturating_sub(1);
+        let mut ev = Vec::new();
+        let killed = damage(
+            &mut self.pawns[actor as usize],
+            amount,
+            source,
+            tick,
+            &self.tuning,
+            &mut ev,
+        );
+        self.events.extend(ev);
+        killed
+    }
+
+    /// Respawn every dead pawn now (dev panel "respawn dummies").
+    pub fn respawn_all(&mut self) {
+        for p in self.pawns.iter_mut().filter(|p| p.dead) {
+            p.respawn(&self.tuning);
+            self.events.push(Event {
+                actor: p.id,
+                kind: EventKind::Respawned,
+            });
+        }
+    }
+
+    // ------------------------------------------------------------ tick
+
+    /// Advance one tick. `commands` holds ten floats per actor in ID order (or
+    /// is empty for all-neutral); `assist` optionally holds two look-assist
+    /// floats per actor. Scripted actors ignore their slot unless the replay
+    /// override is on. Returns the number of the tick just simulated.
+    pub fn step(&mut self, commands: &[f32], assist: &[f32]) -> u64 {
+        let n = self.pawns.len();
+        assert!(
+            commands.is_empty() || commands.len() == n * INPUT_FLOATS,
+            "commands must hold {} floats",
+            n * INPUT_FLOATS
+        );
+        assert!(
+            assist.is_empty() || assist.len() == n * 2,
+            "assist must hold {} floats",
+            n * 2
+        );
+        let tick = self.tick;
+        self.events.clear();
+
+        // Timers that fire between physics ticks.
+        for p in self.pawns.iter_mut() {
+            if p.dead && p.respawn_tick.is_some_and(|t| t <= tick) {
+                p.respawn(&self.tuning);
+                self.events.push(Event {
+                    actor: p.id,
+                    kind: EventKind::Respawned,
+                });
+            }
+        }
+
+        for i in 0..n {
+            let mut external = if commands.is_empty() {
+                InputState::default()
+            } else {
+                InputState::from_array(&commands[i * INPUT_FLOATS..(i + 1) * INPUT_FLOATS])
+            };
+            if !assist.is_empty() {
+                external = external.with_assist(assist[i * 2], assist[i * 2 + 1]);
+            }
+            let on_floor = self.pawns[i].is_on_floor();
+            let input = match &mut self.pawns[i].controller {
+                // Scripted output goes through the ten-float wire format so the
+                // recorded command reproduces it exactly.
+                Controller::Scripted(s) if !self.replay_override => {
+                    InputState::from_array(&s.sample(on_floor, &self.tuning, DT).to_array())
+                }
+                _ => external,
+            };
+            self.applied[i] = input;
+
+            {
+                let p = &mut self.pawns[i];
+                p.prev_position = p.body.position;
+                p.prev_yaw = p.yaw;
+                p.prev_pitch = p.pitch;
+            }
+
+            self.scratch.clear();
+            for (j, o) in self.pawns.iter().enumerate() {
+                if j != i && !o.dead {
+                    self.scratch.push(PawnCollider {
+                        actor: o.id,
+                        feet: o.body.position,
+                        shape: o.body.shape,
+                    });
+                }
+            }
+            let scene = Scene {
+                boxes: &self.level.boxes,
+                pawns: &self.scratch,
+            };
+            self.pawns[i].physics_process(input, &scene, &self.tuning, DT, &mut self.events);
+            self.weapon_process(i, tick);
+        }
+
+        self.tick += 1;
+        tick
+    }
+
+    fn weapon_process(&mut self, i: usize, tick: u64) {
+        let t = &self.tuning;
+        let p = &mut self.pawns[i];
+        let s = p.current_input;
+        if p.dead {
+            p.weapon.ads_amount = 0.0;
+            p.is_ads = false;
+            p.is_firing = false;
+            return;
+        }
+        let id = p.id;
+
+        let want_ads = s.ads && !p.is_sliding;
+        p.weapon.ads_amount = move_toward(
+            p.weapon.ads_amount,
+            if want_ads { 1.0 } else { 0.0 },
+            DT / t.ads_time.max(0.01),
+        );
+        p.is_ads = want_ads;
+
+        let reload_edge = s.reload && !p.prev_input.reload;
+        if p.weapon.reloading {
+            p.weapon.reload_t -= DT;
+            if p.weapon.reload_t <= 0.0 {
+                p.weapon.finish_reload(t);
+                self.events.push(Event {
+                    actor: id,
+                    kind: EventKind::ReloadFinished,
+                });
+            }
+        } else if reload_edge && p.weapon.mag < t.mag_size as i32 && p.weapon.reserve > 0 {
+            p.weapon.start_reload(t);
+            self.events.push(Event {
+                actor: id,
+                kind: EventKind::ReloadStarted,
+            });
+        }
+
+        p.is_firing = s.fire && !p.weapon.reloading && p.weapon.mag > 0;
+        let interval = 60.0 / t.fire_rate_rpm.max(1.0);
+        p.weapon.cooldown -= DT;
+        let mut fired = false;
+        if s.fire && !p.weapon.reloading && !p.is_sprinting && !p.is_sliding {
+            if p.weapon.mag <= 0 {
+                if !p.prev_input.fire {
+                    self.events.push(Event {
+                        actor: id,
+                        kind: EventKind::DryFire,
+                    });
+                    if p.weapon.reserve > 0 {
+                        p.weapon.start_reload(t);
+                        self.events.push(Event {
+                            actor: id,
+                            kind: EventKind::ReloadStarted,
+                        });
+                    }
+                }
+            } else {
+                while self.pawns[i].weapon.cooldown <= 0.0 && self.pawns[i].weapon.mag > 0 {
+                    self.shoot(i, tick);
+                    fired = true;
+                    self.pawns[i].weapon.cooldown += interval;
+                }
+            }
+        }
+        let t = &self.tuning;
+        let p = &mut self.pawns[i];
+        if p.weapon.cooldown < 0.0 {
+            p.weapon.cooldown = 0.0;
+        }
+        if !fired {
+            p.weapon.bloom = move_toward(p.weapon.bloom, 0.0, t.bloom_recovery * DT);
+        }
+        let k = 1.0 - exp(-t.recoil_recovery * DT);
+        p.recoil = (lerp(p.recoil.0, 0.0, k), lerp(p.recoil.1, 0.0, k));
+    }
+
+    fn shoot(&mut self, i: usize, tick: u64) {
+        let t = self.tuning.clone();
+        let (from, dir, id) = {
+            let p = &mut self.pawns[i];
+            p.weapon.mag -= 1;
+            p.weapon.shots_fired += 1;
+            let spread = p.weapon.spread(&t, p.horizontal_speed(), p.is_on_floor());
+            let spread_rad = deg_to_rad(spread) * 0.5;
+            let r = p.weapon.rng.randf().sqrt() * tan(spread_rad);
+            let a = p.weapon.rng.randf() * TAU;
+            let dir = p
+                .aim_dir(Vec3::new(cos(a) * r, sin(a) * r, -1.0))
+                .normalized();
+            (p.eye_position(), dir, p.id)
+        };
+        let range = t.range;
+        let hit = self.raycast(from, dir, range, Some(i));
+        let (end, normal, hit_world) = match hit {
+            Some(RayResult {
+                t: d,
+                normal,
+                target: RayTarget::World(_),
+            }) => (from + dir * d, normal, true),
+            Some(RayResult {
+                t: d,
+                normal,
+                target: RayTarget::Pawn { actor, head },
+            }) => {
+                let victim = &mut self.pawns[actor as usize];
+                if !victim.dead {
+                    let dmg = t.damage * if head { t.headshot_mult } else { 1.0 };
+                    let killed = damage(victim, dmg, Some(id), tick, &t, &mut self.events);
+                    self.events.push(Event {
+                        actor: id,
+                        kind: EventKind::Hit {
+                            victim: actor,
+                            damage: dmg,
+                            headshot: head,
+                            killed,
+                        },
+                    });
+                }
+                (from + dir * d, normal, false)
+            }
+            None => (from + dir * range, Vec3::ZERO, false),
+        };
+        self.events.push(Event {
+            actor: id,
+            kind: EventKind::Fired {
+                from,
+                to: end,
+                normal,
+                hit_world,
+            },
+        });
+
+        let p = &mut self.pawns[i];
+        p.weapon.bloom = (p.weapon.bloom + t.bloom_per_shot).min(t.bloom_max);
+        let mult = lerp(1.0, t.ads_recoil_mult, p.weapon.ads_amount);
+        let kick = (
+            p.weapon.rng.randf_range(-1.0, 1.0) * t.recoil_yaw * mult,
+            t.recoil_pitch * mult,
+        );
+        let ret = t.recoil_return_fraction;
+        p.recoil.0 += kick.0 * ret;
+        p.recoil.1 += kick.1 * ret;
+        p.apply_look_deg(kick.0 * (1.0 - ret), kick.1 * (1.0 - ret));
+    }
+
+    /// Closest hit against level boxes and live pawns' hitboxes (never
+    /// movement capsules). `exclude` skips one pawn (the shooter).
+    pub fn raycast(
+        &self,
+        from: Vec3,
+        dir: Vec3,
+        max_t: f64,
+        exclude: Option<usize>,
+    ) -> Option<RayResult> {
+        let mut best: Option<RayResult> = None;
+        let mut consider = |r: RayResult| {
+            if best.is_none_or(|b| r.t < b.t) {
+                best = Some(r);
+            }
+        };
+        for b in &self.level.boxes {
+            if let Some(h) = ray_obb(from, dir, max_t, b) {
+                consider(RayResult {
+                    t: h.t,
+                    normal: h.normal,
+                    target: RayTarget::World(b.id),
+                });
+            }
+        }
+        for (j, p) in self.pawns.iter().enumerate() {
+            if Some(j) == exclude || p.dead {
+                continue;
+            }
+            let ((a, b, r), (c, hr)) = p.hitboxes();
+            if let Some(h) = ray_capsule(from, dir, max_t, a, b, r) {
+                consider(RayResult {
+                    t: h.t,
+                    normal: h.normal,
+                    target: RayTarget::Pawn {
+                        actor: p.id,
+                        head: false,
+                    },
+                });
+            }
+            if let Some(h) = ray_sphere(from, dir, max_t, c, hr) {
+                consider(RayResult {
+                    t: h.t,
+                    normal: h.normal,
+                    target: RayTarget::Pawn {
+                        actor: p.id,
+                        head: true,
+                    },
+                });
+            }
+        }
+        best
+    }
+
+    // ------------------------------------------------------------ hashing
+
+    /// Hash of every piece of simulation state: tick, configuration, tuning,
+    /// pawns (pose, physics, timers, latches, previous inputs, health,
+    /// lifetimes), weapons, controllers and random stream state.
+    pub fn state_hash(&self) -> u64 {
+        let mut h = StateHasher::new();
+        h.u(self.tick);
+        h.u(self.seed);
+        h.b(self.replay_override);
+        for v in self.tuning.values() {
+            h.f(v);
+        }
+        h.u(self.tuning_log.len() as u64);
+        for c in &self.tuning_log {
+            h.u(c.tick);
+            h.bytes(c.name.as_bytes());
+            h.f(c.value);
+        }
+        h.bytes(self.level.id.as_bytes());
+        h.u(self.level.boxes.len() as u64);
+        h.u(self.pawns.len() as u64);
+        for p in &self.pawns {
+            hash_pawn(&mut h, p);
+        }
+        h.finish()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RayTarget {
+    World(u32),
+    Pawn { actor: u32, head: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayResult {
+    pub t: f64,
+    pub normal: Vec3,
+    pub target: RayTarget,
+}
+
+fn damage(
+    p: &mut Pawn,
+    amount: f64,
+    source: Option<u32>,
+    tick: u64,
+    t: &Tuning,
+    events: &mut Vec<Event>,
+) -> bool {
+    if p.dead || p.health <= 0.0 || amount <= 0.0 {
+        return false;
+    }
+    p.health = (p.health - amount).max(0.0);
+    p.damage_taken += amount;
+    events.push(Event {
+        actor: p.id,
+        kind: EventKind::Damaged { amount, source },
+    });
+    if p.health <= 0.0 {
+        p.die(tick, t, DT);
+        events.push(Event {
+            actor: p.id,
+            kind: EventKind::Died { killer: source },
+        });
+        return true;
+    }
+    false
+}
+
+struct StateHasher(u64);
+
+impl StateHasher {
+    fn new() -> Self {
+        StateHasher(0xcbf2_9ce4_8422_2325)
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        for &x in b {
+            self.0 ^= x as u64;
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    fn u(&mut self, v: u64) {
+        self.bytes(&v.to_le_bytes());
+    }
+    fn f(&mut self, v: f64) {
+        self.u(v.to_bits());
+    }
+    fn b(&mut self, v: bool) {
+        self.bytes(&[v as u8]);
+    }
+    fn v(&mut self, v: Vec3) {
+        self.f(v.x);
+        self.f(v.y);
+        self.f(v.z);
+    }
+    fn input(&mut self, s: &InputState) {
+        for v in [
+            s.move_x, s.move_y, s.look_x, s.look_y, s.assist_x, s.assist_y,
+        ] {
+            self.f(v);
+        }
+        self.bytes(&[s.buttons_bits()]);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+fn hash_pawn(h: &mut StateHasher, p: &Pawn) {
+    h.u(p.id as u64);
+    h.u(p.kind as u64);
+    match &p.controller {
+        Controller::External => h.u(0),
+        Controller::Scripted(s) => {
+            h.u(1 + s.mode as u64);
+            h.f(s.strafe_period);
+            h.f(s.t);
+            h.f(s.dir);
+            h.f(s.period);
+            h.u(s.rng.state());
+        }
+    }
+    let b = &p.body;
+    h.v(b.position);
+    h.v(b.velocity);
+    h.f(b.shape.radius);
+    h.f(b.shape.height);
+    h.b(b.state.floor);
+    h.b(b.state.wall);
+    h.b(b.state.ceiling);
+    h.v(b.floor_normal);
+    h.v(b.wall_normal);
+    h.v(b.ceiling_normal);
+    h.f(p.yaw);
+    h.f(p.pitch);
+    h.f(p.recoil.0);
+    h.f(p.recoil.1);
+    h.input(&p.current_input);
+    h.input(&p.prev_input);
+    for v in [
+        p.crouch_amount,
+        p.slide_time,
+        p.slide_cooldown,
+        p.coyote,
+        p.jump_buffer,
+        p.air_time,
+        p.health,
+        p.max_health,
+        p.damage_taken,
+        p.spawn_yaw,
+        p.prev_yaw,
+        p.prev_pitch,
+    ] {
+        h.f(v);
+    }
+    for v in [
+        p.is_sprinting,
+        p.is_sliding,
+        p.is_ads,
+        p.is_firing,
+        p.was_on_floor,
+        p.dead,
+    ] {
+        h.b(v);
+    }
+    h.u(p.respawn_tick.unwrap_or(u64::MAX));
+    h.v(p.spawn_pos);
+    h.v(p.prev_position);
+    let w = &p.weapon;
+    h.u(w.mag as u64);
+    h.u(w.reserve as u64);
+    for v in [w.ads_amount, w.bloom, w.reload_t, w.cooldown] {
+        h.f(v);
+    }
+    h.b(w.reloading);
+    h.u(w.shots_fired as u64);
+    h.u(w.rng.state());
+}

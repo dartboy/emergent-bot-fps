@@ -1,0 +1,10 @@
+[package]
+name = "sim"
+description = "Deterministic 60 Hz simulation: arena, pawns, collision, weapons, scripted dummies"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+# Pure-Rust transcendental functions so native and wasm32 builds produce identical bits.
+libm = "0.2"
