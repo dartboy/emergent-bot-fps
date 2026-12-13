@@ -1,0 +1,509 @@
+// Browser host: owns time, runs whole 60 Hz ticks, interpolates rendering and
+// previews look between ticks. The simulation itself lives in WASM.
+
+import "./style.css";
+import { CameraRig } from "./camera";
+import { ShotFx } from "./fx";
+import { Hud } from "./hud";
+import { Input, LookTuning } from "./input";
+import { DEG, Vec3, add, applyBasis, clamp, compose, lerp, lerpAngle, mat4, perspective, viewFromBasis, yawPitchBasis } from "./math";
+import { Menus } from "./menus";
+import { Renderer } from "./renderer";
+import { onSettingsChanged, settings } from "./settings";
+import { EV, FLAG, P, SimHost } from "./sim";
+import { Viewmodel } from "./viewmodel";
+
+const DT = 1 / 60;
+/** At most this many ticks per frame; the rest of the backlog is dropped. */
+const MAX_CATCHUP = 5;
+const PITCH_LIMIT = 89 * DEG;
+const PLAYER = 0;
+const MOVE_STATES = ["idle", "walk", "sprint", "crouch", "air", "slide", "dead"];
+
+interface Recording {
+  format: "fps-recording-v1";
+  sim_version: string;
+  level_id: string;
+  seed: number;
+  actors: number;
+  tuning: Record<string, number>;
+  /** Per tick: ten command floats for the player, two assist floats. */
+  commands: number[][];
+  assist: number[][];
+  /** State hash after each tick. */
+  hashes: string[];
+}
+
+async function main() {
+  const canvas = document.getElementById("view") as HTMLCanvasElement;
+  let renderer: Renderer;
+  try {
+    renderer = new Renderer(canvas);
+  } catch (e) {
+    fatal(String(e));
+    return;
+  }
+  const seed = 1n;
+  const host = await SimHost.create(seed);
+  const stride = host.stride;
+  let tun: Record<string, number> = JSON.parse(host.sim.tuning_json());
+  const refreshTuning = () => (tun = JSON.parse(host.sim.tuning_json()));
+
+  const input = new Input(canvas);
+  const cam = new CameraRig();
+  const vm = new Viewmodel();
+  const fx = new ShotFx();
+  const hud = new Hud();
+
+  // ---- state shared by the loop
+  let acc = 0;
+  let last = performance.now();
+  let overruns = 0;
+  let droppedTicks = 0;
+  let fpsAvg = 60;
+  let showDebug = settings.show_debug;
+  let recording: Recording | null = null;
+  let lockWorked = false;
+  const cmd = new Float32Array(10);
+  const assistOut = new Float32Array(2);
+  const commands = new Float32Array(host.actors * 10);
+  const assists = new Float32Array(host.actors * 2);
+  let lastAssist = { target: false, strength: 0, slowdown: 1 };
+  /** Copy of the latest packed pawn records (views die on memory growth). */
+  let pawns = new Float32Array(host.pawns());
+  const boxes = new Float32Array(host.boxes());
+
+  const lookTuning = (): LookTuning => ({
+    max_turn_rate: tun.max_turn_rate,
+    stick_look_rate: tun.stick_look_rate,
+    stick_pitch_ratio: tun.stick_pitch_ratio,
+    sprint_forward_threshold: tun.sprint_forward_threshold,
+  });
+  const pf = (actor: number, field: number) => pawns[actor * stride + field];
+
+  // ---- pause / resume
+  const menus = new Menus(
+    {
+      resume: () => resume(),
+      getTuning: (n) => tun[n] ?? NaN,
+      setTuning: (n, v) => {
+        const r = host.sim.set_tuning(n, v);
+        refreshTuning();
+        return r;
+      },
+      tuningJson: () => host.sim.tuning_json(),
+      respawnDummies: () => {
+        host.sim.respawn_dead();
+        pawns = new Float32Array(host.pawns());
+        hud.showToast("Respawned");
+      },
+      toggleRecord: () => toggleRecord(),
+      isRecording: () => recording !== null,
+      selfDamage: () => selfDamage(),
+      toggleDebug: () => {
+        showDebug = !showDebug;
+      },
+      saveSnapshot: () => {
+        host.sim.save_snapshot();
+        hud.showToast(`Snapshot saved at tick ${host.sim.tick()}`);
+      },
+      restoreSnapshot: () => {
+        if (host.sim.restore_snapshot()) {
+          pawns = new Float32Array(host.pawns());
+          fx.clear();
+          cam.reset();
+          refreshTuning();
+          hud.showToast(`Snapshot restored (tick ${host.sim.tick()})`);
+        } else hud.showToast("No snapshot saved");
+      },
+      stateHash: () => `tick ${host.sim.tick()} · ${host.sim.state_hash()}`,
+      toast: (t) => hud.showToast(t),
+    },
+    host.tuningMeta,
+  );
+  onSettingsChanged(() => (showDebug = settings.show_debug));
+
+  function pause(mode: "paused" | "dev" = "paused") {
+    if (menus.mode === "playing") {
+      menus.show(mode);
+      input.enabled = false;
+      input.releaseAll();
+      if (document.pointerLockElement) document.exitPointerLock();
+    } else if (mode !== menus.mode) {
+      menus.show(mode);
+    }
+  }
+
+  function resume() {
+    menus.show("playing");
+    input.releaseAll();
+    input.enabled = true;
+    acc = 0;
+    last = performance.now();
+    if (input.device === "kbm") {
+      // Browsers refuse re-locking for about a second after Esc; keep the menu then.
+      const p = canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+      p?.catch?.(() => {
+        if (lockWorked) {
+          // Browsers refuse re-capture for about a second after Esc.
+          pause();
+          hud.showToast("Mouse capture refused. Click Play again in a moment.", 2.5);
+        } else {
+          // Embedded or automated browsers may refuse capture outright; keep playing.
+          input.dragLook = true;
+          hud.showToast("Mouse capture refused: drag to look, keys and pads still work", 3);
+        }
+      });
+    }
+  }
+
+  document.addEventListener("pointerlockchange", () => {
+    input.locked = document.pointerLockElement === canvas;
+    if (input.locked) {
+      input.dragLook = false;
+      lockWorked = true;
+    }
+    if (!input.locked && menus.mode === "playing" && input.device === "kbm") pause();
+  });
+  window.addEventListener("blur", () => {
+    if (input.device === "kbm") pause();
+    else input.releaseAll();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) pause();
+  });
+  canvas.addEventListener("click", () => {
+    if (menus.mode === "playing" && input.device === "kbm" && !input.locked) resume();
+  });
+
+  input.onAction = (a) => {
+    switch (a) {
+      case "back":
+        if (menus.mode === "playing") pause();
+        else if (menus.mode !== "paused") menus.show("paused");
+        break;
+      case "pause":
+        if (menus.mode === "playing") pause();
+        else if (menus.mode === "paused") resume();
+        else menus.show("paused");
+        break;
+      case "dev":
+        if (menus.mode === "dev") resume();
+        else pause("dev");
+        break;
+      case "debug":
+        showDebug = !showDebug;
+        break;
+      case "record":
+        toggleRecord();
+        break;
+      case "self_damage":
+        selfDamage();
+        break;
+    }
+  };
+  function selfDamage() {
+    host.sim.debug_damage(PLAYER, 25);
+    pawns = new Float32Array(host.pawns());
+    hud.damaged(25);
+  }
+
+  function download(json: string) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+    a.download = `recording_${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    hud.showToast("Recording downloaded");
+  }
+
+  function toggleRecord() {
+    if (recording) {
+      const json = JSON.stringify(recording);
+      const ticks = recording.commands.length;
+      recording = null;
+      if (import.meta.env.DEV) {
+        // Dev server writes it into recordings/ for `replay verify`.
+        fetch("/__recordings", { method: "POST", body: json })
+          .then((r) => r.json())
+          .then((r) => hud.showToast(`Recording saved: ${r.path} (${ticks} ticks)`, 3))
+          .catch(() => download(json));
+      } else download(json);
+    } else {
+      // Recordings start from a fresh world so the native replay tool can rerun them.
+      host.reset(seed, host.sim.tuning_json());
+      host.sim.assist_reset();
+      pawns = new Float32Array(host.pawns());
+      fx.clear();
+      cam.reset();
+      recording = {
+        format: "fps-recording-v1",
+        sim_version: host.layout.sim_version,
+        level_id: host.layout.level_id,
+        seed: Number(seed),
+        actors: host.actors,
+        tuning: JSON.parse(host.sim.tuning_json()),
+        commands: [],
+        assist: [],
+        hashes: [],
+      };
+      hud.showToast("Recording: world reset");
+    }
+    hud.setRecording(recording !== null);
+  }
+
+  // ---- per-tick event handling
+  function handleEvents() {
+    const ev = host.events();
+    const es = host.layout.event.stride;
+    for (let i = 0; i + es <= ev.length; i += es) {
+      const type = ev[i], actor = ev[i + 1];
+      switch (type) {
+        case EV.landed:
+          if (actor === PLAYER) cam.landed(ev[i + 2], tun as never);
+          break;
+        case EV.fired: {
+          const to: Vec3 = [ev[i + 5], ev[i + 6], ev[i + 7]];
+          const n: Vec3 = [ev[i + 8], ev[i + 9], ev[i + 10]];
+          let from: Vec3 = [ev[i + 2], ev[i + 3], ev[i + 4]];
+          if (actor === PLAYER) {
+            vm.fired();
+            from = add(cam.eye, applyBasis(cam.basis, vm.muzzleCamera()));
+          }
+          fx.shot(from, to, n, ev[i + 11] > 0.5);
+          break;
+        }
+        case EV.hit:
+          if (actor === PLAYER) hud.hit(ev[i + 4] > 0.5, ev[i + 5] > 0.5);
+          break;
+        case EV.damaged:
+          if (actor === PLAYER) hud.damaged(ev[i + 2]);
+          break;
+        case EV.died:
+          if (actor === PLAYER) hud.showToast("Eliminated");
+          break;
+        case EV.respawned:
+          if (actor === PLAYER) cam.reset();
+          break;
+      }
+    }
+  }
+
+  function tick() {
+    input.sampleTick(lookTuning(), DT, cmd, assistOut);
+    commands.fill(0);
+    assists.fill(0);
+    commands.set(cmd, PLAYER * 10);
+    assists.set(assistOut, PLAYER * 2);
+    host.sim.step(commands, assists);
+    if (recording) {
+      recording.commands.push(Array.from(cmd));
+      recording.assist.push(Array.from(assistOut));
+      recording.hashes.push(host.sim.state_hash());
+    }
+    pawns = new Float32Array(host.pawns());
+    handleEvents();
+    if (settings.aim_assist && input.device === "pad") host.sim.assist_tick(cmd[5] > 0.5);
+    else host.sim.assist_reset();
+  }
+
+  // ---- static level meshes
+  const levelModels = [] as { model: Float32Array; color: number[] }[];
+  {
+    const bs = host.layout.box.stride;
+    const palette = [
+      [0.56, 0.6, 0.55], // floor
+      [0.74, 0.72, 0.68], // wall
+      [0.42, 0.5, 0.62], // cover
+    ];
+    for (let i = 0; i + bs <= boxes.length; i += bs) {
+      const kind = boxes[i + 1];
+      const v = (o: number): Vec3 => [boxes[i + o], boxes[i + o + 1], boxes[i + o + 2]];
+      const h = v(6);
+      levelModels.push({ model: compose(mat4(), v(9), v(12), v(15), [h[0] * 2, h[1] * 2, h[2] * 2], v(3)), color: palette[kind] ?? palette[1] });
+    }
+  }
+
+  const view = mat4(), proj = mat4(), vmProj = mat4(), ident = mat4(), tmp = mat4();
+  const lastPose = { yaw: 0, pitch: 0 };
+
+  function frame(now: number) {
+    requestAnimationFrame(frame);
+    const dt = Math.min((now - last) / 1000, 0.25);
+    last = now;
+    if (dt > 0) fpsAvg = lerp(fpsAvg, 1 / dt, 0.05);
+    input.pollPad();
+
+    const playing = menus.mode === "playing";
+    let displayYaw = lastPose.yaw, displayPitch = lastPose.pitch;
+    if (playing) {
+      const cyaw = pf(PLAYER, P.yaw), cpitch = pf(PLAYER, P.pitch);
+      input.frame(dt, lookTuning(), DT, (mag) => {
+        const prev = input.previewDeg();
+        const a = host.sim.assist_frame(cyaw - prev[0] * DEG, cpitch + prev[1] * DEG, mag);
+        lastAssist = { target: a[3] > 0.5, strength: a[4], slowdown: a[0] };
+        return { slowdown: a[0], cx: a[1], cy: a[2] };
+      });
+      acc += dt;
+      let n = 0;
+      while (acc >= DT && n < MAX_CATCHUP) {
+        tick();
+        acc -= DT;
+        n++;
+      }
+      if (acc >= DT) {
+        overruns++;
+        droppedTicks += Math.floor(acc / DT);
+        acc %= DT;
+      }
+    }
+    const alpha = playing ? acc / DT : 1;
+
+    // ---- player pose: interpolated body, previewed look (no double rotation)
+    const prev = playing ? input.previewDeg() : [0, 0];
+    const yaw = pf(PLAYER, P.yaw) - prev[0] * DEG;
+    const pitch = clamp(pf(PLAYER, P.pitch) + prev[1] * DEG, -PITCH_LIMIT, PITCH_LIMIT);
+    displayYaw = yaw;
+    displayPitch = pitch;
+    lastPose.yaw = displayYaw;
+    lastPose.pitch = displayPitch;
+    const ip = (a: number, f: number) => lerp(pf(a, f - 3), pf(a, f), alpha); // prev_x is 3 before x
+    const flags = pf(PLAYER, P.flags);
+    const has = (f: number) => (flags & f) !== 0;
+    const ads = pf(PLAYER, P.ads_amount);
+
+    const aspect = renderer.resize();
+    cam.update(
+      playing ? dt : 0,
+      {
+        origin: [ip(PLAYER, P.x), ip(PLAYER, P.y), ip(PLAYER, P.z)],
+        height: pf(PLAYER, P.height),
+        yaw,
+        pitch,
+        recoilX: pf(PLAYER, P.recoil_x),
+        recoilY: pf(PLAYER, P.recoil_y),
+        onFloor: has(FLAG.on_floor),
+        sliding: has(FLAG.sliding),
+        sprinting: has(FLAG.sprinting),
+        hspeed: pf(PLAYER, P.hspeed),
+        ads,
+        dead: has(FLAG.dead),
+      },
+      tun as never,
+      settings.fov,
+    );
+    // Keep vertical FOV for 16:9 or wider; narrower windows keep horizontal FOV.
+    let fovY = cam.fovY;
+    if (aspect < 16 / 9) fovY = 2 * Math.atan(Math.tan(fovY / 2) * (16 / 9) / aspect);
+    perspective(proj, fovY, aspect, 0.04, 400);
+    viewFromBasis(view, cam.basis[0], cam.basis[1], cam.basis[2], cam.eye);
+
+    vm.update(playing ? dt : 0, {
+      yaw,
+      pitch,
+      ads,
+      hspeed: pf(PLAYER, P.hspeed),
+      onFloor: has(FLAG.on_floor),
+      sliding: has(FLAG.sliding),
+      sprinting: has(FLAG.sprinting),
+      reloading: has(FLAG.reloading),
+      reloadProgress: pf(PLAYER, P.reload_progress),
+    });
+    if (playing) fx.update(dt);
+
+    // ---- draw world
+    renderer.beginFrame();
+    renderer.setCamera(view, proj, cam.eye, true);
+    for (const b of levelModels) renderer.draw(renderer.cube, b.model, b.color, 0, 1);
+    for (let a = 0; a < host.actors; a++) {
+      if (a === PLAYER) continue;
+      const f = pf(a, P.flags);
+      if (f & FLAG.dead) continue;
+      const h = pf(a, P.height);
+      const y = lerpAngle(pf(a, P.prev_yaw), pf(a, P.yaw), alpha);
+      const basis = yawPitchBasis(y, 0);
+      const feet: Vec3 = [ip(a, P.x), ip(a, P.y), ip(a, P.z)];
+      const hurt = clamp(1 - pf(a, P.health) / pf(a, P.max_health), 0, 1);
+      compose(tmp, basis[0], basis[1], basis[2], [1, h / 1.8, 1], [feet[0], feet[1] + h / 2, feet[2]]);
+      renderer.draw(renderer.capsule, tmp, [0.85, lerp(0.42, 0.2, hurt), lerp(0.25, 0.2, hurt)]);
+      // Visor shows facing.
+      const visor = add(feet, applyBasis(basis, [0, h - 0.3, -0.33]));
+      compose(tmp, basis[0], basis[1], basis[2], [0.42, 0.12, 0.16], visor);
+      renderer.draw(renderer.cube, tmp, [0.12, 0.14, 0.18]);
+    }
+    renderer.setBlend(true);
+    fx.draw(renderer);
+    renderer.setBlend(false);
+
+    // ---- viewmodel in camera space, own depth range
+    if (!has(FLAG.dead)) {
+      renderer.clearDepth();
+      perspective(vmProj, fovY, aspect, 0.01, 10);
+      renderer.setCamera(ident, vmProj, [0, 0, 0], false);
+      for (const part of vm.parts()) {
+        renderer.setBlend(part.emissive > 0);
+        renderer.draw(renderer.cube, part.model, part.color, part.emissive);
+      }
+      renderer.setBlend(false);
+    }
+
+    // ---- HUD
+    hud.update(playing ? dt : 0, {
+      health: pf(PLAYER, P.health),
+      maxHealth: pf(PLAYER, P.max_health),
+      mag: pf(PLAYER, P.mag),
+      magSize: tun.mag_size,
+      reserve: pf(PLAYER, P.reserve),
+      reloading: has(FLAG.reloading),
+      reloadProgress: pf(PLAYER, P.reload_progress),
+      dead: has(FLAG.dead),
+      respawnIn: pf(PLAYER, P.respawn_in),
+      spreadDeg: pf(PLAYER, P.spread),
+      vfov: fovY,
+      ads,
+      hideCrosshair: has(FLAG.sprinting) || has(FLAG.sliding),
+    });
+    if (showDebug) {
+      const vel: Vec3 = [pf(PLAYER, P.vx), pf(PLAYER, P.vy), pf(PLAYER, P.vz)];
+      hud.setDebug(
+        `${fpsAvg.toFixed(0)} fps · tick ${host.sim.tick()} · overruns ${overruns} (${droppedTicks} dropped)\n` +
+          `speed ${pf(PLAYER, P.hspeed).toFixed(2)} m/s · vy ${vel[1].toFixed(2)} · ${MOVE_STATES[pf(PLAYER, P.move_state)] ?? "?"}\n` +
+          `pos ${ip(PLAYER, P.x).toFixed(2)} ${ip(PLAYER, P.y).toFixed(2)} ${ip(PLAYER, P.z).toFixed(2)} · height ${pf(PLAYER, P.height).toFixed(2)}\n` +
+          `device ${input.device}${input.padConnected ? " (pad connected)" : ""} · input ${Array.from(cmd.slice(0, 4), (v) => v.toFixed(2)).join(" ")}\n` +
+          `spread ${pf(PLAYER, P.spread).toFixed(2)}° · ads ${ads.toFixed(2)} · fov ${(fovY / DEG).toFixed(1)}° v\n` +
+          `assist ${lastAssist.target ? `target s=${lastAssist.strength.toFixed(2)} slow=${lastAssist.slowdown.toFixed(2)}` : "none"}`,
+      );
+    } else hud.setDebug(null);
+  }
+  requestAnimationFrame(frame);
+
+  // Developer hook for automated browser checks.
+  (window as unknown as { __game: unknown }).__game = {
+    host,
+    input,
+    menus,
+    get pawns() {
+      return pawns;
+    },
+    get overruns() {
+      return overruns;
+    },
+    get recording() {
+      return recording;
+    },
+    toggleRecord,
+    resume,
+    pause,
+  };
+  document.getElementById("loading")!.remove();
+}
+
+function fatal(msg: string) {
+  const l = document.getElementById("loading");
+  if (l) l.textContent = `Cannot start: ${msg}`;
+}
+
+main().catch((e) => {
+  console.error(e);
+  fatal(String(e));
+});

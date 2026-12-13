@@ -1,0 +1,502 @@
+//! wasm-bindgen adapter. JS calls `step` once per tick with ten floats per
+//! actor, then reads packed f32 buffers through views on WASM memory
+//! (`*_ptr` / `*_len`). The layout is described by `layout()` (versioned);
+//! the simulation's own Rust layout stays private.
+//!
+//! Views must be recreated whenever `memory.buffer` changes (memory growth).
+
+use sim::assist::AimAssist;
+use sim::level::SurfaceKind;
+use sim::{EventKind, Snapshot, World, WorldConfig, INPUT_FLOATS};
+use wasm_bindgen::prelude::*;
+
+pub const LAYOUT_VERSION: u32 = 1;
+
+/// Pawn record fields, in order. Stride = `PAWN_FIELDS.len()`.
+pub const PAWN_FIELDS: &[&str] = &[
+    "prev_x",
+    "prev_y",
+    "prev_z",
+    "x",
+    "y",
+    "z",
+    "prev_yaw",
+    "yaw",
+    "prev_pitch",
+    "pitch",
+    "recoil_x",
+    "recoil_y",
+    "vx",
+    "vy",
+    "vz",
+    "height",
+    "crouch",
+    "flags",
+    "move_state",
+    "health",
+    "max_health",
+    "mag",
+    "reserve",
+    "ads_amount",
+    "bloom",
+    "spread",
+    "reload_progress",
+    "kind",
+    "hspeed",
+    "respawn_in",
+    "damage_taken",
+    "reserved",
+];
+/// Bits of the `flags` field.
+pub const PAWN_FLAGS: &[&str] = &[
+    "on_floor",
+    "on_wall",
+    "on_ceiling",
+    "sprinting",
+    "sliding",
+    "dead",
+    "ads",
+    "firing",
+    "reloading",
+];
+pub const MOVE_STATES: &[&str] = &["idle", "walk", "sprint", "crouch", "air", "slide", "dead"];
+pub const EVENT_STRIDE: usize = 12;
+/// Event types (index = type id). Payload p0..p9 per type in `layout()`.
+pub const EVENT_TYPES: &[(&str, &str)] = &[
+    ("none", ""),
+    ("jumped", ""),
+    ("landed", "impact_speed"),
+    ("slide_started", ""),
+    ("damaged", "amount,source"),
+    ("died", "killer"),
+    ("respawned", ""),
+    (
+        "fired",
+        "from_x,from_y,from_z,to_x,to_y,to_z,normal_x,normal_y,normal_z,hit_world",
+    ),
+    ("hit", "victim,damage,headshot,killed"),
+    ("dry_fire", ""),
+    ("reload_started", ""),
+    ("reload_finished", ""),
+];
+/// Static box record: id, kind, flags, center xyz, half xyz, basis columns x/y/z.
+pub const BOX_FIELDS: &[&str] = &[
+    "id", "kind", "flags", "cx", "cy", "cz", "hx", "hy", "hz", "ax_x", "ax_y", "ax_z", "ay_x",
+    "ay_y", "ay_z", "az_x", "az_y", "az_z",
+];
+
+#[wasm_bindgen]
+pub struct Sim {
+    world: World,
+    pawns: Vec<f32>,
+    events: Vec<f32>,
+    applied: Vec<f32>,
+    boxes: Vec<f32>,
+    assist: AimAssist,
+    human: u32,
+    snapshot: Option<Snapshot>,
+}
+
+/// Parse `{"a": 1.5, "b": 2}` (no nesting, no escapes in keys).
+fn parse_flat_json(s: &str) -> Vec<(String, f64)> {
+    s.trim()
+        .trim_start_matches('{')
+        .trim_end_matches('}')
+        .split(',')
+        .filter_map(|kv| {
+            let (k, v) = kv.split_once(':')?;
+            Some((
+                k.trim().trim_matches('"').to_string(),
+                v.trim().parse().ok()?,
+            ))
+        })
+        .collect()
+}
+
+fn json_str(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+#[wasm_bindgen]
+impl Sim {
+    /// A populated arena (player = actor 0, five scripted dummies).
+    #[wasm_bindgen(constructor)]
+    pub fn new(seed: u64) -> Sim {
+        Sim::with_tuning(seed, "{}")
+    }
+
+    /// A populated arena whose starting tuning comes from a flat JSON object
+    /// (`{"name": value, ...}`, as `tuning_json` writes). Unlike `set_tuning`,
+    /// this is starting configuration, not a logged change.
+    pub fn with_tuning(seed: u64, tuning_json: &str) -> Sim {
+        let mut tuning = sim::Tuning::default();
+        for (k, v) in parse_flat_json(tuning_json) {
+            tuning.set(&k, v);
+        }
+        let world = World::new(WorldConfig {
+            seed,
+            tuning,
+            ..Default::default()
+        });
+        let mut s = Sim {
+            world,
+            pawns: Vec::new(),
+            events: Vec::new(),
+            applied: Vec::new(),
+            boxes: Vec::new(),
+            assist: AimAssist::default(),
+            human: 0,
+            snapshot: None,
+        };
+        s.pack_boxes();
+        s.pack();
+        s
+    }
+
+    /// Layout descriptor (JSON): strides, field offsets, flag bits, event types.
+    pub fn layout() -> String {
+        let list = |v: &[&str]| v.iter().map(|s| json_str(s)).collect::<Vec<_>>().join(",");
+        let events = EVENT_TYPES
+            .iter()
+            .map(|(n, p)| {
+                format!(
+                    "{{\"name\":{},\"payload\":[{}]}}",
+                    json_str(n),
+                    list(&p.split(',').filter(|x| !x.is_empty()).collect::<Vec<_>>())
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{{\"version\":{LAYOUT_VERSION},\"scalar\":\"f32\",\"tick_rate\":{},\"input_floats\":{INPUT_FLOATS},\
+             \"input_order\":[\"move_x\",\"move_y\",\"look_x\",\"look_y\",\"fire\",\"ads\",\"jump\",\"crouch\",\"sprint\",\"reload\"],\
+             \"pawn\":{{\"stride\":{},\"fields\":[{}],\"flags\":[{}],\"move_states\":[{}]}},\
+             \"event\":{{\"stride\":{EVENT_STRIDE},\"header\":[\"type\",\"actor\"],\"types\":[{events}]}},\
+             \"box\":{{\"stride\":{},\"fields\":[{}],\"kinds\":[\"floor\",\"wall\",\"cover\"]}},\
+             \"sim_version\":{},\"level_id\":{},\"rng\":{}}}",
+            sim::TICK_RATE,
+            PAWN_FIELDS.len(),
+            list(PAWN_FIELDS),
+            list(PAWN_FLAGS),
+            list(MOVE_STATES),
+            BOX_FIELDS.len(),
+            list(BOX_FIELDS),
+            json_str(sim::SIM_VERSION),
+            json_str(sim::level::ARENA_LEVEL_ID),
+            json_str(sim::rng::RNG_STREAM_VERSION),
+        )
+    }
+
+    pub fn actor_count(&self) -> u32 {
+        self.world.pawns().len() as u32
+    }
+    /// Number of completed ticks.
+    pub fn tick(&self) -> u32 {
+        self.world.tick() as u32
+    }
+    pub fn seed(&self) -> u64 {
+        self.world.seed()
+    }
+
+    /// Advance one tick. `commands`: ten floats per actor in ID order (or
+    /// empty); `assist`: two floats per actor (or empty). Returns the number
+    /// of the tick just simulated. Buffers are refreshed before returning.
+    pub fn step(&mut self, commands: &[f32], assist: &[f32]) -> u32 {
+        let t = self.world.step(commands, assist);
+        self.pack();
+        t as u32
+    }
+
+    // ---- packed buffers (views on wasm memory)
+    pub fn pawns_ptr(&self) -> *const f32 {
+        self.pawns.as_ptr()
+    }
+    pub fn pawns_len(&self) -> usize {
+        self.pawns.len()
+    }
+    pub fn events_ptr(&self) -> *const f32 {
+        self.events.as_ptr()
+    }
+    pub fn events_len(&self) -> usize {
+        self.events.len()
+    }
+    /// Validated commands each actor used on the last tick (ten floats each).
+    pub fn applied_ptr(&self) -> *const f32 {
+        self.applied.as_ptr()
+    }
+    pub fn applied_len(&self) -> usize {
+        self.applied.len()
+    }
+    /// Static level geometry; published once, never changes.
+    pub fn boxes_ptr(&self) -> *const f32 {
+        self.boxes.as_ptr()
+    }
+    pub fn boxes_len(&self) -> usize {
+        self.boxes.len()
+    }
+
+    // ---- tuning
+    pub fn tuning_meta() -> String {
+        let items: Vec<String> = sim::PARAMS
+            .iter()
+            .map(|p| {
+                format!(
+                    "{{\"name\":{},\"default\":{:?},\"min\":{:?},\"max\":{:?},\"step\":{:?},\"category\":{}}}",
+                    json_str(p.name),
+                    p.default,
+                    p.min,
+                    p.max,
+                    p.step,
+                    json_str(p.category)
+                )
+            })
+            .collect();
+        format!("[{}]", items.join(","))
+    }
+    pub fn tuning_json(&self) -> String {
+        self.world.tuning().to_json()
+    }
+    pub fn get_tuning(&self, name: &str) -> f64 {
+        self.world.tuning().get(name).unwrap_or(f64::NAN)
+    }
+    /// Set and log a tuning value; returns the clamped value or NaN.
+    pub fn set_tuning(&mut self, name: &str, value: f64) -> f64 {
+        let v = self.world.set_tuning(name, value).unwrap_or(f64::NAN);
+        self.pack();
+        v
+    }
+
+    // ---- aim assist for the human actor
+    /// Once per tick, after `step`.
+    pub fn assist_tick(&mut self, ads: bool) {
+        self.assist.tick(&self.world, self.human, ads);
+    }
+    /// Per frame: [slowdown, correction_x deg/s, correction_y deg/s, has_target, strength].
+    pub fn assist_frame(&self, yaw: f64, pitch: f64, stick_mag: f64) -> Vec<f32> {
+        let f = self
+            .assist
+            .frame(&self.world, self.human, yaw, pitch, stick_mag);
+        vec![
+            f.slowdown as f32,
+            f.correction.0 as f32,
+            f.correction.1 as f32,
+            if self.assist.target.is_some() {
+                1.0
+            } else {
+                0.0
+            },
+            self.assist.strength as f32,
+        ]
+    }
+    pub fn assist_reset(&mut self) {
+        self.assist.reset();
+    }
+
+    // ---- snapshots, hashing, developer tools
+    pub fn save_snapshot(&mut self) {
+        self.snapshot = Some(self.world.snapshot());
+    }
+    pub fn restore_snapshot(&mut self) -> bool {
+        let Some(s) = &self.snapshot else {
+            return false;
+        };
+        self.world.restore(s);
+        self.assist.reset();
+        self.pack();
+        true
+    }
+    /// 64-bit state hash as 16 hex digits.
+    pub fn state_hash(&self) -> String {
+        format!("{:016x}", self.world.state_hash())
+    }
+    pub fn debug_damage(&mut self, actor: u32, amount: f64) {
+        self.world.apply_damage(actor, amount, None);
+        self.pack();
+    }
+    pub fn respawn_dead(&mut self) {
+        self.world.respawn_all();
+        self.pack();
+    }
+    pub fn set_replay_override(&mut self, on: bool) {
+        self.world.set_replay_override(on);
+    }
+}
+
+impl Sim {
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    fn pack_boxes(&mut self) {
+        self.boxes.clear();
+        for b in &self.world.level().boxes {
+            let kind = match b.kind {
+                SurfaceKind::Floor => 0.0,
+                SurfaceKind::Wall => 1.0,
+                SurfaceKind::Cover => 2.0,
+            };
+            self.boxes
+                .extend_from_slice(&[b.id as f32, kind, b.flags as f32]);
+            for v in [b.center, b.half, b.basis.x, b.basis.y, b.basis.z] {
+                self.boxes
+                    .extend_from_slice(&[v.x as f32, v.y as f32, v.z as f32]);
+            }
+        }
+    }
+
+    fn pack(&mut self) {
+        let t = self.world.tuning().clone();
+        let tick = self.world.tick();
+        self.pawns.clear();
+        self.applied.clear();
+        for p in self.world.pawns() {
+            let b = &p.body;
+            let flags = [
+                b.state.floor,
+                b.state.wall,
+                b.state.ceiling,
+                p.is_sprinting,
+                p.is_sliding,
+                p.dead,
+                p.is_ads,
+                p.is_firing,
+                p.weapon.reloading,
+            ]
+            .iter()
+            .enumerate()
+            .fold(0u32, |acc, (i, &on)| acc | ((on as u32) << i));
+            let respawn_in = p
+                .respawn_tick
+                .map_or(0.0, |r| r.saturating_sub(tick) as f64 * sim::DT);
+            let rec = [
+                p.prev_position.x,
+                p.prev_position.y,
+                p.prev_position.z,
+                b.position.x,
+                b.position.y,
+                b.position.z,
+                p.prev_yaw,
+                p.yaw,
+                p.prev_pitch,
+                p.pitch,
+                p.recoil.0,
+                p.recoil.1,
+                b.velocity.x,
+                b.velocity.y,
+                b.velocity.z,
+                p.height(),
+                p.crouch_amount,
+                flags as f64,
+                p.movement_state() as u8 as f64,
+                p.health,
+                p.max_health,
+                p.weapon.mag as f64,
+                p.weapon.reserve as f64,
+                p.weapon.ads_amount,
+                p.weapon.bloom,
+                p.weapon.spread(&t, p.horizontal_speed(), p.is_on_floor()),
+                p.weapon.reload_progress(&t),
+                p.kind as u8 as f64,
+                p.horizontal_speed(),
+                respawn_in,
+                p.damage_taken,
+                0.0,
+            ];
+            debug_assert_eq!(rec.len(), PAWN_FIELDS.len());
+            self.pawns.extend(rec.iter().map(|&v| v as f32));
+        }
+        for s in self.world.applied_inputs() {
+            self.applied.extend_from_slice(&s.to_array());
+        }
+        self.events.clear();
+        for e in self.world.events() {
+            let mut r = [0.0f32; EVENT_STRIDE];
+            r[1] = e.actor as f32;
+            let opt = |o: Option<u32>| o.map_or(-1.0, |v| v as f32);
+            match e.kind {
+                EventKind::Jumped => r[0] = 1.0,
+                EventKind::Landed { impact_speed } => {
+                    r[0] = 2.0;
+                    r[2] = impact_speed as f32;
+                }
+                EventKind::SlideStarted => r[0] = 3.0,
+                EventKind::Damaged { amount, source } => {
+                    r[0] = 4.0;
+                    r[2] = amount as f32;
+                    r[3] = opt(source);
+                }
+                EventKind::Died { killer } => {
+                    r[0] = 5.0;
+                    r[2] = opt(killer);
+                }
+                EventKind::Respawned => r[0] = 6.0,
+                EventKind::Fired {
+                    from,
+                    to,
+                    normal,
+                    hit_world,
+                } => {
+                    r[0] = 7.0;
+                    for (i, v) in [from, to, normal].iter().enumerate() {
+                        r[2 + i * 3] = v.x as f32;
+                        r[3 + i * 3] = v.y as f32;
+                        r[4 + i * 3] = v.z as f32;
+                    }
+                    r[11] = hit_world as u8 as f32;
+                }
+                EventKind::Hit {
+                    victim,
+                    damage,
+                    headshot,
+                    killed,
+                } => {
+                    r[0] = 8.0;
+                    r[2] = victim as f32;
+                    r[3] = damage as f32;
+                    r[4] = headshot as u8 as f32;
+                    r[5] = killed as u8 as f32;
+                }
+                EventKind::DryFire => r[0] = 9.0,
+                EventKind::ReloadStarted => r[0] = 10.0,
+                EventKind::ReloadFinished => r[0] = 11.0,
+            }
+            self.events.extend_from_slice(&r);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_is_consistent() {
+        let s = Sim::new(1);
+        assert_eq!(s.pawns_len(), 6 * PAWN_FIELDS.len());
+        assert_eq!(s.boxes_len(), 14 * BOX_FIELDS.len());
+        let l = Sim::layout();
+        assert!(l.starts_with("{\"version\":1"));
+        assert!(l.contains("\"fired\""));
+    }
+
+    #[test]
+    fn tuning_json_round_trips_as_starting_config() {
+        let mut a = Sim::new(1);
+        a.set_tuning("jump_height", 1.35);
+        let b = Sim::with_tuning(1, &a.tuning_json());
+        assert_eq!(b.get_tuning("jump_height"), 1.35);
+        assert_eq!(b.world().tuning(), a.world().tuning());
+    }
+
+    #[test]
+    fn step_packs_events_and_inputs() {
+        let mut s = Sim::new(1);
+        let mut c = vec![0.0f32; 60];
+        c[6] = 1.0; // player jump
+        for _ in 0..10 {
+            s.step(&c, &[]);
+        }
+        assert_eq!(s.applied_len(), 60);
+        assert_eq!(s.tick(), 10);
+    }
+}

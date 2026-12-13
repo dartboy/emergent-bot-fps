@@ -1,0 +1,14 @@
+[package]
+name = "browser"
+description = "wasm-bindgen adapter: batched sim API and packed buffers for the browser client"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sim = { path = "../sim" }
+# Must match the installed wasm-bindgen-cli exactly (DECISIONS.md).
+wasm-bindgen = "=0.2.130"

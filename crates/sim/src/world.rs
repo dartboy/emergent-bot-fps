@@ -486,6 +486,21 @@ impl World {
         p.apply_look_deg(kick.0 * (1.0 - ret), kick.1 * (1.0 - ret));
     }
 
+    /// True when no level box blocks the segment `from`-`to`.
+    pub fn line_of_sight(&self, from: Vec3, to: Vec3) -> bool {
+        let d = to - from;
+        let len = d.length();
+        if len <= 0.0 {
+            return true;
+        }
+        let dir = d / len;
+        !self
+            .level
+            .boxes
+            .iter()
+            .any(|b| ray_obb(from, dir, len, b).is_some())
+    }
+
     /// Closest hit against level boxes and live pawns' hitboxes (never
     /// movement capsules). `exclude` skips one pawn (the shooter).
     pub fn raycast(

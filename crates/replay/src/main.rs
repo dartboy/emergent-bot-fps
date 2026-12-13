@@ -6,8 +6,13 @@
 //!       Time the full arena (player + five dummies) in this build.
 //!   replay tuning
 //!       Print tuning defaults, ranges and steps as JSON.
+//!   replay verify FILE...
+//!       Rerun browser recordings (fps-recording-v1) and check every tick's hash.
+//!   replay gen-fixture [--out FILE] [--ticks N] [--seed S]
+//!       Write the native recording used by the native/WASM parity check.
 
 mod parity;
+mod recording;
 
 use std::time::Instant;
 
@@ -45,8 +50,32 @@ fn main() {
                 .unwrap_or(60 * 60 * 5),
         ),
         "tuning" => tuning(),
+        "verify" => {
+            let mut ok = true;
+            for f in rest.iter().filter(|a| !a.starts_with("--")) {
+                match recording::verify(f) {
+                    Ok(n) => println!("ok   {f}: {n} ticks, identical hashes"),
+                    Err(e) => {
+                        ok = false;
+                        println!("FAIL {e}");
+                    }
+                }
+            }
+            std::process::exit(if ok { 0 } else { 1 });
+        }
+        "gen-fixture" => {
+            let out = opt("--out").unwrap_or_else(|| "fixtures/parity/wasm_parity_v1.json".into());
+            let ticks = opt("--ticks").and_then(|s| s.parse().ok()).unwrap_or(3600);
+            let seed = opt("--seed").and_then(|s| s.parse().ok()).unwrap_or(7);
+            let (v, summary) = recording::generate(ticks, seed);
+            if let Some(dir) = std::path::Path::new(&out).parent() {
+                std::fs::create_dir_all(dir).expect("create fixture dir");
+            }
+            std::fs::write(&out, serde_json::to_string(&v).unwrap()).expect("write fixture");
+            println!("wrote {out}: {summary}");
+        }
         _ => {
-            eprintln!("usage: replay [parity|bench|tuning] ...");
+            eprintln!("usage: replay [parity|bench|tuning|verify|gen-fixture] ...");
             std::process::exit(2);
         }
     }

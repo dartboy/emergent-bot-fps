@@ -221,6 +221,10 @@ impl Pawn {
     pub fn eye_position(&self) -> Vec3 {
         self.body.position + Vec3::UP * (self.height() - EYE_FROM_TOP)
     }
+    /// Upper chest, where aim assist pulls.
+    pub fn aim_point(&self) -> Vec3 {
+        self.body.position + Vec3::UP * (self.height() * 0.68)
+    }
     pub fn horizontal_speed(&self) -> f64 {
         self.body.velocity.horizontal().length()
     }

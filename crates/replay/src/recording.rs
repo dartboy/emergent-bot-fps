@@ -1,0 +1,256 @@
+//! Browser recordings (`fps-recording-v1`): the player's command and assist
+//! floats per tick plus the state hash after each tick, starting from a fresh
+//! populated arena with the recorded seed and tuning.
+//!
+//! Used two ways: the browser's F5 recordings are rerun natively, and
+//! `gen-fixture` writes a native recording that `client/tests/parity.mjs`
+//! reruns through the WASM build. Same hashes on every tick = parity.
+
+use serde_json::{json, Value};
+use sim::{EventKind, Tuning, World, WorldConfig, INPUT_FLOATS};
+
+pub struct Recording {
+    pub seed: u64,
+    pub tuning: Vec<(String, f64)>,
+    pub commands: Vec<[f32; INPUT_FLOATS]>,
+    pub assist: Vec<[f32; 2]>,
+    pub hashes: Vec<String>,
+}
+
+fn world_for(seed: u64, tuning: &[(String, f64)]) -> World {
+    let mut t = Tuning::default();
+    for (k, v) in tuning {
+        t.set(k, *v);
+    }
+    World::new(WorldConfig {
+        seed,
+        tuning: t,
+        ..Default::default()
+    })
+}
+
+fn step(w: &mut World, cmd: &[f32; INPUT_FLOATS], assist: &[f32; 2]) -> String {
+    let n = w.pawns().len();
+    let mut c = vec![0.0f32; n * INPUT_FLOATS];
+    let mut a = vec![0.0f32; n * 2];
+    c[..INPUT_FLOATS].copy_from_slice(cmd);
+    a[..2].copy_from_slice(assist);
+    w.step(&c, &a);
+    format!("{:016x}", w.state_hash())
+}
+
+pub fn load(path: &str) -> Result<Recording, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    if v["format"] != "fps-recording-v1" {
+        return Err(format!("{path}: not an fps-recording-v1 file"));
+    }
+    if v["sim_version"] != sim::SIM_VERSION {
+        eprintln!(
+            "warning: recorded with {} but this is {}",
+            v["sim_version"],
+            sim::SIM_VERSION
+        );
+    }
+    let floats = |x: &Value| -> Vec<f32> {
+        x.as_array()
+            .map(|a| a.iter().map(|f| f.as_f64().unwrap_or(0.0) as f32).collect())
+            .unwrap_or_default()
+    };
+    let commands = v["commands"]
+        .as_array()
+        .ok_or("missing commands")?
+        .iter()
+        .map(|c| {
+            let f = floats(c);
+            let mut out = [0.0f32; INPUT_FLOATS];
+            out.iter_mut().zip(f).for_each(|(o, x)| *o = x);
+            out
+        })
+        .collect();
+    let assist = v["assist"]
+        .as_array()
+        .ok_or("missing assist")?
+        .iter()
+        .map(|c| {
+            let f = floats(c);
+            [
+                f.first().copied().unwrap_or(0.0),
+                f.get(1).copied().unwrap_or(0.0),
+            ]
+        })
+        .collect();
+    let tuning = v["tuning"]
+        .as_object()
+        .ok_or("missing tuning")?
+        .iter()
+        .map(|(k, x)| (k.clone(), x.as_f64().unwrap_or(f64::NAN)))
+        .collect();
+    Ok(Recording {
+        seed: v["seed"].as_u64().ok_or("missing seed")?,
+        tuning,
+        commands,
+        assist,
+        hashes: v["hashes"]
+            .as_array()
+            .ok_or("missing hashes")?
+            .iter()
+            .map(|h| h.as_str().unwrap_or("").to_string())
+            .collect(),
+    })
+}
+
+/// Rerun a recording; Ok(ticks) when every tick's hash matches.
+pub fn verify(path: &str) -> Result<usize, String> {
+    let r = load(path)?;
+    let mut w = world_for(r.seed, &r.tuning);
+    for (i, (c, a)) in r.commands.iter().zip(&r.assist).enumerate() {
+        let h = step(&mut w, c, a);
+        if r.hashes.get(i) != Some(&h) {
+            return Err(format!(
+                "{path}: diverged at tick {} (recorded {:?}, native {h})",
+                i + 1,
+                r.hashes.get(i)
+            ));
+        }
+    }
+    Ok(r.commands.len())
+}
+
+/// SplitMix64-based generator for fixture commands (independent of sim streams).
+struct Gen(u64);
+impl Gen {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn f(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.f()
+    }
+}
+
+/// A recording that exercises movement, look, combat, deaths and assist.
+pub fn generate(ticks: usize, seed: u64) -> (Value, String) {
+    let tuning: Vec<(String, f64)> = Vec::new();
+    let mut w = world_for(seed, &tuning);
+    let mut g = Gen(0xC0FFEE ^ seed);
+    let (mut commands, mut assist, mut hashes) = (Vec::new(), Vec::new(), Vec::new());
+    let mut seg_left = 0;
+    let mut slide_combo = false;
+    let mut seg_len = 0;
+    let mut seg = [0.0f32; INPUT_FLOATS];
+    let mut seg_assist = [0.0f32; 2];
+    let (mut fired, mut hits, mut kills, mut jumps, mut slides) = (0, 0, 0, 0, 0);
+    for t in 0..ticks {
+        if seg_left == 0 {
+            seg_left = 10 + (g.next() % 80) as usize;
+            let a = g.range(0.0, std::f32::consts::TAU);
+            let m = if g.f() < 0.2 { 0.0 } else { g.range(0.3, 1.0) };
+            seg = [
+                a.cos() * m,
+                a.sin() * m,
+                g.range(-0.15, 0.15),
+                g.range(-0.05, 0.05),
+                (g.f() < 0.35) as u8 as f32,
+                (g.f() < 0.3) as u8 as f32,
+                (g.f() < 0.15) as u8 as f32,
+                (g.f() < 0.15) as u8 as f32,
+                (g.f() < 0.3) as u8 as f32,
+                (g.f() < 0.05) as u8 as f32,
+            ];
+            // Sprint forward, then crouch partway through: a slide.
+            slide_combo = g.f() < 0.2;
+            if slide_combo {
+                seg_left = 70;
+                seg[0] = 0.0;
+                seg[1] = 1.0;
+                seg[7] = 0.0;
+                seg[8] = 1.0;
+            }
+            seg_len = seg_left;
+            seg_assist = if g.f() < 0.3 {
+                [g.range(-0.05, 0.05), g.range(-0.02, 0.02)]
+            } else {
+                [0.0, 0.0]
+            };
+        }
+        seg_left -= 1;
+        let mut c = seg;
+        if slide_combo && seg_len - seg_left > 30 {
+            c[7] = 1.0;
+        }
+        // Mostly face the arena centre so shots land; aim leans toward the nearest live dummy.
+        let me = w.pawn(0);
+        let target = w
+            .pawns()
+            .iter()
+            .filter(|p| p.id != 0 && !p.dead)
+            .min_by(|a, b| {
+                let da = (a.body.position - me.body.position).length();
+                let db = (b.body.position - me.body.position).length();
+                da.total_cmp(&db)
+            });
+        if let Some(p) = target {
+            let d = p.aim_point() - me.eye_position();
+            let want = (-d.x).atan2(-d.z);
+            let err = sim::math::wrapf(want - me.yaw, -std::f64::consts::PI, std::f64::consts::PI);
+            c[2] = (c[2] as f64 - err * 2.0).clamp(-1.0, 1.0) as f32;
+            let pitch_want = d.y.atan2(d.horizontal().length());
+            c[3] = (c[3] as f64 + (pitch_want - me.pitch) * 2.0).clamp(-1.0, 1.0) as f32;
+        }
+        // Brief jitter so the stream is not piecewise constant.
+        c[2] += g.range(-0.02, 0.02);
+        let h = step(&mut w, &c, &seg_assist);
+        for e in w.events() {
+            match e.kind {
+                EventKind::Fired { .. } if e.actor == 0 => fired += 1,
+                EventKind::Hit { killed, .. } if e.actor == 0 => {
+                    hits += 1;
+                    kills += killed as u32;
+                }
+                EventKind::Jumped if e.actor == 0 => jumps += 1,
+                EventKind::SlideStarted if e.actor == 0 => slides += 1,
+                _ => {}
+            }
+        }
+        commands.push(c.to_vec());
+        assist.push(seg_assist.to_vec());
+        hashes.push(h);
+        let _ = t;
+    }
+    let summary = format!(
+        "{ticks} ticks: {fired} shots, {hits} hits, {kills} kills, {jumps} jumps, {slides} slides"
+    );
+    let v = json!({
+        "format": "fps-recording-v1",
+        "sim_version": sim::SIM_VERSION,
+        "level_id": sim::level::ARENA_LEVEL_ID,
+        "seed": seed,
+        "actors": w.pawns().len(),
+        "tuning": serde_json::from_str::<Value>(&Tuning::default().to_json()).unwrap(),
+        "commands": commands,
+        "assist": assist,
+        "hashes": hashes,
+        "summary": summary,
+    });
+    (v, summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checked_in_fixtures_replay_natively() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/parity/");
+        assert_eq!(verify(&format!("{dir}wasm_parity_v1.json")), Ok(3600));
+        // Recorded in the browser (WASM, real frame timing and look preview).
+        assert_eq!(verify(&format!("{dir}browser_session_v1.json")), Ok(140));
+    }
+}

@@ -1,0 +1,95 @@
+// Host for the simulation WASM: loading, the layout descriptor and typed views.
+// Views are recreated on every access, so memory growth never leaves a stale
+// view behind. Copy anything that must outlive the next `step`.
+
+import init, { Sim } from "./wasm/pkg/sim.js";
+
+export interface Layout {
+  version: number;
+  scalar: "f32";
+  tick_rate: number;
+  input_floats: number;
+  input_order: string[];
+  pawn: { stride: number; fields: string[]; flags: string[]; move_states: string[] };
+  event: { stride: number; header: string[]; types: { name: string; payload: string[] }[] };
+  box: { stride: number; fields: string[]; kinds: string[] };
+  sim_version: string;
+  level_id: string;
+  rng: string;
+}
+
+export interface TuningMeta {
+  name: string;
+  default: number;
+  min: number;
+  max: number;
+  step: number;
+  category: string;
+}
+
+export const LAYOUT_VERSION = 1;
+
+/** Field offsets inside a pawn record. */
+export const P = {
+  prev_x: 0, prev_y: 1, prev_z: 2, x: 3, y: 4, z: 5, prev_yaw: 6, yaw: 7, prev_pitch: 8, pitch: 9,
+  recoil_x: 10, recoil_y: 11, vx: 12, vy: 13, vz: 14, height: 15, crouch: 16, flags: 17, move_state: 18,
+  health: 19, max_health: 20, mag: 21, reserve: 22, ads_amount: 23, bloom: 24, spread: 25,
+  reload_progress: 26, kind: 27, hspeed: 28, respawn_in: 29, damage_taken: 30,
+} as const;
+
+export const FLAG = {
+  on_floor: 1 << 0, on_wall: 1 << 1, on_ceiling: 1 << 2, sprinting: 1 << 3, sliding: 1 << 4,
+  dead: 1 << 5, ads: 1 << 6, firing: 1 << 7, reloading: 1 << 8,
+} as const;
+
+export const EV = {
+  jumped: 1, landed: 2, slide_started: 3, damaged: 4, died: 5, respawned: 6,
+  fired: 7, hit: 8, dry_fire: 9, reload_started: 10, reload_finished: 11,
+} as const;
+
+export class SimHost {
+  readonly layout: Layout;
+  readonly tuningMeta: TuningMeta[];
+  readonly actors: number;
+  readonly stride: number;
+
+  private constructor(public sim: Sim, private memory: WebAssembly.Memory) {
+    this.layout = JSON.parse(Sim.layout());
+    if (this.layout.version !== LAYOUT_VERSION) throw new Error(`layout v${this.layout.version}, client expects v${LAYOUT_VERSION}`);
+    const expect = Object.keys(P);
+    expect.forEach((k, i) => {
+      if (this.layout.pawn.fields[i] !== k) throw new Error(`pawn field ${i}: ${this.layout.pawn.fields[i]} != ${k}`);
+    });
+    this.tuningMeta = JSON.parse(Sim.tuning_meta());
+    this.actors = sim.actor_count();
+    this.stride = this.layout.pawn.stride;
+  }
+
+  static async create(seed: bigint): Promise<SimHost> {
+    const wasm = await init();
+    return new SimHost(new Sim(seed), wasm.memory);
+  }
+
+  /** Replace the world with a fresh one (new session). */
+  /** Fresh world whose starting tuning is `tuningJson` (not logged as changes). */
+  reset(seed: bigint, tuningJson = "{}") {
+    this.sim.free();
+    this.sim = Sim.with_tuning(seed, tuningJson);
+  }
+
+  private view(ptr: number, len: number) {
+    return new Float32Array(this.memory.buffer, ptr, len);
+  }
+  pawns() {
+    return this.view(this.sim.pawns_ptr(), this.sim.pawns_len());
+  }
+  events() {
+    return this.view(this.sim.events_ptr(), this.sim.events_len());
+  }
+  applied() {
+    return this.view(this.sim.applied_ptr(), this.sim.applied_len());
+  }
+  boxes() {
+    return this.view(this.sim.boxes_ptr(), this.sim.boxes_len());
+  }
+}

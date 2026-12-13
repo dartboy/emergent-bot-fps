@@ -5,6 +5,7 @@
 //! 60 Hz tick. No wall-clock time, threads or platform APIs are used, and all
 //! transcendental math goes through `libm`, so native and wasm32 builds agree.
 
+pub mod assist;
 pub mod body;
 pub mod collide;
 pub mod geom;
