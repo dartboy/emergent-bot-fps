@@ -31,6 +31,17 @@ const BLOCKED_KEYS = new Set([
   "F1", "F3", "F5", "Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Backquote", "Tab",
 ]);
 
+/** Live-adjust keys: slot and direction. */
+const LIVE_KEYS: Record<string, [0 | 1, -1 | 1]> = {
+  BracketLeft: [0, -1], BracketRight: [0, 1],
+  Minus: [1, -1], Equal: [1, 1], NumpadSubtract: [1, -1], NumpadAdd: [1, 1],
+};
+/** Fallback by character when a synthetic event has no `code`. */
+const LIVE_CHARS: Record<string, string> = {
+  "[": "BracketLeft", "{": "BracketLeft", "]": "BracketRight", "}": "BracketRight",
+  "-": "Minus", "_": "Minus", "=": "Equal", "+": "Equal",
+};
+
 // Standard Gamepad mapping indices.
 const PAD = { A: 0, B: 1, X: 2, Y: 3, LT: 6, RT: 7, BACK: 8, START: 9, L3: 10, R3: 11 } as const;
 
@@ -47,6 +58,8 @@ export class Input {
   dragLook = false;
   onAction: (a: UiAction) => void = () => {};
   onDeviceChange: (d: Device) => void = () => {};
+  /** Live adjust step: slot 0 or 1, direction, Shift held for a big step. */
+  onLiveAdjust: (slot: 0 | 1, dir: -1 | 1, big: boolean) => void = () => {};
 
   private keys = new Set<string>();
   private mouseButtons = new Set<number>();
@@ -92,6 +105,13 @@ export class Input {
     if (isTextTarget(e.target)) return;
     if (BLOCKED_KEYS.has(e.code)) e.preventDefault();
     this.setDevice("kbm");
+    const live = LIVE_KEYS[e.code || LIVE_CHARS[e.key]];
+    if (live && this.enabled && settings.live_adjust) {
+      // Key repeat is wanted here: hold to sweep a value.
+      e.preventDefault();
+      this.onLiveAdjust(live[0], live[1], e.shiftKey);
+      return;
+    }
     if (e.repeat) return;
     this.keys.add(e.code);
     switch (e.code) {
@@ -212,7 +232,7 @@ export class Input {
     const adsMult = this.adsNow ? settings.ads_sensitivity_mult : 1;
     const invert = settings.invert_y ? -1 : 1;
     const k = MOUSE_YAW * settings.mouse_sensitivity * adsMult;
-    const mouse: [number, number] = [this.mouseAccum[0] * k, -this.mouseAccum[1] * invert * k];
+    const mouse: [number, number] = [this.mouseAccum[0] * k, -this.mouseAccum[1] * invert * k * settings.mouse_pitch_ratio];
     this.mouseAccum = [0, 0];
 
     const rs = this.stick(2, 3);

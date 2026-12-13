@@ -7,6 +7,7 @@ import { ShotFx } from "./fx";
 import { Hud } from "./hud";
 import { Input, LookTuning } from "./input";
 import { DEG, Vec3, add, applyBasis, clamp, compose, lerp, lerpAngle, mat4, perspective, viewFromBasis, yawPitchBasis } from "./math";
+import { LiveAdjust, buildTargets } from "./liveadjust";
 import { Menus } from "./menus";
 import { Renderer } from "./renderer";
 import { onSettingsChanged, settings } from "./settings";
@@ -64,6 +65,8 @@ async function main() {
   let showDebug = settings.show_debug;
   let recording: Recording | null = null;
   let lockWorked = false;
+  /** Whether the current pointer capture asked for raw (unaccelerated) counts. */
+  let rawMouseActive = false;
   const cmd = new Float32Array(10);
   const assistOut = new Float32Array(2);
   const commands = new Float32Array(host.actors * 10);
@@ -81,16 +84,26 @@ async function main() {
   });
   const pf = (actor: number, field: number) => pawns[actor * stride + field];
 
+  // ---- live adjust (settings + dev tuning, stepped in game)
+  const setTuning = (n: string, v: number) => {
+    const r = host.sim.set_tuning(n, v);
+    refreshTuning();
+    return r;
+  };
+  const tuningAccess = {
+    get: (n: string) => tun[n] ?? NaN,
+    set: setTuning,
+    locked: () => (recording ? "Recording: dev tuning is locked" : null),
+  };
+  const live = new LiveAdjust(buildTargets(host.tuningMeta, tuningAccess), tuningAccess, (t) => hud.showToast(t));
+  input.onLiveAdjust = (slot, dir, big) => live.step(slot, dir, big);
+
   // ---- pause / resume
   const menus = new Menus(
     {
       resume: () => resume(),
       getTuning: (n) => tun[n] ?? NaN,
-      setTuning: (n, v) => {
-        const r = host.sim.set_tuning(n, v);
-        refreshTuning();
-        return r;
-      },
+      setTuning,
       tuningJson: () => host.sim.tuning_json(),
       respawnDummies: () => {
         host.sim.respawn_dead();
@@ -120,6 +133,7 @@ async function main() {
       toast: (t) => hud.showToast(t),
     },
     host.tuningMeta,
+    live.targets,
   );
   onSettingsChanged(() => (showDebug = settings.show_debug));
 
@@ -136,13 +150,27 @@ async function main() {
 
   function resume() {
     menus.show("playing");
+    live.render();
     input.releaseAll();
     input.enabled = true;
     acc = 0;
     last = performance.now();
     if (input.device === "kbm") {
       // Browsers refuse re-locking for about a second after Esc; keep the menu then.
-      const p = canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+      const lock = (raw: boolean) =>
+        (raw ? canvas.requestPointerLock({ unadjustedMovement: true } as never) : canvas.requestPointerLock()) as unknown as Promise<void> | undefined;
+      let p = lock(settings.raw_mouse);
+      if (settings.raw_mouse) {
+        // Raw input is unsupported on some platforms: fall back to plain capture.
+        p = p?.catch?.((e: unknown) => {
+          if ((e as { name?: string })?.name === "NotSupportedError") {
+            rawMouseActive = false;
+            return lock(false);
+          }
+          throw e;
+        });
+      }
+      rawMouseActive = settings.raw_mouse;
       p?.catch?.(() => {
         if (lockWorked) {
           // Browsers refuse re-capture for about a second after Esc.
@@ -482,6 +510,10 @@ async function main() {
     host,
     input,
     menus,
+    live,
+    get rawMouseActive() {
+      return rawMouseActive;
+    },
     get pawns() {
       return pawns;
     },

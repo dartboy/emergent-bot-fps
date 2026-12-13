@@ -6,7 +6,12 @@ export const MOUSE_YAW = 0.022;
 export const DEFAULTS = {
   /** Horizontal FOV at 16:9, converted to vertical (Hor+). */
   fov: 90,
+  /** Horizontal mouse look; vertical is this times mouse_pitch_ratio. */
   mouse_sensitivity: 2.0,
+  /** Vertical mouse look relative to horizontal (1 = same). */
+  mouse_pitch_ratio: 1.0,
+  /** Ask for raw mouse counts (skips OS pointer acceleration) when capturing. */
+  raw_mouse: true,
   stick_sensitivity: 1.0,
   ads_sensitivity_mult: 0.8,
   invert_y: false,
@@ -16,6 +21,12 @@ export const DEFAULTS = {
   stick_curve_exponent: 2.0,
   aim_assist: true,
   show_debug: true,
+  /** In-game live adjust: [ ] change slot A, - = change slot B. */
+  live_adjust: false,
+  live_slot_a: "s:mouse_sensitivity",
+  live_slot_b: "",
+  /** Developer view of the bot vision sensor. */
+  show_bot_vision: false,
 };
 
 export type Settings = typeof DEFAULTS;

@@ -32,6 +32,19 @@ cargo run --release -p replay -- gen-fixture  # regenerate fixtures/parity/wasm_
 | Debug readout | F3 | — | Toggle debug readout; Settings |
 | Record | F5 | — | Dev panel → Record |
 | Self-damage | K | — | Take 25 damage |
+| Live adjust slot A | `[` down / `]` up, Shift ×10 (hold to repeat) | — | Settings → Live adjust |
+| Live adjust slot B | `-` down / `=` up (numpad − + too), Shift ×10 | — | Settings → Live adjust |
+
+Live adjust (off by default) steps whichever value each slot names, a player
+setting or any dev tuning value, by that value's own step. A panel in the top
+right shows the value and its range. Settings save; tuning lasts for the
+session (save a preset to keep it) and is locked while recording.
+
+Mouse look: `mouse_sensitivity` is horizontal and `mouse_pitch_ratio` scales
+vertical. With "Raw mouse input" on, capture asks for `unadjustedMovement`, so
+OS pointer acceleration (Windows "Enhance pointer precision") doesn't apply;
+unsupported platforms fall back to plain capture. Mouse look has no aim assist;
+assist is pad-only. The per-tick `max_turn_rate` cap still applies to mouse.
 
 ## Shortcut conflicts
 
@@ -43,6 +56,7 @@ cargo run --release -p replay -- gen-fixture  # regenerate fixtures/parity/wasm_
 | F5 | reload | blocked; tested |
 | Space / arrows | scroll | blocked |
 | Tab | focus move | blocked |
+| `[` `]` `-` `=` | none (Ctrl+`-`/`=` zoom is untouched) | blocked only while live adjust is on and playing |
 | Ctrl+W, Ctrl+T, Ctrl+N | close / new tab / new window | can't be blocked, so Ctrl is unused (crouch is C) |
 
 Chrome refuses a new pointer lock for about a second after Esc. Clicking Play too soon keeps the menu open with a hint. If a browser refuses capture outright, play continues with drag-to-look.
