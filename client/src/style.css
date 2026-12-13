@@ -68,6 +68,7 @@ button.primary { background: #3a6fd8; border-color: #5b8af0; font-weight: 700; }
 .map-group h3 { margin: 0 0 6px; font-size: 15px; }
 .map-group .row { grid-template-columns: 1fr 300px; }
 .map-group .row:has(.seed) { grid-template-columns: 1fr 222px 70px; }
+.map-group .row.slider { grid-template-columns: 1fr 222px 70px; }
 .map-group .row > select, .map-group .seed { width: 100%; box-sizing: border-box; }
 .map-group .seed.bad { border-color: #e05050; }
 .map-group .sub { margin: 4px 0 0; font-size: 12px; overflow-wrap: anywhere; }

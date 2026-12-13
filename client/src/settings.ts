@@ -33,6 +33,14 @@ export const DEFAULTS = {
   map_seed: "",
   /** Player side on procedural maps: "A", "B" or "Random". */
   map_side: "A",
+  /** Opponent on procedural maps: "dummy" (scripted strafe) or a bot policy, "scripted" or "random". */
+  opponent: "scripted",
+  /** Bot sampling temperature: 0 = always its most likely action. */
+  bot_temperature: 0,
+  /** Extra delay before the bot acts on a decision, in ms (rounded to ticks). */
+  bot_reaction_ms: 0,
+  /** The developer vision view shows the bot's own camera instead of the player's. */
+  bot_vision_from_bot: false,
 };
 
 export type Settings = typeof DEFAULTS;

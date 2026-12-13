@@ -30,6 +30,12 @@ export interface MenuHooks {
   currentMap(): string;
   /** Why map changes are refused right now (recording), or null. */
   mapLocked(): string | null;
+  /** The opponent setting changed: switch the bot's policy or start a new round. */
+  applyOpponent(): void;
+  /** Bot temperature or reaction delay changed. */
+  configureBot(): void;
+  /** One line about the current opponent. */
+  currentOpponent(): string;
 }
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -273,7 +279,7 @@ export class Menus {
     }
     const back = el("button", { textContent: "Back" });
     back.addEventListener("click", () => this.show("paused"));
-    p.append(this.buildMapGroup());
+    p.append(this.buildMapGroup(), this.buildOpponentGroup());
     const controls = el("button", { textContent: "Controls…" });
     controls.addEventListener("click", () => this.show("controls"));
     const reset = el("button", { textContent: "Reset to defaults" });
@@ -308,9 +314,10 @@ export class Menus {
       note.textContent = locked ?? h.currentMap();
       note.classList.toggle("locked", locked !== null);
     };
+    // A new round can change the opponent too: refresh every group.
     const start = (c: MapChoice) => {
       h.applyMap(c);
-      refresh();
+      this.refreshers.forEach((f) => f());
     };
     mode.addEventListener("change", () => start(choice()));
     side.addEventListener("change", () => {
@@ -336,7 +343,7 @@ export class Menus {
     });
     newMap.addEventListener("click", () => {
       h.newMap();
-      refresh();
+      this.refreshers.forEach((f) => f());
     });
     this.refreshers.push(refresh);
     refresh();
@@ -352,7 +359,54 @@ export class Menus {
     );
   }
 
-  private devCheck(k: "show_bot_vision" | "live_adjust", label: string) {
+  /** Settings → Opponent: dummy or bot policy, temperature, reaction delay. */
+  private buildOpponentGroup() {
+    const h = this.hooks;
+    const kind = el("select");
+    for (const [v, t] of [
+      ["dummy", "Strafing dummy (doesn't shoot)"],
+      ["scripted", "Bot · scripted"],
+      ["random", "Bot · random"],
+    ]) kind.append(el("option", { value: v, textContent: t }));
+    const note = el("p", { className: "sub" });
+    const temp = sliderRow("Bot temperature", 0, 2, 0.05, () => settings.bot_temperature, (v) => {
+      setSetting("bot_temperature", v);
+      h.configureBot();
+    }, DEFAULTS.bot_temperature);
+    const react = sliderRow("Bot reaction delay (ms)", 0, 500, 10, () => settings.bot_reaction_ms, (v) => {
+      setSetting("bot_reaction_ms", v);
+      h.configureBot();
+    }, DEFAULTS.bot_reaction_ms);
+    for (const r of [temp, react]) r.row.classList.add("slider");
+    const refresh = () => {
+      kind.value = settings.opponent;
+      const locked = h.mapLocked();
+      kind.disabled = locked !== null;
+      temp.refresh();
+      react.refresh();
+      for (const i of [temp.row, react.row].flatMap((r) => Array.from(r.querySelectorAll("input")))) i.disabled = locked !== null;
+      note.textContent = locked ?? h.currentOpponent();
+      note.classList.toggle("locked", locked !== null);
+    };
+    kind.addEventListener("change", () => {
+      setSetting("opponent", kind.value);
+      h.applyOpponent();
+      refresh();
+    });
+    this.refreshers.push(refresh);
+    refresh();
+    return el(
+      "div",
+      { className: "map-group" },
+      el("h3", { textContent: "Opponent" }),
+      el("label", { className: "row" }, el("span", { textContent: "Procedural maps" }), kind),
+      temp.row,
+      react.row,
+      note,
+    );
+  }
+
+  private devCheck(k: "show_bot_vision" | "live_adjust" | "bot_vision_from_bot", label: string) {
     const c = el("input", { type: "checkbox" });
     c.addEventListener("change", () => setSetting(k, c.checked));
     this.refreshers.push(() => (c.checked = settings[k]));
@@ -460,7 +514,8 @@ export class Menus {
         btn("State hash", () => (status.textContent = h.stateHash())),
         status,
       ),
-      this.devCheck("show_bot_vision", "Show bot vision (player camera, 96×96 sensor)"),
+      this.devCheck("show_bot_vision", "Show bot vision (96×96 sensor)"),
+      this.devCheck("bot_vision_from_bot", "…from the bot's own camera (actor 1) instead of the player's"),
       this.devCheck("live_adjust", "Live adjust in game (pick values in Settings, keys in Controls)"),
     );
     const byCat = new Map<string, TuningMeta[]>();

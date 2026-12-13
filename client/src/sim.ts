@@ -103,8 +103,11 @@ export class SimHost {
    * Replace the world with a fresh one on `map` (new round or session).
    * Starting tuning is `tuningJson` (not logged as changes).
    */
-  reset(seed: bigint, tuningJson = "{}", map: MapSpec = ARENA_MAP) {
-    const next = Sim.with_map(seed, tuningJson, JSON.stringify(map));
+  reset(seed: bigint, tuningJson = "{}", map: MapSpec = ARENA_MAP, opponent: string | null = null) {
+    // `opponent` overrides the generated map's opponent slot ("external" lets a bot drive it).
+    const next = opponent
+      ? Sim.with_opponent(seed, tuningJson, JSON.stringify(map), opponent)
+      : Sim.with_map(seed, tuningJson, JSON.stringify(map));
     this.sim.free();
     this.sim = next;
   }
@@ -130,6 +133,14 @@ export class SimHost {
   }
   pickups() {
     return this.view(this.sim.pickups_ptr(), this.sim.pickups_len());
+  }
+  /** Raw commands of the last step, ten floats per actor (bots' slots included). */
+  commands() {
+    return this.view(this.sim.commands_ptr(), this.sim.commands_len());
+  }
+  /** A bot's latest observation planes A, B, C (RGBA8, 96x96 each); valid until the next sim call. */
+  botPlanes(actor: number) {
+    return new Uint8Array(this.memory.buffer, this.sim.bot_planes_ptr(actor), this.sim.vision_len());
   }
   /** Bot vision planes A, B, C (RGBA8, 96x96 each); valid until the next sim call. */
   vision() {

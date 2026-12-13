@@ -8,6 +8,7 @@
 use sim::assist::AimAssist;
 use sim::level::SurfaceKind;
 use sim::vision::VisionSensor;
+use sim::bot::{Bot, BotConfig, PolicySource};
 use sim::{EventKind, MapSpec, Snapshot, World, WorldConfig, INPUT_FLOATS};
 use wasm_bindgen::prelude::*;
 
@@ -129,6 +130,17 @@ pub struct Sim {
     human: u32,
     snapshot: Option<Snapshot>,
     sensor: VisionSensor,
+    /// Bot-driven actors (`sim::bot`), run inside `step`.
+    bots: Vec<Bot>,
+    /// The raw commands of the last `step` (ten floats per actor), bots'
+    /// slots included: recording these replays the tick exactly.
+    commands: Vec<f32>,
+    assist_buf: Vec<f32>,
+}
+
+fn parse_policy(s: &str) -> Result<PolicySource, JsError> {
+    PolicySource::from_name(s)
+        .ok_or_else(|| JsError::new(&format!("unknown policy {s} (scripted, random, external)")))
 }
 
 /// Parse `{"a": 1.5, "b": 2}` (no nesting, no escapes in keys).
@@ -273,12 +285,137 @@ impl Sim {
     }
 
     /// Advance one tick. `commands`: ten floats per actor in ID order (or
-    /// empty); `assist`: two floats per actor (or empty). Returns the number
-    /// of the tick just simulated. Buffers are refreshed before returning.
+    /// empty); `assist`: two floats per actor (or empty). Bot actors' slots
+    /// are replaced by their bots' commands (and their assist zeroed): each
+    /// bot captures first when the tick is a decision tick. Returns the
+    /// number of the tick just simulated. Buffers are refreshed before
+    /// returning; `commands_ptr` then holds what was actually stepped.
     pub fn step(&mut self, commands: &[f32], assist: &[f32]) -> u32 {
-        let t = self.world.step(commands, assist);
+        let n = self.world.pawns().len() * INPUT_FLOATS;
+        assert!(commands.is_empty() || commands.len() == n, "commands must hold {n} floats");
+        self.commands.clear();
+        if commands.is_empty() {
+            self.commands.resize(n, 0.0);
+        } else {
+            self.commands.extend_from_slice(commands);
+        }
+        self.assist_buf.clear();
+        self.assist_buf.extend_from_slice(assist);
+        let tick = self.world.tick();
+        for b in self.bots.iter_mut() {
+            b.capture(&self.world);
+            let a = b.actor as usize;
+            self.commands[a * INPUT_FLOATS..(a + 1) * INPUT_FLOATS].copy_from_slice(&b.command(tick));
+            if !self.assist_buf.is_empty() {
+                self.assist_buf[a * 2] = 0.0;
+                self.assist_buf[a * 2 + 1] = 0.0;
+            }
+        }
+        let t = self.world.step(&self.commands, &self.assist_buf);
+        for b in self.bots.iter_mut() {
+            b.after_step(&self.world);
+        }
         self.pack();
         t as u32
+    }
+
+    /// Raw commands of the last `step`, ten floats per actor (bots included).
+    pub fn commands_ptr(&self) -> *const f32 {
+        self.commands.as_ptr()
+    }
+    pub fn commands_len(&self) -> usize {
+        self.commands.len()
+    }
+
+    // ---- bots (sim::bot; policy contract v2)
+    /// Let a bot drive `actor`, whose world controller must be external (the
+    /// player slot, or the opponent slot of a world built `with_opponent(..,
+    /// "external")`). `policy`: `scripted`, `random` or `external` (a model
+    /// answers through `bot_submit`). `reaction_ticks` delays its decisions.
+    pub fn bot_add(
+        &mut self,
+        actor: u32,
+        policy: &str,
+        temperature: f64,
+        reaction_ticks: u32,
+    ) -> Result<(), JsError> {
+        let p = self
+            .world
+            .pawns()
+            .get(actor as usize)
+            .ok_or_else(|| JsError::new(&format!("no actor {actor}")))?;
+        if !matches!(p.controller, sim::pawn::Controller::External) {
+            return Err(JsError::new(&format!("actor {actor} is scripted; a bot needs an external actor")));
+        }
+        let policy = parse_policy(policy)?;
+        self.bots.retain(|b| b.actor != actor);
+        self.bots.push(Bot::new(
+            self.world.seed(),
+            actor,
+            BotConfig {
+                policy,
+                temperature: temperature.max(0.0),
+                reaction_delay: reaction_ticks as u64,
+            },
+        ));
+        self.bots.sort_by_key(|b| b.actor);
+        Ok(())
+    }
+    pub fn bot_remove(&mut self, actor: u32) {
+        self.bots.retain(|b| b.actor != actor);
+    }
+    /// Switch a bot's policy source; a change resets its memory.
+    pub fn bot_set_policy(&mut self, actor: u32, policy: &str) -> Result<(), JsError> {
+        let policy = parse_policy(policy)?;
+        self.bot_mut(actor)?.set_policy(policy);
+        Ok(())
+    }
+    /// Change temperature and reaction delay (applies from the next decision).
+    pub fn bot_configure(&mut self, actor: u32, temperature: f64, reaction_ticks: u32) -> Result<(), JsError> {
+        let b = self.bot_mut(actor)?;
+        b.config.temperature = temperature.max(0.0);
+        b.config.reaction_delay = reaction_ticks as u64;
+        Ok(())
+    }
+    /// The bot actors (ascending).
+    pub fn bot_actors(&self) -> Vec<u32> {
+        self.bots.iter().map(|b| b.actor).collect()
+    }
+    /// JSON: actor, policy, temperature, reaction_ticks, decisions, dropped,
+    /// awaiting (capture tick or null), first_of_life.
+    pub fn bot_info(&self, actor: u32) -> Result<String, JsError> {
+        let b = self.bot_ref(actor)?;
+        Ok(format!(
+            "{{\"actor\":{},\"policy\":{},\"temperature\":{:?},\"reaction_ticks\":{},\"decisions\":{},\"dropped\":{},\"awaiting\":{},\"first_of_life\":{}}}",
+            b.actor,
+            json_str(b.config.policy.name()),
+            b.config.temperature,
+            b.config.reaction_delay,
+            b.decisions(),
+            b.dropped(),
+            b.awaiting().map_or("null".to_string(), |t| t.to_string()),
+            b.first_of_life(),
+        ))
+    }
+    /// Observation planes (format v4) of the bot's latest capture.
+    pub fn bot_planes_ptr(&self, actor: u32) -> Result<*const u8, JsError> {
+        Ok(self.bot_ref(actor)?.planes().as_ptr())
+    }
+    /// Decoded `[10,96,96]` vision tensor of the latest capture (f32).
+    pub fn bot_vision_ptr(&self, actor: u32) -> Result<*const f32, JsError> {
+        Ok(self.bot_ref(actor)?.vision().as_ptr())
+    }
+    /// State vector `[52]` of the latest capture (f32).
+    pub fn bot_state_ptr(&self, actor: u32) -> Result<*const f32, JsError> {
+        Ok(self.bot_ref(actor)?.state().as_ptr())
+    }
+    /// Answer an external-policy bot's capture with 52 logits. False when
+    /// stale, out of order or non-finite (the decision is dropped).
+    pub fn bot_submit(&mut self, actor: u32, capture_tick: u32, logits: &[f32]) -> Result<bool, JsError> {
+        if logits.len() < sim::bot::LOGITS_SIZE {
+            return Err(JsError::new("logits must hold 52 floats"));
+        }
+        Ok(self.bot_mut(actor)?.submit(capture_tick as u64, logits))
     }
 
     // ---- packed buffers (views on wasm memory)
@@ -406,6 +543,10 @@ impl Sim {
         self.world.restore(s);
         self.assist.reset();
         self.sensor.reset();
+        // Bots are not part of the world snapshot: start them afresh.
+        for b in self.bots.iter_mut() {
+            b.reset();
+        }
         self.pack();
         true
     }
@@ -418,7 +559,11 @@ impl Sim {
         self.pack();
     }
     pub fn respawn_dead(&mut self) {
+        let dead: Vec<u32> = self.world.pawns().iter().filter(|p| p.dead).map(|p| p.id).collect();
         self.world.respawn_all();
+        for b in self.bots.iter_mut().filter(|b| dead.contains(&b.actor)) {
+            b.reset();
+        }
         self.pack();
     }
     pub fn set_replay_override(&mut self, on: bool) {
@@ -429,6 +574,19 @@ impl Sim {
 impl Sim {
     pub fn world(&self) -> &World {
         &self.world
+    }
+
+    fn bot_ref(&self, actor: u32) -> Result<&Bot, JsError> {
+        self.bots
+            .iter()
+            .find(|b| b.actor == actor)
+            .ok_or_else(|| JsError::new(&format!("actor {actor} has no bot")))
+    }
+    fn bot_mut(&mut self, actor: u32) -> Result<&mut Bot, JsError> {
+        self.bots
+            .iter_mut()
+            .find(|b| b.actor == actor)
+            .ok_or_else(|| JsError::new(&format!("actor {actor} has no bot")))
     }
 
     fn build(seed: u64, tuning_json: &str, map: MapSpec, opponent: sim::ControllerSpec) -> Sim {
@@ -454,6 +612,9 @@ impl Sim {
             human: 0,
             snapshot: None,
             sensor: VisionSensor::new(),
+            bots: Vec::new(),
+            commands: Vec::new(),
+            assist_buf: Vec::new(),
         };
         s.pack_boxes();
         s.pack();

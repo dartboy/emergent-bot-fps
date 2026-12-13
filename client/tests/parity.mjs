@@ -60,6 +60,11 @@ for (const file of files) {
     console.log(`note ${path.relative(root, file)}: vision digests are format ${rec.vision.observation_format}, wasm writes ${layout.observation_format}; skipped`);
   }
   let visAt = 0, visBad = -1;
+  // Recordings made with bots: re-run them in WASM; their stepped commands
+  // must equal the recorded ones (native-vs-WASM parity of the bot code).
+  const bots = Array.isArray(rec.bots) ? rec.bots.filter((b) => typeof b === "object") : [];
+  for (const b of bots) sim.bot_add(b.actor, b.policy, b.temperature ?? 0, b.reaction_ticks ?? 0);
+  let botBad = null;
   const n = sim.actor_count();
   const cmd = new Float32Array(n * 10);
   const assist = new Float32Array(n * 2);
@@ -69,6 +74,16 @@ for (const file of files) {
     cmd.set(rec.commands[i], 0); // actor 0, or every actor in bot recordings
     assist.set(rec.assist[i], 0);
     sim.step(cmd, assist);
+    if (bots.length) {
+      const got = new Float32Array(wasmMemory.buffer, sim.commands_ptr(), sim.commands_len());
+      for (const b of bots) {
+        for (let k = 0; k < 10; k++) {
+          const at = b.actor * 10 + k;
+          if (got[at] !== Math.fround(rec.commands[i][at])) botBad ??= `bot ${b.actor} differs at tick ${i + 1}, float ${k}: recorded ${rec.commands[i][at]}, wasm ${got[at]}`;
+        }
+      }
+      if (botBad) break;
+    }
     if (sim.state_hash() !== rec.hashes[i]) {
       bad = i;
       break;
@@ -85,14 +100,17 @@ for (const file of files) {
   }
   const ms = performance.now() - t0;
   const name = path.relative(root, file);
-  if (visBad >= 0) {
+  if (botBad) {
+    failed++;
+    console.log(`FAIL ${path.relative(root, file)}: ${botBad}`);
+  } else if (visBad >= 0) {
     failed++;
     console.log(`FAIL ${path.relative(root, file)}: vision differs at observation ${visBad} (tick ${sim.tick()})`);
   } else if (bad >= 0) {
     failed++;
     console.log(`FAIL ${name}: diverged at tick ${bad + 1} (native ${rec.hashes[bad]}, wasm ${sim.state_hash()})`);
   } else {
-    const v = vis ? `, ${visAt} observations identical` : "";
+    const v = (vis ? `, ${visAt} observations identical` : "") + (bots.length ? `, ${bots.length} bots re-run identically` : "");
     console.log(`ok   ${name}: ${rec.commands.length} ticks identical${v} (${((ms * 1000) / rec.commands.length).toFixed(1)} µs/tick incl. hashing${vis ? " and vision" : ""})`);
   }
   sim.free();

@@ -21,6 +21,8 @@ const DT = 1 / 60;
 const MAX_CATCHUP = 5;
 const PITCH_LIMIT = 89 * DEG;
 const PLAYER = 0;
+/** The opponent slot on procedural maps, where the bot plays. */
+const OPPONENT = 1;
 const MOVE_STATES = [
   "idle", "walk", "sprint", "crouch", "air", "slide", "dead", "crouch_sprint", "vault", "mantle", "climb",
 ];
@@ -34,7 +36,12 @@ interface Recording {
   seed: number;
   actors: number;
   tuning: Record<string, number>;
-  /** Per tick: ten command floats for the player, two assist floats. */
+  /** Opponent-slot controller; "external" when a bot drives it (absent = scripted strafe). */
+  opponent?: string;
+  /** Bots in the world (fixed while recording): commands already include their output, and
+   *  `replay verify` / `parity.mjs` re-run them to check the bot code itself. */
+  bots?: { actor: number; policy: string; temperature: number; reaction_ticks: number }[];
+  /** Per tick: ten command floats for the player, or ten per actor when a bot plays; two assist floats. */
   commands: number[][];
   assist: number[][];
   /** State hash after each tick. */
@@ -91,6 +98,9 @@ async function main() {
   let boxes = new Float32Array(host.boxes());
   /** The map the current world was built on (Random side already resolved). */
   let mapSpec: MapSpec = ARENA_MAP;
+  /** A bot drives the opponent slot in the current world. */
+  let botActive = false;
+  const reactionTicks = () => Math.round(settings.bot_reaction_ms / (DT * 1000));
   let levelInfo = host.levelInfo();
 
   const lookTuning = (): LookTuning => ({
@@ -159,6 +169,20 @@ async function main() {
       },
       currentMap: () => describeMap(levelInfo),
       mapLocked: () => mapLocked(),
+      applyOpponent: () => {
+        if (mapLocked()) return hud.showToast(mapLocked()!);
+        if (mapSpec.kind !== "generated") return hud.showToast("Bots play on procedural maps", 2.5);
+        const wantBot = settings.opponent !== "dummy";
+        if (wantBot && botActive) host.sim.bot_set_policy(OPPONENT, settings.opponent);
+        else startRound(mapSpec);
+        hud.showToast(describeOpponent(), 2.5);
+      },
+      configureBot: () => {
+        // Locked while recording: the recording names the bot's settings so a replay can re-run it.
+        if (recording) return;
+        if (botActive) host.sim.bot_configure(OPPONENT, settings.bot_temperature, reactionTicks());
+      },
+      currentOpponent: () => describeOpponent(),
     },
     host.tuningMeta,
     live.targets,
@@ -170,13 +194,26 @@ async function main() {
   });
 
   // ---- rounds and maps
+  function describeOpponent() {
+    if (botActive) {
+      const b = JSON.parse(host.sim.bot_info(OPPONENT));
+      return `Bot (${b.policy}) · temperature ${b.temperature} · reaction ${b.reaction_ticks} ticks`;
+    }
+    if (mapSpec.kind !== "generated") return "Playground: five scripted dummies. Bots play on procedural maps.";
+    return "Strafing dummy";
+  }
+
   function mapLocked() {
     return recording ? "Recording: map changes are locked" : null;
   }
 
   /** Fresh world on `spec` (keeps the current tuning): respawns everyone and resets pickups. */
   function startRound(spec: MapSpec) {
-    host.reset(seed, host.sim.tuning_json(), spec);
+    // On procedural maps a bot can take the opponent slot (an external controller).
+    const wantBot = spec.kind === "generated" && settings.opponent !== "dummy";
+    host.reset(seed, host.sim.tuning_json(), spec, wantBot ? "external" : null);
+    botActive = wantBot;
+    if (wantBot) host.sim.bot_add(OPPONENT, settings.opponent, settings.bot_temperature, reactionTicks());
     mapSpec = spec;
     levelInfo = host.levelInfo();
     commands = new Float32Array(host.actors * 10);
@@ -330,6 +367,12 @@ async function main() {
         sim_version: host.layout.sim_version,
         level_id: levelInfo.level_id,
         map: mapSpec,
+        ...(botActive
+          ? {
+              opponent: "external",
+              bots: [{ actor: OPPONENT, policy: settings.opponent, temperature: settings.bot_temperature, reaction_ticks: reactionTicks() }],
+            }
+          : {}),
         seed: Number(seed),
         actors: host.actors,
         tuning: JSON.parse(host.sim.tuning_json()),
@@ -396,7 +439,8 @@ async function main() {
     assists.set(assistOut, PLAYER * 2);
     host.sim.step(commands, assists);
     if (recording) {
-      recording.commands.push(Array.from(cmd));
+      // With a bot, record every actor's stepped command so a replay needs no bot.
+      recording.commands.push(botActive ? Array.from(host.commands()) : Array.from(cmd));
       recording.assist.push(Array.from(assistOut));
       recording.hashes.push(host.sim.state_hash());
     }
@@ -404,13 +448,19 @@ async function main() {
     handleEvents();
     if (settings.aim_assist && input.device === "pad") host.sim.assist_tick(cmd[5] > 0.5);
     else host.sim.assist_reset();
-    // Bot vision debug view: the real sensor from the player's eye at 20 Hz.
+    // Bot vision debug view at 20 Hz: the real sensor from the player's eye,
+    // or the bot's own latest observation. The sensor FOV follows the ADS
+    // blend, 90° to 30° (observation format v4).
+    const fovOf = (a: number) => 90 - 60 * host.pawns()[a * host.stride + P.ads_amount];
     if (settings.show_bot_vision && host.sim.tick() % 3 === 0) {
-      const t0 = performance.now();
-      host.sim.vision_observe(PLAYER);
-      visionMs = lerp(visionMs, performance.now() - t0, 0.2);
-      // Sensor FOV follows the ADS blend, 90° to 30° (observation format v4).
-      vision.draw(host.vision(), visionMs, 90 - 60 * host.pawns()[PLAYER * host.stride + P.ads_amount]);
+      if (settings.bot_vision_from_bot && botActive) {
+        vision.draw(host.botPlanes(OPPONENT), 0, fovOf(OPPONENT));
+      } else {
+        const t0 = performance.now();
+        host.sim.vision_observe(PLAYER);
+        visionMs = lerp(visionMs, performance.now() - t0, 0.2);
+        vision.draw(host.vision(), visionMs, fovOf(PLAYER));
+      }
     }
   }
 
@@ -601,11 +651,19 @@ async function main() {
           `pos ${ip(PLAYER, P.x).toFixed(2)} ${ip(PLAYER, P.y).toFixed(2)} ${ip(PLAYER, P.z).toFixed(2)} · height ${pf(PLAYER, P.height).toFixed(2)}\n` +
           `device ${input.device}${input.padConnected ? " (pad connected)" : ""} · input ${Array.from(cmd.slice(0, 4), (v) => v.toFixed(2)).join(" ")}\n` +
           `spread ${pf(PLAYER, P.spread).toFixed(2)}° · ads ${ads.toFixed(2)} · fov ${(fovY / DEG).toFixed(1)}° v\n` +
-          `assist ${lastAssist.target ? `target s=${lastAssist.strength.toFixed(2)} slow=${lastAssist.slowdown.toFixed(2)}` : "none"}`,
+          `assist ${lastAssist.target ? `target s=${lastAssist.strength.toFixed(2)} slow=${lastAssist.slowdown.toFixed(2)}` : "none"}` +
+          (botActive ? `\n${botLine()}` : ""),
       );
     } else hud.setDebug(null);
   }
   requestAnimationFrame(frame);
+
+  function botLine() {
+    const b = JSON.parse(host.sim.bot_info(OPPONENT));
+    const hp = pf(OPPONENT, P.health).toFixed(0);
+    const st = MOVE_STATES[pf(OPPONENT, P.move_state)] ?? "?";
+    return `bot ${b.policy} T=${b.temperature} · ${st} · hp ${hp} · mag ${pf(OPPONENT, P.mag)} · decisions ${b.decisions} (${b.dropped} dropped)`;
+  }
 
   // Developer hook for automated browser checks.
   (window as unknown as { __game: unknown }).__game = {
@@ -630,6 +688,9 @@ async function main() {
     pause,
     get map() {
       return { spec: mapSpec, info: levelInfo };
+    },
+    get bot() {
+      return botActive ? JSON.parse(host.sim.bot_info(OPPONENT)) : null;
     },
     startRound,
   };

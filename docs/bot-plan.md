@@ -371,6 +371,12 @@ scope for now.
    bots' commands in WASM; running the bot code itself in WASM comes with
    step 4.
 4. Browser: bot in actor 1 with a policy toggle, and recordings that replay.
+   **Done 2026-12-13:** Settings → Opponent (dummy, scripted bot, random
+   bot; temperature, reaction delay) on procedural maps. The bot runs inside
+   the WASM adapter's `step`. Browser recordings with a bot re-run it natively
+   in `replay verify`, and `bots_v1.json` re-runs both bots in WASM: the bot
+   code is identical on both targets. In the browser a decision tick costs
+   about 8 ms (the sensor), the other two ticks under 0.1 ms.
 5. Environment crate and Python bindings: batched worlds, rewards, episode
    setup, a free-for-all spawn plan.
 6. Trainer: recurrent PPO against scripted and random opponents, ONNX export.

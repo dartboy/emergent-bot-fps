@@ -20,6 +20,8 @@ pub struct Recording {
     /// Per tick: ten floats for actor 0 (browser recordings) or ten per
     /// actor (bot recordings, where every actor's command is recorded).
     pub commands: Vec<Vec<f32>>,
+    /// Bots that produced their actors' commands; `verify` re-runs them.
+    pub bots: Vec<(u32, sim::bot::BotConfig)>,
     pub assist: Vec<[f32; 2]>,
     pub hashes: Vec<String>,
 }
@@ -123,7 +125,24 @@ fn parse(v: &Value, path: &str) -> Result<Recording, String> {
         None => sim::world::opponent_controller(),
         Some(s) => ControllerSpec::from_name(s).ok_or(format!("{path}: unknown opponent {s}"))?,
     };
+    let mut bots = Vec::new();
+    for b in v["bots"].as_array().map(Vec::as_slice).unwrap_or_default() {
+        let actor = b["actor"].as_u64().ok_or(format!("{path}: bot without actor"))? as u32;
+        let policy = b["policy"]
+            .as_str()
+            .and_then(sim::bot::PolicySource::from_name)
+            .ok_or(format!("{path}: bot {actor} has no known policy"))?;
+        bots.push((
+            actor,
+            sim::bot::BotConfig {
+                policy,
+                temperature: b["temperature"].as_f64().unwrap_or(0.0),
+                reaction_delay: b["reaction_ticks"].as_u64().unwrap_or(0),
+            },
+        ));
+    }
     Ok(Recording {
+        bots,
         opponent,
         seed: v["seed"].as_u64().ok_or("missing seed")?,
         map: parse_map(&v["map"]).map_err(|e| format!("{path}: {e}"))?,
@@ -192,8 +211,28 @@ pub fn verify(path: &str) -> Result<usize, String> {
             ));
         }
     }
+    // Re-run the recorded bots natively: their commands must match the
+    // recording exactly (for browser recordings this is WASM-vs-native
+    // parity of the bot code itself).
+    let mut bots: Vec<sim::bot::Bot> =
+        r.bots.iter().map(|&(a, cfg)| sim::bot::Bot::new(r.seed, a, cfg)).collect();
     for (i, (c, a)) in r.commands.iter().zip(&r.assist).enumerate() {
+        for b in bots.iter_mut() {
+            b.capture(&w);
+            let want = &c[b.actor as usize * INPUT_FLOATS..(b.actor as usize + 1) * INPUT_FLOATS];
+            let got = b.command(w.tick());
+            if got[..] != *want {
+                return Err(format!(
+                    "{path}: bot {} differs at tick {}: recorded {want:?}, native {got:?}",
+                    b.actor,
+                    i + 1
+                ));
+            }
+        }
         let h = step(&mut w, c, a);
+        for b in bots.iter_mut() {
+            b.after_step(&w);
+        }
         if r.hashes.get(i) != Some(&h) {
             return Err(format!(
                 "{path}: diverged at tick {} (recorded {:?}, native {h})",
@@ -535,6 +574,11 @@ pub fn generate_bots(
         hashes.push(format!("{:016x}", w.state_hash()));
     }
     let names = policies.map(|(p, t)| format!("{}@{t}", p.name()));
+    let bot_list: Vec<Value> = policies
+        .iter()
+        .enumerate()
+        .map(|(a, (p, t))| json!({"actor": a, "policy": p.name(), "temperature": t, "reaction_ticks": 0}))
+        .collect();
     let summary = format!(
         "{ticks} ticks, {} vs {}: shots {shots:?}, hits {hits:?}, kills {kills:?}, travelled [{:.0}, {:.0}] m, closest {closest:.1} m",
         names[0], names[1], travelled[0], travelled[1]
@@ -546,7 +590,7 @@ pub fn generate_bots(
         "map": map_json(map),
         "level_boxes": level_boxes(&w),
         "opponent": ControllerSpec::External.name(),
-        "bots": names,
+        "bots": bot_list,
         "seed": seed,
         "actors": n,
         "tuning": serde_json::from_str::<Value>(&Tuning::default().to_json()).unwrap(),

@@ -192,3 +192,15 @@ No simulation behaviour changed: still `sim-0.5.0`, and every earlier hash is id
 | Recordings | `fps-recording-v1` gains an optional `opponent` (controller name) and command rows of ten floats per actor; browser recordings keep ten-float rows. `replay gen-fixture --bots`. |
 | Fixture | `bots_v1.json`: map seed 2, scripted@0 vs scripted@0.5, 3600 ticks (13 kills), with sensor digests; identical in WASM. Running the bot code in WASM (features, sampling) is checked in step 4. |
 | Build | `[profile.dev.package.sim] opt-level = 2`, so bot matches run in tests quickly (bot tests 15 s; mapgen tests 25 s → 3 s). |
+
+## Bot in the browser, 2026-12-13 (step 4 of `docs/bot-plan.md`)
+
+No simulation behaviour changed: still `sim-0.5.0`.
+
+| Topic | Decision |
+| --- | --- |
+| Where the bot runs | Inside the WASM adapter's `Sim.step`: bots capture before the step and replace their actors' command slots (assist zeroed). The client loop is unchanged apart from recording `host.commands()`. |
+| Client | Settings → Opponent: strafing dummy, scripted bot or random bot for the opponent slot on procedural maps (persisted; default scripted bot), bot temperature and reaction delay in ms. A policy switch keeps the round; dummy ↔ bot starts a new round. The playground arena keeps its five dummies. Opponent and bot settings are locked while recording. Dev tuning can show the bot's own camera in the vision view; the debug readout gains a bot line. |
+| Recordings | With a bot: ten floats per actor per tick, `opponent: "external"` and a structured `bots` list. `replay verify` re-runs the listed bots natively and fails on the first differing command; `parity.mjs` does the same in WASM. `bots_v1.json` now uses the structured list. |
+| Checked | A 900-tick browser recording against the scripted bot verifies natively and in WASM with the bot re-run; `bots_v1.json` re-runs both bots in WASM over 3600 ticks. |
+| Cost | The browser sensor takes about 8 ms on the decision tick (one in three) and under 0.1 ms otherwise, so the 60 Hz loop holds. Running the sensor on a later tick or a worker is left for when it matters. |
