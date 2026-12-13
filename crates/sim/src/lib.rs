@@ -11,6 +11,7 @@ pub mod collide;
 pub mod geom;
 pub mod input;
 pub mod level;
+pub mod mapgen;
 pub mod math;
 pub mod pawn;
 pub mod pickup;
@@ -21,7 +22,7 @@ pub mod weapon;
 pub mod world;
 
 pub use input::{InputState, INPUT_FLOATS};
-pub use level::{Level, ScriptMode};
+pub use level::{Level, MapSpec, ScriptMode, Side, Symmetry};
 pub use math::Vec3;
 pub use pawn::{MoveState, Pawn, PawnKind};
 pub use tuning::{Tuning, PARAMS};

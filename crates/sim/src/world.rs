@@ -4,7 +4,7 @@
 use crate::collide::{PawnCollider, Scene};
 use crate::geom::{ray_capsule, ray_obb, ray_sphere};
 use crate::input::{InputState, INPUT_FLOATS};
-use crate::level::{Level, ScriptMode};
+use crate::level::{Level, MapSpec, ScriptMode};
 use crate::math::{cos, deg_to_rad, exp, lerp, move_toward, sin, tan, Vec3, TAU};
 use crate::pawn::{Controller, Pawn, PawnKind, Scripted};
 use crate::pickup::{Pickup, PickupKind};
@@ -81,8 +81,13 @@ pub enum ControllerSpec {
 pub struct WorldConfig {
     pub seed: u64,
     pub tuning: Tuning,
-    /// Add the player (actor 0, external) and the five scripted dummies.
+    /// Add the player (actor 0, external) and the level's other actors: the
+    /// five scripted dummies on the arena, the opponent (actor 1) on a
+    /// generated map.
     pub populate: bool,
+    /// Which level to build. Independent of `seed`: the same map can be
+    /// replayed with other gameplay randomness and vice versa.
+    pub map: MapSpec,
 }
 
 impl Default for WorldConfig {
@@ -91,8 +96,15 @@ impl Default for WorldConfig {
             seed: 1,
             tuning: Tuning::default(),
             populate: true,
+            map: MapSpec::Arena,
         }
     }
+}
+
+/// Controller of the opponent slot (actor 1) on generated maps. A scripted
+/// strafing dummy until the bot exists; the bot swaps in by changing only this.
+pub fn opponent_controller() -> ControllerSpec {
+    ControllerSpec::Scripted(ScriptMode::Strafe)
 }
 
 /// A saved world. Restoring it reproduces every later tick exactly.
@@ -123,7 +135,7 @@ pub struct World {
 
 impl World {
     pub fn new(config: WorldConfig) -> World {
-        let level = Level::arena();
+        let level = Level::from_spec(&config.map);
         let pickups = level
             .pickup_spawns
             .iter()
@@ -146,6 +158,11 @@ impl World {
         if config.populate {
             let sp = w.level.player_spawn;
             w.add_pawn(PawnKind::Player, ControllerSpec::External, sp.pos, sp.yaw);
+            if let (Some(spawns), Some(side)) = (w.level.spawns, w.level.player_side) {
+                // Actor 1: the opponent slot, on the other side's spawn.
+                let op = spawns[side.other().index()];
+                w.add_pawn(PawnKind::Dummy, opponent_controller(), op.pos, op.yaw);
+            }
             for (sp, mode) in w.level.dummy_spawns.clone() {
                 w.add_pawn(
                     PawnKind::Dummy,

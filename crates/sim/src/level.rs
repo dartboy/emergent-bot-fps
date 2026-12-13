@@ -77,18 +77,91 @@ pub enum ScriptMode {
     StrafeJump = 3,
 }
 
+/// One of the two spawns of a generated map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Side {
+    A = 0,
+    B = 1,
+}
+
+impl Side {
+    pub fn other(self) -> Side {
+        match self {
+            Side::A => Side::B,
+            Side::B => Side::A,
+        }
+    }
+    pub fn index(self) -> usize {
+        self as usize
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Side::A => "A",
+            Side::B => "B",
+        }
+    }
+}
+
+/// How a generated map's B half is derived from its A half.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Symmetry {
+    /// 180° point rotation about the centre: (x, z) -> (-x, -z).
+    Rotate180,
+    /// Mirror across the z = 0 midline: (x, z) -> (x, -z).
+    MirrorZ,
+}
+
+impl Symmetry {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Symmetry::Rotate180 => "rotate180",
+            Symmetry::MirrorZ => "mirror_z",
+        }
+    }
+}
+
+/// Which level a world is built on. Recorded with sessions so replays rebuild
+/// the same map.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MapSpec {
+    /// The hand-built `arena_v1` playground (player + five dummies).
+    #[default]
+    Arena,
+    /// A procedurally generated symmetric 1v1 arena (`crate::mapgen`).
+    Generated { map_seed: u64, player_side: Side },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Level {
-    pub id: &'static str,
+    /// `arena_v1`, or `gen_v1:<map seed hex>` for generated maps.
+    pub id: String,
     pub boxes: Vec<Obb>,
     pub player_spawn: SpawnPoint,
     pub dummy_spawns: Vec<(SpawnPoint, ScriptMode)>,
     pub pickup_spawns: Vec<PickupSpawn>,
+    /// Generated maps only.
+    pub symmetry: Option<Symmetry>,
+    /// Side A and side B spawns (generated maps only).
+    pub spawns: Option<[SpawnPoint; 2]>,
+    /// The player's side (generated maps only); the opponent takes the other.
+    pub player_side: Option<Side>,
 }
 
 pub const PLAYER_SPAWN: Vec3 = Vec3::new(0.0, 0.05, 14.0);
 
 impl Level {
+    /// Build the level a map spec names.
+    pub fn from_spec(spec: &MapSpec) -> Level {
+        match *spec {
+            MapSpec::Arena => Level::arena(),
+            MapSpec::Generated {
+                map_seed,
+                player_side,
+            } => crate::mapgen::generate(map_seed).into_level(player_side),
+        }
+    }
+
     /// The 40 x 40 m test arena with cover, crawlspace and ramp.
     pub fn arena() -> Level {
         let mut boxes = Vec::new();
@@ -217,7 +290,7 @@ impl Level {
             ),
         ];
         Level {
-            id: ARENA_LEVEL_ID,
+            id: ARENA_LEVEL_ID.to_string(),
             boxes,
             player_spawn: SpawnPoint {
                 pos: PLAYER_SPAWN,
@@ -232,6 +305,9 @@ impl Level {
                 // On the step-up platform (top at 0.8 m).
                 PickupSpawn { kind: PickupKind::Ammo, base: Vec3::new(14.0, 0.8, -14.0) },
             ],
+            symmetry: None,
+            spawns: None,
+            player_side: None,
         }
     }
 }
