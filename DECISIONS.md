@@ -204,3 +204,19 @@ No simulation behaviour changed: still `sim-0.5.0`.
 | Recordings | With a bot: ten floats per actor per tick, `opponent: "external"` and a structured `bots` list. `replay verify` re-runs the listed bots natively and fails on the first differing command; `parity.mjs` does the same in WASM. `bots_v1.json` now uses the structured list. |
 | Checked | A 900-tick browser recording against the scripted bot verifies natively and in WASM with the bot re-run; `bots_v1.json` re-runs both bots in WASM over 3600 ticks. |
 | Cost | The browser sensor takes about 8 ms on the decision tick (one in three) and under 0.1 ms otherwise, so the 60 Hz loop holds. Running the sensor on a later tick or a worker is left for when it matters. |
+
+## Training environment, 2026-12-13 (step 5 of `docs/bot-plan.md`)
+
+No simulation behaviour changed: still `sim-0.5.0`; every hash and sensor digest is identical.
+
+| Topic | Decision |
+| --- | --- |
+| Shape | `crates/arena-env`: `VecEnv` of `Arena`s (one world, two bots, episode setup, rewards, stats, optional recording) on a rayon pool. A step is one decision period. Outputs are flat slot-major arrays the caller owns. Contract in `rebuild.md`, "Training environment". |
+| Python | Feature `python` (PyO3 0.30, abi3, numpy 0.30) built by maturin as `arena_env._native`, with a numpy wrapper `arena_env.ArenaEnv` that allocates the buffers once; steps release the GIL. `trainer/` is a uv project on Python 3.12 that depends on it by path; uv rebuilds it when Rust sources change (`cache-keys`). |
+| Sampled actions | `action::sample` returns `Sampled` (move before the clamp, look bins, buttons); `decode` is `sample(..).command()`. `Bot::last_action`. Same draws, so nothing changed. |
+| Rewards and done | Rewards accumulate per actor and are delivered with its next valid observation or with `done`, so the trainer gets whole transitions across dead time. Episodes are matches; a world restarts at once. |
+| Free-for-all | Not built: worlds stay 1v1 until the generator has more spawns. The plan is in `docs/bot-plan.md`, Known gaps. |
+| Sensor speed | `World::ray_origin` / `raycast_from`: level boxes sorted nearest-first from the eye with bounding spheres; a box is skipped when its sphere misses the ray, and the loop stops once no box can be nearer than the best hit. Ties keep the lowest box index, so results are bit-identical (`tests/raycast.rs`; every fixture's sensor digests unchanged in WASM). A generated-map observation went from 7.8 ms to 2.1 ms; the browser's bot duel tick from 6.6 ms to 2.3 ms. |
+| Throughput | 96 worlds, 24 threads: about 2,800 learner decisions/s (140 bot-seconds/s), the same from Python. |
+| Exact floats | `serde_json` now has `float_roundtrip` (replay and arena-env). Without it, parsing jittered tuning values could be off by one bit and the replay diverged at tick 1. Browser recordings were unaffected (JavaScript parses exactly). |
+| Windows notes | uv needs `--system-certs` here (TLS is intercepted), and uv's managed Python must be installed from a normal terminal: the app's sandbox virtualises `%APPDATA%`. |

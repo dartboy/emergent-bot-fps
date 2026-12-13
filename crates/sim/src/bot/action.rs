@@ -77,16 +77,53 @@ fn pick_bin(logits: &[f64], temperature: f64, rng: &mut Rng) -> usize {
     w.len() - 1
 }
 
-/// Decode and sample `logits` into the ten-float command (`InputState`
-/// order). None when any logit is non-finite: the decision is dropped.
-pub fn decode(logits: &[f32], temperature: f64, rng: &mut Rng) -> Option<[f32; INPUT_FLOATS]> {
+/// One sampled action: what the draws chose, before it becomes a command.
+/// A trainer needs this to score the action it took (PPO log-probabilities):
+///
+/// - move: `move_raw` ~ Normal(tanh(mean), (T · exp(clamp(log spread)))²)
+///   per axis, *before* the unit-disk clamp (the clamp is not invertible);
+/// - look: bin index ~ softmax(logits / T) per axis;
+/// - buttons: press ~ Bernoulli(sigmoid(logit / T)).
+///
+/// At T = 0 the move is the mean, bins are the argmax and buttons are
+/// `logit > 0`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sampled {
+    pub move_raw: [f64; 2],
+    pub look_bins: [u8; 2],
+    pub buttons: [bool; BUTTON_COUNT],
+}
+
+impl Sampled {
+    /// The ten-float command (`InputState` order).
+    pub fn command(&self) -> [f32; INPUT_FLOATS] {
+        let mut mv = self.move_raw;
+        let len = (mv[0] * mv[0] + mv[1] * mv[1]).sqrt();
+        if len > 1.0 {
+            mv[0] /= len;
+            mv[1] /= len;
+        }
+        let mut out = [0.0f32; INPUT_FLOATS];
+        out[0] = mv[0] as f32;
+        out[1] = mv[1] as f32;
+        out[2] = LOOK_BINS[self.look_bins[0] as usize] as f32;
+        out[3] = LOOK_BINS[self.look_bins[1] as usize] as f32;
+        for (k, &b) in self.buttons.iter().enumerate() {
+            out[4 + k] = b as u8 as f32;
+        }
+        out
+    }
+}
+
+/// Sample `logits` (see [`Sampled`]). None when any logit is non-finite:
+/// the decision is dropped.
+pub fn sample(logits: &[f32], temperature: f64, rng: &mut Rng) -> Option<Sampled> {
     assert!(logits.len() >= LOGITS_SIZE);
     if logits[..LOGITS_SIZE].iter().any(|x| !x.is_finite()) {
         return None;
     }
     let l = |i: usize| logits[i] as f64;
     let t = temperature.max(0.0);
-    let mut out = [0.0f32; INPUT_FLOATS];
 
     // Move: mean, plus spread noise when sampling (one Box-Muller pair).
     let mut mv = [tanh(l(MOVE_MEAN_AT)), tanh(l(MOVE_MEAN_AT + 1))];
@@ -100,30 +137,29 @@ pub fn decode(logits: &[f32], temperature: f64, rng: &mut Rng) -> Option<[f32; I
             mv[k] += t * spread * eps[k];
         }
     }
-    let len = (mv[0] * mv[0] + mv[1] * mv[1]).sqrt();
-    if len > 1.0 {
-        mv[0] /= len;
-        mv[1] /= len;
-    }
-    out[0] = mv[0] as f32;
-    out[1] = mv[1] as f32;
 
     // Look: one bin per axis.
     let bins = |at: usize| -> Vec<f64> { (at..at + LOOK_BIN_COUNT).map(l).collect() };
-    out[2] = LOOK_BINS[pick_bin(&bins(LOOK_X_AT), t, rng)] as f32;
-    out[3] = LOOK_BINS[pick_bin(&bins(LOOK_Y_AT), t, rng)] as f32;
+    let lx = pick_bin(&bins(LOOK_X_AT), t, rng) as u8;
+    let ly = pick_bin(&bins(LOOK_Y_AT), t, rng) as u8;
 
     // Buttons, held.
-    for k in 0..BUTTON_COUNT {
+    let mut buttons = [false; BUTTON_COUNT];
+    for (k, b) in buttons.iter_mut().enumerate() {
         let x = l(BUTTONS_AT + k);
-        let press = if t <= 0.0 {
-            x > 0.0
-        } else {
-            rng.randf() < sigmoid(x / t)
-        };
-        out[4 + k] = press as u8 as f32;
+        *b = if t <= 0.0 { x > 0.0 } else { rng.randf() < sigmoid(x / t) };
     }
-    Some(out)
+    Some(Sampled {
+        move_raw: mv,
+        look_bins: [lx, ly],
+        buttons,
+    })
+}
+
+/// Decode and sample `logits` into the ten-float command (`InputState`
+/// order). None when any logit is non-finite: the decision is dropped.
+pub fn decode(logits: &[f32], temperature: f64, rng: &mut Rng) -> Option<[f32; INPUT_FLOATS]> {
+    sample(logits, temperature, rng).map(|s| s.command())
 }
 
 /// Logits that decode, at temperature 0, to exactly this intent: move mean

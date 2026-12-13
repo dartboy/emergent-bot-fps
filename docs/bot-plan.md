@@ -301,7 +301,16 @@ Agreed with the user:
   - Imitation from recorded human play comes later, to make the bots more
     human-like. The trainer recording contract in `rebuild.md` is built then.
 
-**Throughput estimate (to measure):**
+**Throughput (measured 2026-12-13, step 5):** 96 worlds on 24 threads make
+about 2,800 learner decisions per second (140 bot-seconds of play per
+second), plus the scripted opponents' own observations: about 5,600
+observations per second in all. One observation on a generated map costs
+about 2.1 ms on one core after the sensor's box culling (7.8 ms before).
+12 threads give about 80 % of 24. At this rate 100 M learner decisions take
+about 10 hours before network time; in self-play both actors learn, which
+doubles the useful decisions per observation.
+
+**Original estimate:**
 
 - One observation is about 2 ms on one CPU core, so one core makes about
   500 decisions per second, roughly 25 bot-seconds of play per real second.
@@ -378,7 +387,11 @@ scope for now.
    code is identical on both targets. In the browser a decision tick costs
    about 8 ms (the sensor), the other two ticks under 0.1 ms.
 5. Environment crate and Python bindings: batched worlds, rewards, episode
-   setup, a free-for-all spawn plan.
+   setup, a free-for-all spawn plan. **Done 2026-12-13:** `crates/arena-env`
+   (contract in `rebuild.md`, "Training environment") and `trainer/` (uv,
+   Python 3.12, `scripts/smoke_env.py`). 1v1 only; the free-for-all spawn
+   plan is under Known gaps. Episodes the trainer records replay natively and
+   in WASM.
 6. Trainer: recurrent PPO against scripted and random opponents, ONNX export.
 7. Episode viewer in the client: saved training episodes opened with the
    file picker.
@@ -394,6 +407,17 @@ recording pipeline, the archive reader and behaviour cloning in the trainer.
   (`mapgen.rs`, `spawns: [SpawnPoint; 2]`). Free-for-all needs more spawn
   points and a rule for picking one on respawn (for example, the one farthest
   from any opponent), so this is a map-generator change.
+- **Free-for-all spawn plan** (written in step 5, not built):
+  - The generator places `2k` spawns (k ≥ 2) on the same symmetric layout as
+    today's pair, mirrored or rotated with the map, each on walkable floor
+    with clearance and not in line of sight of another spawn when possible.
+    That changes generated levels, so it is a `MAPGEN_VERSION` bump.
+  - `MapSpec::Generated` gains a player count; 1v1 keeps today's two spawns
+    so existing maps and recordings stay valid.
+  - Initial spawns: actor i takes spawn i in a seeded shuffle.
+  - Respawn: the spawn whose nearest living opponent is farthest away
+    (ties by index), never the one the actor died nearest to.
+  - `arena-env` then allows any `actors` count; slots stay world-major.
 - **The sim needs N-bot worlds.** Today the world assumes a player in actor 0
   and an opponent in actor 1. Step 3 made the opponent slot optionally
   external (`WorldConfig::opponent`), so 1v1 bot duels work. Free-for-all

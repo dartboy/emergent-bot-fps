@@ -1,0 +1,234 @@
+//! Run configuration of a [`crate::VecEnv`], read from JSON (the trainer's
+//! run config holds it under `env`). Every field has a default.
+
+use serde::{Deserialize, Serialize};
+use sim::bot::PolicySource;
+
+/// One actor slot of every world.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ActorSpec {
+    /// `external` (the trainer answers), `scripted` or `random` (in-sim).
+    pub policy: String,
+    /// Sampling temperature. Training uses 1 for the learner.
+    #[serde(default = "one")]
+    pub temperature: f64,
+}
+
+impl ActorSpec {
+    pub fn source(&self) -> Result<PolicySource, String> {
+        PolicySource::from_name(&self.policy)
+            .ok_or_else(|| format!("unknown policy {:?} (external, scripted, random)", self.policy))
+    }
+}
+
+/// Which map an episode is played on.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MapConfig {
+    /// Generated map seed; absent = a fresh random seed per episode.
+    #[serde(default)]
+    pub seed: Option<u64>,
+    /// Actor 0's side: `A`, `B` or `random` (per episode).
+    #[serde(default = "random_side")]
+    pub side: String,
+}
+
+impl Default for MapConfig {
+    fn default() -> Self {
+        MapConfig {
+            seed: None,
+            side: random_side(),
+        }
+    }
+}
+
+/// Feel-tuning jitter: each listed parameter is scaled by a factor drawn
+/// uniformly from `[1 - fraction, 1 + fraction]` per episode (then clamped
+/// to its range).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct JitterConfig {
+    #[serde(default)]
+    pub fraction: f64,
+    #[serde(default = "feel_params")]
+    pub params: Vec<String>,
+}
+
+impl Default for JitterConfig {
+    fn default() -> Self {
+        JitterConfig {
+            fraction: 0.0,
+            params: feel_params(),
+        }
+    }
+}
+
+/// "Small gameplay feel" values (docs/bot-plan.md, "How tuning changes
+/// affect a trained bot"). Values that change what an input means
+/// (`max_turn_rate`, heights, `traversal_hold_time`) are deliberately absent.
+pub fn feel_params() -> Vec<String> {
+    [
+        "walk_speed",
+        "sprint_speed",
+        "crouch_speed",
+        "ground_accel",
+        "jump_height",
+        "slide_boost",
+        "fire_rate_rpm",
+        "damage",
+        "reload_time",
+        "hip_spread",
+        "ads_spread",
+        "bloom_per_shot",
+        "recoil_pitch",
+        "recoil_yaw",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// Reward weights. Each event adds `weight × amount` to the actor's reward.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct RewardWeights {
+    /// Per opponent killed.
+    pub kill: f64,
+    /// Per own death.
+    pub death: f64,
+    /// Per hit point of damage dealt to an opponent.
+    pub damage_dealt: f64,
+    /// Per hit point of damage taken.
+    pub damage_taken: f64,
+    /// Per shot that hit an opponent.
+    pub hit: f64,
+    /// Per headshot (on top of `hit`).
+    pub headshot: f64,
+    /// Per shot fired.
+    pub shot: f64,
+    /// Per second alive.
+    pub alive: f64,
+    /// Per pickup collected.
+    pub pickup: f64,
+}
+
+impl RewardWeights {
+    /// "fragger": +1 per kill, a little per damage dealt (docs/bot-plan.md).
+    pub fn fragger() -> RewardWeights {
+        RewardWeights {
+            kill: 1.0,
+            damage_dealt: 0.005,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EnvConfig {
+    /// Worlds run side by side.
+    #[serde(default = "default_worlds")]
+    pub worlds: usize,
+    /// Root seed: every episode's world seed, map and jitter derive from it.
+    #[serde(default = "one_u64")]
+    pub seed: u64,
+    /// Match length; an episode is a match of several lives.
+    #[serde(default = "default_match_seconds")]
+    pub match_seconds: f64,
+    /// The actors of every world: today exactly two (1v1 on a generated map).
+    #[serde(default = "default_actors")]
+    pub actors: Vec<ActorSpec>,
+    #[serde(default)]
+    pub map: MapConfig,
+    /// Tuning overrides applied to every episode before jitter.
+    #[serde(default)]
+    pub tuning: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
+    pub jitter: JitterConfig,
+    #[serde(default = "RewardWeights::fragger")]
+    pub reward: RewardWeights,
+    /// Worker threads; 0 = one per logical CPU.
+    #[serde(default)]
+    pub threads: usize,
+}
+
+impl Default for EnvConfig {
+    fn default() -> Self {
+        serde_json::from_str("{}").unwrap()
+    }
+}
+
+impl EnvConfig {
+    pub fn from_json(s: &str) -> Result<EnvConfig, String> {
+        let c: EnvConfig = serde_json::from_str(s).map_err(|e| format!("env config: {e}"))?;
+        c.validate()?;
+        Ok(c)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.worlds == 0 {
+            return Err("env config: worlds must be at least 1".into());
+        }
+        if self.actors.len() != 2 {
+            return Err(format!(
+                "env config: {} actors, but worlds hold exactly 2 today (free-for-all needs more spawns; docs/bot-plan.md)",
+                self.actors.len()
+            ));
+        }
+        for a in &self.actors {
+            a.source()?;
+            if a.temperature.is_nan() || a.temperature < 0.0 {
+                return Err("env config: temperature must be >= 0".into());
+            }
+        }
+        if !matches!(self.map.side.as_str(), "A" | "B" | "random") {
+            return Err(format!("env config: side {:?} (A, B or random)", self.map.side));
+        }
+        if self.match_seconds.is_nan() || self.match_seconds <= 0.0 {
+            return Err("env config: match_seconds must be > 0".into());
+        }
+        if !(0.0..1.0).contains(&self.jitter.fraction) {
+            return Err("env config: jitter.fraction must be in [0, 1)".into());
+        }
+        for name in self.tuning.keys().chain(&self.jitter.params) {
+            if sim::Tuning::meta(name).is_none() {
+                return Err(format!("env config: unknown tuning parameter {name}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Match length in ticks, rounded up to whole decision periods.
+    pub fn match_ticks(&self) -> u64 {
+        let t = (self.match_seconds * sim::TICK_RATE as f64).ceil() as u64;
+        t.div_ceil(sim::bot::DECISION_EVERY) * sim::bot::DECISION_EVERY
+    }
+}
+
+fn one() -> f64 {
+    1.0
+}
+fn one_u64() -> u64 {
+    1
+}
+fn random_side() -> String {
+    "random".into()
+}
+fn default_worlds() -> usize {
+    16
+}
+fn default_match_seconds() -> f64 {
+    120.0
+}
+fn default_actors() -> Vec<ActorSpec> {
+    vec![
+        ActorSpec {
+            policy: "external".into(),
+            temperature: 1.0,
+        },
+        ActorSpec {
+            policy: "scripted".into(),
+            temperature: 0.0,
+        },
+    ]
+}

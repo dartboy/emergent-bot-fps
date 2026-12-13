@@ -208,13 +208,15 @@ impl VisionSensor {
             let pp = prev.iter().find(|q| q.id == id)?;
             (pp.alive && (now - pp.pos).length() < TELEPORT_DIST).then_some(pp.pos)
         };
+        // Every ray starts at the eye: order the level boxes once.
+        let origin = world.ray_origin(cam.eye);
         let (out_a, rest) = self.planes.split_at_mut(PLANE_BYTES);
         let (out_b, out_c) = rest.split_at_mut(PLANE_BYTES);
         for j in 0..SENSOR_SIZE {
             for i in 0..SENSOR_SIZE {
                 let o = (j * SENSOR_SIZE + i) * 4;
                 let dir = cam.ray(i, j, th);
-                let hit = world.raycast(cam.eye, dir, SENSOR_FAR, Some(actor as usize));
+                let hit = world.raycast_from(&origin, dir, SENSOR_FAR, Some(actor as usize));
                 let far = hit.map_or(SENSOR_FAR, |h| h.t);
                 // Pickups are sensor-only: nearer than the scene hit wins.
                 if let Some((t, n, k)) = world.raycast_pickups(cam.eye, dir, far) {

@@ -1,0 +1,445 @@
+//! One world of a [`crate::VecEnv`]: its matches (episodes), bots, rewards,
+//! statistics and optional recording.
+
+use crate::config::{EnvConfig, RewardWeights};
+use serde_json::{json, Value};
+use sim::bot::{step_world, Bot, BotConfig, PolicySource, DECISION_EVERY, LOGITS_SIZE, STATE_SIZE, VISION_SIZE};
+use sim::{ControllerSpec, EventKind, MapSpec, Side, Tuning, World, WorldConfig, INPUT_FLOATS};
+
+/// Per-actor episode statistics (also the training log's raw numbers).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct ActorStats {
+    pub reward: f64,
+    pub kills: u32,
+    pub deaths: u32,
+    pub damage_dealt: f64,
+    pub damage_taken: f64,
+    pub shots: u32,
+    pub hits: u32,
+    pub headshots: u32,
+    pub pickups: u32,
+    pub alive_ticks: u64,
+    pub decisions: u64,
+}
+
+/// A finished episode, for the trainer's log.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct EpisodeSummary {
+    pub world: usize,
+    pub episode: u64,
+    pub world_seed: u64,
+    pub level_id: String,
+    pub side: String,
+    pub ticks: u64,
+    pub actors: Vec<ActorStats>,
+}
+
+/// What one slot (actor) reports after a step. Mirrors the output arrays.
+pub struct SlotOut<'a> {
+    pub vision: &'a mut [f32],
+    pub state: &'a mut [f32],
+    pub valid: &'a mut u8,
+    pub first: &'a mut u8,
+    pub reward: &'a mut f32,
+    pub done: &'a mut u8,
+    pub acted: &'a mut u8,
+    pub act_move: &'a mut [f32],
+    pub act_look: &'a mut [i32],
+    pub act_buttons: &'a mut [u8],
+    pub diag: &'a mut [f32],
+}
+
+/// Floats of diagnostics per slot: the nearest opponent's chest relative to
+/// the actor's eye in its yaw frame (right, up, forward; metres) and 1 if
+/// that opponent is alive. Never a policy input (docs/bot-plan.md, "Memory").
+pub const DIAG_SIZE: usize = 4;
+
+/// splitmix64: derives independent episode seeds from the root seed.
+pub fn mix(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Uniform in [0, 1) from a seed.
+fn unit(seed: u64) -> f64 {
+    (mix(seed) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+pub struct Arena {
+    pub index: usize,
+    config: EnvConfig,
+    policies: Vec<(PolicySource, f64)>,
+    match_ticks: u64,
+    episode: u64,
+    world: World,
+    bots: Vec<Bot>,
+    map: MapSpec,
+    world_seed: u64,
+    commands: Vec<f32>,
+    /// Reward accumulated per actor since its last valid observation.
+    pending_reward: Vec<f64>,
+    stats: Vec<ActorStats>,
+    /// Record the next episode (with this metadata merged under `training`).
+    record_next: Option<Value>,
+    recording: Option<Recorder>,
+    pub finished: Vec<EpisodeSummary>,
+    pub recordings: Vec<(usize, u64, String)>,
+}
+
+struct Recorder {
+    meta: Value,
+    commands: Vec<Vec<f32>>,
+    hashes: Vec<String>,
+}
+
+impl Arena {
+    pub fn new(index: usize, config: &EnvConfig) -> Arena {
+        let policies = config
+            .actors
+            .iter()
+            .map(|a| (a.source().expect("validated"), a.temperature))
+            .collect();
+        let mut a = Arena {
+            index,
+            config: config.clone(),
+            policies,
+            match_ticks: config.match_ticks(),
+            episode: 0,
+            world: World::new(WorldConfig::default()),
+            bots: Vec::new(),
+            map: MapSpec::Arena,
+            world_seed: 0,
+            commands: Vec::new(),
+            pending_reward: vec![0.0; config.actors.len()],
+            stats: Vec::new(),
+            record_next: None,
+            recording: None,
+            finished: Vec::new(),
+            recordings: Vec::new(),
+        };
+        a.begin_episode();
+        a
+    }
+
+    pub fn actors(&self) -> usize {
+        self.policies.len()
+    }
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+    pub fn episode(&self) -> u64 {
+        self.episode
+    }
+    pub fn bots(&self) -> &[Bot] {
+        &self.bots
+    }
+
+    /// Record the next episode this world starts.
+    pub fn record_next(&mut self, meta: Value) {
+        self.record_next = Some(meta);
+    }
+
+    /// Change actor `actor`'s policy from the next episode on.
+    pub fn set_policy(&mut self, actor: usize, policy: PolicySource, temperature: f64) {
+        self.policies[actor] = (policy, temperature);
+    }
+
+    /// Seeds of episode `episode` of this world.
+    fn episode_seed(&self, salt: u64) -> u64 {
+        mix(mix(mix(self.config.seed) ^ self.index as u64) ^ self.episode) ^ mix(salt)
+    }
+
+    fn begin_episode(&mut self) {
+        let c = &self.config;
+        // Below 2^53 so the recording's JSON seed is exact in JavaScript too.
+        self.world_seed = self.episode_seed(1) & ((1 << 53) - 1);
+        let map_seed = c.map.seed.unwrap_or_else(|| self.episode_seed(2));
+        let side = match c.map.side.as_str() {
+            "A" => Side::A,
+            "B" => Side::B,
+            _ if unit(self.episode_seed(3)) < 0.5 => Side::A,
+            _ => Side::B,
+        };
+        self.map = MapSpec::Generated {
+            map_seed,
+            player_side: side,
+        };
+        let mut tuning = Tuning::default();
+        for (k, v) in &c.tuning {
+            tuning.set(k, *v);
+        }
+        if c.jitter.fraction > 0.0 {
+            for (i, name) in c.jitter.params.iter().enumerate() {
+                let f = 1.0 + c.jitter.fraction * (2.0 * unit(self.episode_seed(100 + i as u64)) - 1.0);
+                let v = tuning.get(name).expect("validated");
+                tuning.set(name, v * f);
+            }
+        }
+        self.world = World::new(WorldConfig {
+            seed: self.world_seed,
+            tuning,
+            map: self.map,
+            opponent: ControllerSpec::External,
+            ..Default::default()
+        });
+        let n = self.world.pawns().len();
+        debug_assert_eq!(n, self.policies.len());
+        self.bots = self
+            .policies
+            .iter()
+            .enumerate()
+            .map(|(a, &(policy, temperature))| {
+                Bot::new(
+                    self.world_seed,
+                    a as u32,
+                    BotConfig {
+                        policy,
+                        temperature,
+                        reaction_delay: 0,
+                    },
+                )
+            })
+            .collect();
+        self.commands = vec![0.0; n * INPUT_FLOATS];
+        self.pending_reward.iter_mut().for_each(|r| *r = 0.0);
+        self.stats = vec![ActorStats::default(); n];
+        self.recording = self.record_next.take().map(|meta| Recorder {
+            meta,
+            commands: Vec::new(),
+            hashes: Vec::new(),
+        });
+    }
+
+    fn reward_tick(&mut self) {
+        let w: &RewardWeights = &self.config.reward;
+        let n = self.stats.len();
+        let mut r = vec![0.0f64; n];
+        for e in self.world.events() {
+            let a = e.actor as usize;
+            if a >= n {
+                continue;
+            }
+            let s = &mut self.stats[a];
+            match e.kind {
+                EventKind::Hit {
+                    victim,
+                    damage,
+                    headshot,
+                    killed,
+                } if victim != e.actor => {
+                    s.hits += 1;
+                    s.damage_dealt += damage;
+                    r[a] += w.hit + w.damage_dealt * damage;
+                    if headshot {
+                        s.headshots += 1;
+                        r[a] += w.headshot;
+                    }
+                    if killed {
+                        s.kills += 1;
+                        r[a] += w.kill;
+                    }
+                }
+                EventKind::Damaged { amount, .. } => {
+                    s.damage_taken += amount;
+                    r[a] += w.damage_taken * amount;
+                }
+                EventKind::Died { .. } => {
+                    s.deaths += 1;
+                    r[a] += w.death;
+                }
+                EventKind::Fired { .. } => {
+                    s.shots += 1;
+                    r[a] += w.shot;
+                }
+                EventKind::PickedUp { .. } => {
+                    s.pickups += 1;
+                    r[a] += w.pickup;
+                }
+                _ => {}
+            }
+        }
+        for (a, ra) in r.iter_mut().enumerate() {
+            if !self.world.pawn(a as u32).dead {
+                self.stats[a].alive_ticks += 1;
+                *ra += w.alive * sim::DT;
+            }
+            self.stats[a].reward += *ra;
+            self.pending_reward[a] += *ra;
+        }
+    }
+
+    /// Submit the logits of external actors that were waiting, run one
+    /// decision period (three ticks), roll over to a new episode when the
+    /// match ends, and capture. `logits`: `LOGITS_SIZE` floats per actor
+    /// (rows of actors that are not waiting are ignored).
+    pub fn step(&mut self, logits: &[f32], out: &mut [SlotOut]) {
+        let n = self.actors();
+        for (a, o) in out.iter_mut().enumerate().take(n) {
+            *o.acted = 0;
+            let b = &mut self.bots[a];
+            if b.config.policy != PolicySource::External {
+                continue;
+            }
+            if let Some(t) = b.awaiting() {
+                if b.submit(t, &logits[a * LOGITS_SIZE..(a + 1) * LOGITS_SIZE]) {
+                    let s = b.last_action().expect("accepted");
+                    *o.acted = 1;
+                    o.act_move[0] = s.move_raw[0] as f32;
+                    o.act_move[1] = s.move_raw[1] as f32;
+                    o.act_look[0] = s.look_bins[0] as i32;
+                    o.act_look[1] = s.look_bins[1] as i32;
+                    for (k, &p) in s.buttons.iter().enumerate() {
+                        o.act_buttons[k] = p as u8;
+                    }
+                }
+            }
+        }
+        let mut done = false;
+        for k in 0..DECISION_EVERY {
+            if k > 0 {
+                for b in self.bots.iter_mut() {
+                    b.capture(&self.world);
+                }
+            }
+            self.commands.fill(0.0);
+            step_world(&mut self.world, &mut self.bots, &mut self.commands);
+            self.reward_tick();
+            if let Some(r) = &mut self.recording {
+                r.commands.push(self.commands.clone());
+                r.hashes.push(format!("{:016x}", self.world.state_hash()));
+            }
+            if self.world.tick() >= self.match_ticks {
+                done = true;
+                break;
+            }
+        }
+        // Rewards left over at the end of a match are delivered with `done`.
+        let final_rewards: Vec<f64> = if done {
+            let r = self.pending_reward.clone();
+            self.finish_episode();
+            r
+        } else {
+            vec![0.0; n]
+        };
+        self.capture(out, done, &final_rewards);
+    }
+
+    /// Capture every bot at the current (decision) tick and write the outputs.
+    pub fn capture(&mut self, out: &mut [SlotOut], done: bool, final_rewards: &[f64]) {
+        let n = self.actors();
+        for a in 0..n {
+            let captured = self.bots[a].capture(&self.world);
+            let o = &mut out[a];
+            *o.done = done as u8;
+            let external = self.bots[a].config.policy == PolicySource::External;
+            let valid = captured && external;
+            *o.valid = valid as u8;
+            let b = &self.bots[a];
+            *o.first = (valid && b.first_of_life()) as u8;
+            let mut reward = if done { final_rewards[a] } else { 0.0 };
+            if valid {
+                reward += self.pending_reward[a];
+                self.pending_reward[a] = 0.0;
+                o.vision.copy_from_slice(b.vision());
+                o.state.copy_from_slice(b.state());
+            }
+            *o.reward = reward as f32;
+            self.diag(a, o.diag);
+        }
+    }
+
+    fn diag(&self, a: usize, out: &mut [f32]) {
+        let me = self.world.pawn(a as u32);
+        let eye = me.eye_position();
+        let (right, fwd) = sim::bot::senses::yaw_axes(me.yaw);
+        let mut best: Option<(f64, [f32; DIAG_SIZE])> = None;
+        for p in self.world.pawns() {
+            if p.id == a as u32 {
+                continue;
+            }
+            let chest = p.position() + sim::Vec3::new(0.0, 0.68 * p.height(), 0.0);
+            let d = chest - eye;
+            let dist = d.length();
+            if best.is_none_or(|(b, _)| dist < b) {
+                best = Some((
+                    dist,
+                    [d.dot(right) as f32, d.y as f32, d.dot(fwd) as f32, (!p.dead) as u8 as f32],
+                ));
+            }
+        }
+        out.copy_from_slice(&best.map_or([0.0; DIAG_SIZE], |b| b.1));
+    }
+
+    fn finish_episode(&mut self) {
+        let level_id = self.world.level().id.clone();
+        let side = match self.map {
+            MapSpec::Generated { player_side, .. } => format!("{player_side:?}"),
+            MapSpec::Arena => "arena".into(),
+        };
+        for (s, b) in self.stats.iter_mut().zip(&self.bots) {
+            s.decisions = b.decisions();
+        }
+        self.finished.push(EpisodeSummary {
+            world: self.index,
+            episode: self.episode,
+            world_seed: self.world_seed,
+            level_id,
+            side,
+            ticks: self.world.tick(),
+            actors: self.stats.clone(),
+        });
+        if let Some(r) = self.recording.take() {
+            let text = self.recording_json(r);
+            self.recordings.push((self.index, self.episode, text));
+        }
+        self.episode += 1;
+        self.begin_episode();
+    }
+
+    /// An `fps-recording-v1` file of the finished episode: every actor's
+    /// command per tick, so the client and `replay verify` replay it with
+    /// no policy. In-sim bots are listed under `bots` (verify re-runs them);
+    /// `agents` lists every actor's policy source.
+    fn recording_json(&self, r: Recorder) -> String {
+        let ticks = r.commands.len();
+        let agents: Vec<Value> = self
+            .bots
+            .iter()
+            .map(|b| json!({"actor": b.actor, "policy": b.config.policy.name(), "temperature": b.config.temperature}))
+            .collect();
+        let bots: Vec<Value> = self
+            .bots
+            .iter()
+            .filter(|b| b.config.policy != PolicySource::External)
+            .map(|b| {
+                json!({"actor": b.actor, "policy": b.config.policy.name(), "temperature": b.config.temperature, "reaction_ticks": 0})
+            })
+            .collect();
+        let v = json!({
+            "format": "fps-recording-v1",
+            "sim_version": sim::SIM_VERSION,
+            "mapgen_version": sim::MAPGEN_VERSION,
+            "policy_contract": sim::bot::POLICY_CONTRACT,
+            "level_id": self.world.level().id,
+            "map": serde_json::from_str::<Value>(&self.map.to_json()).unwrap(),
+            "opponent": ControllerSpec::External.name(),
+            "bots": bots,
+            "agents": agents,
+            "seed": self.world_seed,
+            "actors": self.world.pawns().len(),
+            "tuning": serde_json::from_str::<Value>(&self.world.tuning().to_json()).unwrap(),
+            "commands": r.commands,
+            "assist": vec![[0.0f32; 2]; ticks],
+            "hashes": r.hashes,
+            "episode": {"world": self.index, "episode": self.episode, "stats": self.stats},
+            "training": r.meta,
+        });
+        v.to_string()
+    }
+}
+
+/// Sizes of one slot's outputs (floats or elements).
+pub const SLOT_VISION: usize = VISION_SIZE;
+pub const SLOT_STATE: usize = STATE_SIZE;

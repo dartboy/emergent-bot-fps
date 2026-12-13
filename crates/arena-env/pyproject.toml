@@ -1,0 +1,29 @@
+# The arena_env Python package: the Rust environment (feature "python") plus
+# a thin numpy wrapper in python/arena_env. Built by maturin; the trainer
+# (trainer/pyproject.toml) depends on it by path.
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "arena-env"
+version = "0.1.0"
+description = "Headless batched training environment for the fps-rust bots"
+requires-python = ">=3.10"
+dependencies = ["numpy>=2"]
+
+[tool.maturin]
+features = ["python"]
+python-source = "python"
+module-name = "arena_env._native"
+profile = "release"
+
+[tool.uv]
+# Rebuild when the Rust sources change (uv caches built path packages).
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "Cargo.toml" },
+  { file = "src/**/*.rs" },
+  { file = "../sim/src/**/*.rs" },
+  { file = "../sim/Cargo.toml" },
+]

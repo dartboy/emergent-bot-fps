@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sim", "crates/replay", "crates/browser"]
+members = ["crates/sim", "crates/replay", "crates/browser", "crates/arena-env"]
 
 [workspace.package]
 edition = "2021"
@@ -13,4 +13,6 @@ debug = 1
 # The bot tests run whole matches with the vision sensor; an unoptimised sim
 # makes them minutes long. Debug assertions and overflow checks stay on.
 [profile.dev.package.sim]
+opt-level = 2
+[profile.dev.package.arena-env]
 opt-level = 2

@@ -1,0 +1,24 @@
+# The training program (docs/bot-plan.md, "The training program"): a separate,
+# headless Python process that drives the Rust environment (crates/arena-env)
+# and, from step 6, trains the network on the GPU with PyTorch.
+#
+#   uv sync                                   # create .venv, build arena-env
+#   uv run python scripts/smoke_env.py        # environment smoke test + throughput
+#
+# After changing Rust code uv rebuilds arena-env on the next `uv sync` or
+# `uv run` (see cache-keys in crates/arena-env/pyproject.toml).
+[project]
+name = "fps-trainer"
+version = "0.1.0"
+description = "Headless bot trainer for fps-rust"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "arena-env",
+  "numpy>=2",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+arena-env = { path = "../crates/arena-env" }

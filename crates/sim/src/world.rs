@@ -715,6 +715,71 @@ impl World {
             .any(|b| ray_obb(from, dir, len, b).is_some())
     }
 
+    /// Level boxes ordered for many rays from one origin (the vision
+    /// sensor's eye): see [`World::raycast_from`].
+    pub fn ray_origin(&self, from: Vec3) -> RayOrigin {
+        let mut order: Vec<OrderedBox> = self
+            .level
+            .boxes
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                // Bounding sphere, slightly inflated so the culling below is
+                // conservative under rounding.
+                let r = b.half.length() + CULL_MARGIN;
+                let c = b.center;
+                OrderedBox {
+                    near: (c - from).length() - r - CULL_MARGIN,
+                    index: i,
+                    center: c,
+                    radius: r,
+                }
+            })
+            .collect();
+        order.sort_by(|a, b| a.near.total_cmp(&b.near).then(a.index.cmp(&b.index)));
+        RayOrigin { from, order }
+    }
+
+    /// Exactly [`World::raycast`] from `origin.from` with a unit `dir`, but
+    /// faster for many rays: boxes are visited nearest-first and skipped when
+    /// their bounding sphere misses the ray or cannot be nearer than the best
+    /// hit. Ties keep the lowest box index, as the level-order scan does, so
+    /// the result is bit-identical.
+    pub fn raycast_from(
+        &self,
+        origin: &RayOrigin,
+        dir: Vec3,
+        max_t: f64,
+        exclude: Option<usize>,
+    ) -> Option<RayResult> {
+        let from = origin.from;
+        let mut best: Option<(RayResult, usize)> = None;
+        for ob in &origin.order {
+            if ob.near > max_t || best.is_some_and(|(b, _)| ob.near > b.t) {
+                break;
+            }
+            let oc = ob.center - from;
+            let tca = oc.dot(dir);
+            if tca + ob.radius < 0.0 || oc.dot(oc) - tca * tca > ob.radius * ob.radius + CULL_MARGIN {
+                continue;
+            }
+            let b = &self.level.boxes[ob.index];
+            if let Some(h) = ray_obb(from, dir, max_t, b) {
+                if best.is_none_or(|(r, i)| h.t < r.t || (h.t == r.t && ob.index < i)) {
+                    best = Some((
+                        RayResult {
+                            t: h.t,
+                            normal: h.normal,
+                            target: RayTarget::World(b.id),
+                        },
+                        ob.index,
+                    ));
+                }
+            }
+        }
+        self.raycast_pawns(from, dir, max_t, exclude, best.map(|b| b.0))
+    }
+
     /// Closest hit against level boxes and live pawns' hitboxes (never
     /// movement capsules). `exclude` skips one pawn (the shooter).
     pub fn raycast(
@@ -739,6 +804,23 @@ impl World {
                 });
             }
         }
+        self.raycast_pawns(from, dir, max_t, exclude, best)
+    }
+
+    /// The pawn part of a raycast: live pawns' hitboxes nearer than `best`.
+    fn raycast_pawns(
+        &self,
+        from: Vec3,
+        dir: Vec3,
+        max_t: f64,
+        exclude: Option<usize>,
+        mut best: Option<RayResult>,
+    ) -> Option<RayResult> {
+        let mut consider = |r: RayResult| {
+            if best.is_none_or(|b| r.t < b.t) {
+                best = Some(r);
+            }
+        };
         for (j, p) in self.pawns.iter().enumerate() {
             if Some(j) == exclude || p.dead {
                 continue;
@@ -809,6 +891,26 @@ impl World {
 pub enum RayTarget {
     World(u32),
     Pawn { actor: u32, head: bool },
+}
+
+/// Absolute slack (metres) that keeps ray culling conservative.
+const CULL_MARGIN: f64 = 1e-6;
+
+#[derive(Clone, Copy, Debug)]
+struct OrderedBox {
+    /// Lower bound of any hit distance on the box from the origin.
+    near: f64,
+    index: usize,
+    center: Vec3,
+    radius: f64,
+}
+
+/// Level boxes sorted nearest-first from one ray origin
+/// (`World::ray_origin`).
+#[derive(Clone, Debug)]
+pub struct RayOrigin {
+    from: Vec3,
+    order: Vec<OrderedBox>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

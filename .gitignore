@@ -4,3 +4,6 @@ dist/
 client/src/wasm/pkg/
 *.log
 recordings/
+trainer/.venv/
+trainer/runs/
+__pycache__/

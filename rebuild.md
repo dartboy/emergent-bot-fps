@@ -26,6 +26,8 @@ The Rust simulation WASM and ONNX Runtime WASM are independent binaries. The for
 | crates/vision | Software rasterizer and packing tests, reading scene data from sim |
 | crates/browser | wasm-bindgen adapter using sim and vision |
 | crates/replay | Small native runner for input traces, checkpoint comparisons and timing |
+| crates/arena-env | Headless batched training environment (Rust) and its Python package `arena_env` (PyO3 + numpy, built by maturin) |
+| trainer | The training program: a uv project (Python 3.12) that depends on `arena_env` |
 | client/src | TypeScript shell, WebGL renderer, inputs, recorder, UI and inference worker |
 | fixtures | Versioned parity recordings, sensor scenes, example manifest and tiny ONNX integration fixture |
 
@@ -276,9 +278,20 @@ Every bot has a policy source, switchable per actor at runtime: **scripted** (re
 
 ### Implementation
 
-`crates/sim/src/bot` (`sim::bot`), shared by every target: `features` (state vector and vision decode; `STATE_FEATURES` holds each feature's name, unit, divisor and clip), `senses` (hearing and damage direction), `action` (look bins, decode and sampling), `policy` (scripted and random) and `Bot`, which owns one actor's sensor, senses, sampler (stream `Policy`) and schedule. A bot drives an actor whose world controller is `External`; `WorldConfig::opponent` makes the opponent slot external. Per tick: `Bot::capture` (and `submit` for a model), then `bot::step_world`. Colliding (state 12) is wall contact. A `PolicySource::External` bot reports `first_of_life` on the first capture after a reset so the model zeroes its memory.
+`crates/sim/src/bot` (`sim::bot`), shared by every target: `features` (state vector and vision decode; `STATE_FEATURES` holds each feature's name, unit, divisor and clip), `senses` (hearing and damage direction), `action` (look bins, decode and sampling), `policy` (scripted and random) and `Bot`, which owns one actor's sensor, senses, sampler (stream `Policy`) and schedule. A bot drives an actor whose world controller is `External`; `WorldConfig::opponent` makes the opponent slot external. Per tick: `Bot::capture` (and `submit` for a model), then `bot::step_world`. `Bot::last_action` is the latest sampled action (`action::Sampled`). Colliding (state 12) is wall contact. A `PolicySource::External` bot reports `first_of_life` on the first capture after a reset so the model zeroes its memory.
 
 Browser adapter: `Sim.bot_add(actor, policy, temperature, reaction_ticks)` on an external actor, `bot_remove`, `bot_set_policy`, `bot_configure`, `bot_info` (JSON) and `bot_submit` for an external policy. `step` captures and overwrites bot actors' command slots (their assist is zeroed) and calls `after_step`. `commands_ptr/len` hold the commands actually stepped, `bot_planes_ptr`, `bot_vision_ptr` and `bot_state_ptr` the latest capture. Snapshots and respawns reset bots. Recordings with bots store every actor's command row, `opponent: "external"` and `bots: [{actor, policy, temperature, reaction_ticks}]`; `replay verify` and `parity.mjs` re-run the bots and require identical commands.
+
+## Training environment
+
+`crates/arena-env` (`arena_env` in Python). A `VecEnv` runs `worlds` independent 1v1 matches on generated maps on a thread pool. Every world has the same two actor slots (`actors`: policy `external`, `scripted` or `random`, and a temperature); slot `s = world × 2 + actor`. Everything derives from the root `seed` and is identical whatever the thread count.
+
+- **Episodes are matches** of `match_seconds` (rounded up to whole decision periods). Each episode draws a world seed (below 2^53), a map seed (unless `map.seed` is fixed) and a side (`map.side`: `A`, `B` or `random`), applies `tuning` overrides, then jitters each `jitter.params` value by a factor uniform in `[1 − fraction, 1 + fraction]` (default list: speeds, jump height, slide boost, fire rate, damage, reload time, spread, bloom, recoil; never values that change what an input means). A world whose match ends reports `done` and starts its next episode in the same step.
+- **A step is one decision period** (three ticks). Logits of slots that were `valid` after the previous step are submitted and sampled, three ticks run, then every bot captures. Outputs, slot-major: `vision` f32 `[S,10,96,96]` and `state` f32 `[S,52]` (valid rows only), `valid` (external and alive: answer it next step), `first` (first observation of a life: zero the GRU state), `reward` (earned since the slot's previous valid observation, delivered with the next valid observation or with `done`), `done`, `acted`, the sampled action (`act_move` f32 `[S,2]` before the unit-disk clamp, `act_look` i32 `[S,2]` bins, `act_buttons` u8 `[S,6]`) and `diag` f32 `[S,4]` (nearest opponent's chest from the eye in the yaw frame: right, up, forward, and alive; diagnostics only, never a policy input).
+- **Scoring an action** (PPO): with temperature T, move ~ Normal(tanh(mean), (T · exp(clamp(log spread, −5, 0.5)))²) per axis before the clamp; each look axis ~ softmax(logits / T); each button ~ Bernoulli(sigmoid(logit / T)). `action::Sampled` in `sim::bot` is the reference.
+- **Rewards**: per actor, weights on kill, death, damage dealt and taken (per hit point), hit, headshot, shot fired, second alive and pickup. Default "fragger": kill 1, damage dealt 0.005.
+- **Logs and recordings**: `take_episodes` gives per-actor stats per finished match. `record_next(world, meta)` records that world's next episode as an `fps-recording-v1` file: every actor's command per tick, `opponent: "external"`, `bots` (the in-sim actors, which `replay verify` re-runs), `agents` (every actor's policy source), the full tuning, `mapgen_version`, `policy_contract`, the episode's stats and `meta` under `training`.
+- **Python**: `ArenaEnv(config)` allocates the output arrays once; Rust writes into them with the GIL released, so `reset` and `step` return the same arrays every call. `spec` holds the contract numbers and look bins for the run manifest.
 
 ## Backend and verification
 

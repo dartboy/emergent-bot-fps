@@ -1,0 +1,22 @@
+[package]
+name = "arena-env"
+description = "Headless batched training environment: many worlds, bots, rewards, episodes; Python bindings"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+name = "arena_env"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The Python extension module (built by maturin; see pyproject.toml).
+python = ["dep:pyo3", "dep:numpy"]
+
+[dependencies]
+sim = { path = "../sim" }
+rayon = "1.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+pyo3 = { version = "0.30", features = ["abi3-py310"], optional = true }
+numpy = { version = "0.30", optional = true }

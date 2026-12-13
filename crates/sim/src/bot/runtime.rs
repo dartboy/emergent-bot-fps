@@ -14,7 +14,7 @@
 //!
 //! [`step_world`] does 2–3 for every bot in a world.
 
-use super::action::decode;
+use super::action::{sample, Sampled};
 use super::features::{build_state, decode_vision, PrevObs};
 use super::policy::{random_logits, scripted_logits};
 use super::senses::Senses;
@@ -100,6 +100,8 @@ pub struct Bot {
     vision: Vec<f32>,
     state: [f32; STATE_SIZE],
     logits: [f32; LOGITS_SIZE],
+    /// The action sampled for the latest accepted decision.
+    last_action: Option<Sampled>,
     decisions: u64,
     dropped: u64,
 }
@@ -123,6 +125,7 @@ impl Bot {
             vision: vec![0.0; VISION_SIZE],
             state: [0.0; STATE_SIZE],
             logits: [0.0; LOGITS_SIZE],
+            last_action: None,
             decisions: 0,
             dropped: 0,
         }
@@ -192,10 +195,12 @@ impl Bot {
             return false;
         }
         self.awaiting = None;
-        let Some(command) = decode(logits, self.config.temperature, &mut self.sampler) else {
+        let Some(action) = sample(logits, self.config.temperature, &mut self.sampler) else {
             self.dropped += 1;
             return false;
         };
+        let command = action.command();
+        self.last_action = Some(action);
         self.decisions += 1;
         self.pending.push(Decision {
             capture: capture_tick,
@@ -264,6 +269,11 @@ impl Bot {
     }
     pub fn senses(&self) -> &Senses {
         &self.senses
+    }
+    /// The action sampled for the latest accepted decision (what a trainer
+    /// scores; see `action::Sampled`).
+    pub fn last_action(&self) -> Option<&Sampled> {
+        self.last_action.as_ref()
     }
     /// Accepted decisions so far.
     pub fn decisions(&self) -> u64 {
