@@ -9,10 +9,11 @@ import { Hud } from "./hud";
 import { Input, LookTuning } from "./input";
 import { DEG, Vec3, add, applyBasis, clamp, compose, lerp, lerpAngle, mat4, perspective, viewFromBasis, yawPitchBasis } from "./math";
 import { LiveAdjust, buildTargets } from "./liveadjust";
+import { MapChoice, describeMap, randomSeed, resolveMap } from "./maps";
 import { Menus } from "./menus";
 import { Renderer } from "./renderer";
-import { onSettingsChanged, settings } from "./settings";
-import { EV, FLAG, P, PK, SimHost } from "./sim";
+import { onSettingsChanged, setSetting, settings } from "./settings";
+import { ARENA_MAP, EV, FLAG, MapSpec, P, PK, SimHost } from "./sim";
 import { Viewmodel } from "./viewmodel";
 
 const DT = 1 / 60;
@@ -26,6 +27,8 @@ interface Recording {
   format: "fps-recording-v1";
   sim_version: string;
   level_id: string;
+  /** The map the world was built on (absent in older recordings = arena). */
+  map: MapSpec;
   seed: number;
   actors: number;
   tuning: Record<string, number>;
@@ -73,8 +76,8 @@ async function main() {
   let rawMouseActive = false;
   const cmd = new Float32Array(10);
   const assistOut = new Float32Array(2);
-  const commands = new Float32Array(host.actors * 10);
-  const assists = new Float32Array(host.actors * 2);
+  let commands = new Float32Array(host.actors * 10);
+  let assists = new Float32Array(host.actors * 2);
   let lastAssist = { target: false, strength: 0, slowdown: 1 };
   /** Copy of the latest packed pawn records (views die on memory growth). */
   let pawns = new Float32Array(host.pawns());
@@ -83,7 +86,10 @@ async function main() {
     pawns = new Float32Array(host.pawns());
     pickups = new Float32Array(host.pickups());
   };
-  const boxes = new Float32Array(host.boxes());
+  let boxes = new Float32Array(host.boxes());
+  /** The map the current world was built on (Random side already resolved). */
+  let mapSpec: MapSpec = ARENA_MAP;
+  let levelInfo = host.levelInfo();
 
   const lookTuning = (): LookTuning => ({
     max_turn_rate: tun.max_turn_rate,
@@ -140,6 +146,17 @@ async function main() {
       },
       stateHash: () => `tick ${host.sim.tick()} · ${host.sim.state_hash()}`,
       toast: (t) => hud.showToast(t),
+      newMap: () => {
+        if (mapLocked()) return hud.showToast(mapLocked()!);
+        applyMap({ mode: "procedural", seed: randomSeed().toString(), side: settings.map_side as MapChoice["side"] });
+        resume();
+      },
+      applyMap: (c) => {
+        if (mapLocked()) return hud.showToast(mapLocked()!);
+        applyMap(c);
+      },
+      currentMap: () => describeMap(levelInfo),
+      mapLocked: () => mapLocked(),
     },
     host.tuningMeta,
     live.targets,
@@ -149,6 +166,38 @@ async function main() {
     if (settings.show_bot_vision && !vision.visible) host.sim.vision_reset();
     vision.visible = settings.show_bot_vision;
   });
+
+  // ---- rounds and maps
+  function mapLocked() {
+    return recording ? "Recording: map changes are locked" : null;
+  }
+
+  /** Fresh world on `spec` (keeps the current tuning): respawns everyone and resets pickups. */
+  function startRound(spec: MapSpec) {
+    host.reset(seed, host.sim.tuning_json(), spec);
+    mapSpec = spec;
+    levelInfo = host.levelInfo();
+    commands = new Float32Array(host.actors * 10);
+    assists = new Float32Array(host.actors * 2);
+    host.sim.assist_reset();
+    host.sim.vision_reset();
+    refreshPawns();
+    refreshTuning();
+    rebuildLevel();
+    fx.clear();
+    cam.reset();
+    acc = 0;
+  }
+
+  /** Persist a Settings map choice, then start a round on it. */
+  function applyMap(c: MapChoice) {
+    const spec = resolveMap(c);
+    setSetting("map_mode", c.mode);
+    setSetting("map_side", c.side);
+    if (spec.kind === "generated") setSetting("map_seed", spec.map_seed);
+    startRound(spec);
+    hud.showToast(describeMap(levelInfo), 3);
+  }
 
   function pause(mode: "paused" | "dev" = "paused") {
     if (menus.mode === "playing") {
@@ -271,16 +320,14 @@ async function main() {
           .catch(() => download(json));
       } else download(json);
     } else {
-      // Recordings start from a fresh world so the native replay tool can rerun them.
-      host.reset(seed, host.sim.tuning_json());
-      host.sim.assist_reset();
-      refreshPawns();
-      fx.clear();
-      cam.reset();
+      // Recordings start from a fresh world on the current map so the native
+      // replay tool can rerun them.
+      startRound(mapSpec);
       recording = {
         format: "fps-recording-v1",
         sim_version: host.layout.sim_version,
-        level_id: host.layout.level_id,
+        level_id: levelInfo.level_id,
+        map: mapSpec,
         seed: Number(seed),
         actors: host.actors,
         tuning: JSON.parse(host.sim.tuning_json()),
@@ -361,9 +408,11 @@ async function main() {
     }
   }
 
-  // ---- static level meshes
-  const levelModels = [] as { model: Float32Array; color: number[] }[];
-  {
+  // ---- static level meshes (rebuilt when a round starts on another map)
+  let levelModels = [] as { model: Float32Array; color: number[] }[];
+  function rebuildLevel() {
+    boxes = new Float32Array(host.boxes());
+    levelModels = [];
     const bs = host.layout.box.stride;
     const palette = [
       [0.56, 0.6, 0.55], // floor
@@ -376,6 +425,12 @@ async function main() {
       const h = v(6);
       levelModels.push({ model: compose(mat4(), v(9), v(12), v(15), [h[0] * 2, h[1] * 2, h[2] * 2], v(3)), color: palette[kind] ?? palette[1] });
     }
+  }
+  rebuildLevel();
+  // Start in the persisted mode: a reload restores the last procedural map.
+  if (settings.map_mode === "procedural") {
+    applyMap({ mode: "procedural", seed: settings.map_seed, side: settings.map_side as MapChoice["side"] });
+    menus.show(menus.mode);
   }
 
   const view = mat4(), proj = mat4(), vmProj = mat4(), ident = mat4(), tmp = mat4();
@@ -565,6 +620,10 @@ async function main() {
     toggleRecord,
     resume,
     pause,
+    get map() {
+      return { spec: mapSpec, info: levelInfo };
+    },
+    startRound,
   };
   document.getElementById("loading")!.remove();
 }

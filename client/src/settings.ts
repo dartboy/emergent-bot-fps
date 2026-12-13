@@ -27,6 +27,12 @@ export const DEFAULTS = {
   live_slot_b: "",
   /** Developer view of the bot vision sensor. */
   show_bot_vision: false,
+  /** "playground" (arena_v1) or "procedural" (generated from map_seed). */
+  map_mode: "playground",
+  /** Last procedural map seed, as a decimal string ("" = none yet). */
+  map_seed: "",
+  /** Player side on procedural maps: "A", "B" or "Random". */
+  map_side: "A",
 };
 
 export type Settings = typeof DEFAULTS;

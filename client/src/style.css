@@ -64,3 +64,12 @@ button.primary { background: #3a6fd8; border-color: #5b8af0; font-weight: 700; }
 .bind-row .bind.empty { opacity: 0.5; }
 .bind-row .bind.listening { background: #3a6fd8; border-color: #8fb0ff; }
 .bind-row .clear { padding: 4px 0; opacity: 0.7; }
+.map-group { border-top: 1px solid #334; margin-top: 12px; padding-top: 8px; }
+.map-group h3 { margin: 0 0 6px; font-size: 15px; }
+.map-group .row { grid-template-columns: 1fr 300px; }
+.map-group .row:has(.seed) { grid-template-columns: 1fr 222px 70px; }
+.map-group .row > select, .map-group .seed { width: 100%; box-sizing: border-box; }
+.map-group .seed.bad { border-color: #e05050; }
+.map-group .sub { margin: 4px 0 0; font-size: 12px; overflow-wrap: anywhere; }
+.map-group .sub.locked { color: #ffb04a; opacity: 1; }
+.panel .map-line { margin: -4px 0 8px; font-size: 12px; overflow-wrap: anywhere; }

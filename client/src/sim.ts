@@ -20,6 +20,22 @@ export interface Layout {
   rng: string;
 }
 
+/** Which map a world is built on, as `Sim.with_map` takes it (seed as a decimal string). */
+export type MapSpec = { kind: "arena" } | { kind: "generated"; map_seed: string; side: "A" | "B" };
+
+export const ARENA_MAP: MapSpec = { kind: "arena" };
+
+/** `Sim.level_info()`: the world's level and generator diagnostics. */
+export interface LevelInfo {
+  level_id: string;
+  map: MapSpec;
+  symmetry: "rotate180" | "mirror_z" | null;
+  generator_attempts: number | null;
+  fallback: boolean;
+  width: number | null;
+  depth: number | null;
+}
+
 export interface TuningMeta {
   name: string;
   default: number;
@@ -56,7 +72,6 @@ export const EV = {
 export class SimHost {
   readonly layout: Layout;
   readonly tuningMeta: TuningMeta[];
-  readonly actors: number;
   readonly stride: number;
 
   private constructor(public sim: Sim, private memory: WebAssembly.Memory) {
@@ -67,7 +82,6 @@ export class SimHost {
       if (this.layout.pawn.fields[i] !== k) throw new Error(`pawn field ${i}: ${this.layout.pawn.fields[i]} != ${k}`);
     });
     this.tuningMeta = JSON.parse(Sim.tuning_meta());
-    this.actors = sim.actor_count();
     this.stride = this.layout.pawn.stride;
   }
 
@@ -76,11 +90,23 @@ export class SimHost {
     return new SimHost(new Sim(seed), wasm.memory);
   }
 
-  /** Replace the world with a fresh one (new session). */
-  /** Fresh world whose starting tuning is `tuningJson` (not logged as changes). */
-  reset(seed: bigint, tuningJson = "{}") {
+  /** Actors in the current world (6 on the arena, 2 on a generated map). */
+  get actors() {
+    return this.sim.actor_count();
+  }
+
+  /**
+   * Replace the world with a fresh one on `map` (new round or session).
+   * Starting tuning is `tuningJson` (not logged as changes).
+   */
+  reset(seed: bigint, tuningJson = "{}", map: MapSpec = ARENA_MAP) {
+    const next = Sim.with_map(seed, tuningJson, JSON.stringify(map));
     this.sim.free();
-    this.sim = Sim.with_tuning(seed, tuningJson);
+    this.sim = next;
+  }
+
+  levelInfo(): LevelInfo {
+    return JSON.parse(this.sim.level_info());
   }
 
   private view(ptr: number, len: number) {

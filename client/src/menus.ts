@@ -4,6 +4,7 @@
 
 import { ACTIONS, BindAction, actionLabel, canBind, capture, clearBinding, codeLabel, codeOf, codesFor, mouseCode, onBindingsChanged, resetBindings, setBinding } from "./bindings";
 import { LiveTarget, SETTING_SLIDERS } from "./liveadjust";
+import { MapChoice, MapMode, SideChoice, parseSeed } from "./maps";
 import { DEFAULTS, SettingKey, resetSettings, setSetting, settings } from "./settings";
 import { TuningMeta } from "./sim";
 
@@ -21,6 +22,14 @@ export interface MenuHooks {
   restoreSnapshot(): void;
   stateHash(): string;
   toast(t: string): void;
+  /** Random seed, procedural mode, new round, then play. */
+  newMap(): void;
+  /** Persist the choice and start a round on it. */
+  applyMap(c: MapChoice): void;
+  /** One-line description of the current map. */
+  currentMap(): string;
+  /** Why map changes are refused right now (recording), or null. */
+  mapLocked(): string | null;
 }
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -100,8 +109,11 @@ export class Menus {
       b.addEventListener("click", f);
       return b;
     };
+    const mapLine = el("p", { className: "sub map-line" });
+    this.refreshers.push(() => (mapLine.textContent = this.hooks.currentMap()));
     p.append(
       el("h1", { textContent: "Arena" }),
+      mapLine,
       el("p", { className: "sub", textContent: "Click Play to capture the mouse. Gamepads work without capture." }),
       btn("Play", () => this.hooks.resume(), "primary"),
       btn("Settings", () => this.show("settings")),
@@ -261,6 +273,7 @@ export class Menus {
     }
     const back = el("button", { textContent: "Back" });
     back.addEventListener("click", () => this.show("paused"));
+    p.append(this.buildMapGroup());
     const controls = el("button", { textContent: "Controls…" });
     controls.addEventListener("click", () => this.show("controls"));
     const reset = el("button", { textContent: "Reset to defaults" });
@@ -269,6 +282,74 @@ export class Menus {
       this.refreshers.forEach((f) => f());
     });
     p.append(grid, el("div", { className: "btnrow" }, controls, reset, back));
+  }
+
+  /** Settings → Map: mode, seed, side, New Map. Locked while recording. */
+  private buildMapGroup() {
+    const h = this.hooks;
+    const mode = el("select");
+    mode.append(el("option", { value: "playground", textContent: "Playground (arena_v1)" }), el("option", { value: "procedural", textContent: "Procedural" }));
+    const seed = el("input", { type: "text", className: "text seed", placeholder: "seed (decimal or 0x hex)", spellcheck: false });
+    const apply = el("button", { textContent: "Apply", title: "Generate this seed and start a round" });
+    const side = el("select");
+    for (const [v, t] of [["A", "Side A"], ["B", "Side B"], ["Random", "Random side"]]) side.append(el("option", { value: v, textContent: t }));
+    const newMap = el("button", { textContent: "New Map", className: "primary" });
+    const note = el("p", { className: "sub" });
+    const choice = (): MapChoice => ({ mode: mode.value as MapMode, seed: seed.value, side: side.value as SideChoice });
+    const refresh = () => {
+      mode.value = settings.map_mode;
+      seed.value = settings.map_seed;
+      side.value = settings.map_side;
+      const locked = h.mapLocked();
+      const procedural = settings.map_mode === "procedural";
+      for (const c of [mode, side, newMap]) c.disabled = locked !== null;
+      seed.disabled = apply.disabled = locked !== null || !procedural;
+      seed.classList.remove("bad");
+      note.textContent = locked ?? h.currentMap();
+      note.classList.toggle("locked", locked !== null);
+    };
+    const start = (c: MapChoice) => {
+      h.applyMap(c);
+      refresh();
+    };
+    mode.addEventListener("change", () => start(choice()));
+    side.addEventListener("change", () => {
+      // On a procedural map the side change restarts the round on the same seed.
+      if (settings.map_mode === "procedural") start(choice());
+      else {
+        setSetting("map_side", side.value);
+        refresh();
+      }
+    });
+    const applySeed = () => {
+      if (parseSeed(seed.value) === null) {
+        seed.classList.add("bad");
+        h.toast("Seed must be a decimal or 0x-hex number below 2^64");
+        return;
+      }
+      start(choice());
+    };
+    apply.addEventListener("click", applySeed);
+    seed.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") applySeed();
+    });
+    newMap.addEventListener("click", () => {
+      h.newMap();
+      refresh();
+    });
+    this.refreshers.push(refresh);
+    refresh();
+    return el(
+      "div",
+      { className: "map-group" },
+      el("h3", { textContent: "Map" }),
+      el("label", { className: "row" }, el("span", { textContent: "Mode" }), mode),
+      el("label", { className: "row" }, el("span", { textContent: "Seed" }), seed, apply),
+      el("label", { className: "row" }, el("span", { textContent: "Side" }), side),
+      el("div", { className: "btnrow" }, newMap),
+      note,
+    );
   }
 
   private devCheck(k: "show_bot_vision" | "live_adjust", label: string) {
