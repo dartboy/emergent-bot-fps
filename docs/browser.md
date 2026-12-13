@@ -20,11 +20,24 @@ cargo run --release -p replay -- gen-fixture  # regenerate fixtures/parity/wasm_
 
 ## Controls
 
+Keyboard and mouse controls are rebindable in **Controls** (pause menu, or
+Settings → Controls…). Each action has two slots. Click a slot, then press any
+key or mouse button, side buttons included (they are reported as Mouse 4 /
+Mouse 5; their browser back/forward default is blocked). Esc cancels. A code
+already in use moves to the new action, with a toast. Esc itself is fixed and
+gamepad buttons are not rebindable. Bindings save to localStorage
+(`fps.bindings.v1`, code module `client/src/bindings.ts`). Mouse buttons act
+only while the mouse is captured; a live-adjust step bound to a mouse button
+repeats while held (350 ms delay, then every 50 ms), like OS key repeat.
+
+Defaults:
+
 | Action | Keyboard / mouse | Pad (standard mapping) | Clickable |
 | --- | --- | --- | --- |
 | Move / look | WASD or arrows / mouse | left / right stick | — |
 | Fire / aim | LMB / RMB (only while captured) | RT / LT | — |
 | Jump / sprint / crouch | Space / Shift (hold) / C | A / L3 (latches) / B or R3 | — |
+| Crouch sprint | crouch + sprint held, moving forward | B/R3 + L3 | — |
 | Reload | R | X | — |
 | Pause | Esc | Start | — |
 | Pause / resume | P | Start | Play button |
@@ -34,6 +47,17 @@ cargo run --release -p replay -- gen-fixture  # regenerate fixtures/parity/wasm_
 | Self-damage | K | — | Take 25 damage |
 | Live adjust slot A | `[` down / `]` up, Shift ×10 (hold to repeat) | — | Settings → Live adjust |
 | Live adjust slot B | `-` down / `=` up (numpad − + too), Shift ×10 | — | Settings → Live adjust |
+
+Movement notes: a slide starts from a crouch press while sprinting at
+`slide_min_start_speed`, or from crouch held on the tick you land after leaving
+the floor at a sprint (sprint jump or running off a ledge). A walking jump never
+slides. Crouch sprint moves at `crouch_sprint_speed` (Dev → Movement, default
+5.0 = walk speed) under the same gates as sprint (no ADS, not firing).
+
+Ammo crates (olive with a yellow band, three in the arena) set reserve ammo to
+`reserve_ammo` without touching the magazine or reloading. A pawn with a full
+reserve leaves the crate. A taken crate reappears after `ammo_pickup_respawn`
+seconds (Dev → Pickups, default 10).
 
 Live adjust (off by default) steps whichever value each slot names, a player
 setting or any dev tuning value, by that value's own step. A panel in the top
@@ -47,9 +71,10 @@ unsupported platforms fall back to plain capture. Mouse look has no aim assist;
 assist is pad-only. The per-tick `max_turn_rate` cap still applies to mouse.
 
 Bot vision (Dev panel → "Show bot vision") runs the real sensor
-(`crates/sim/src/vision.rs`, observation format v1 in rebuild.md) from the
+(`crates/sim/src/vision.rs`, observation format v2 in rebuild.md) from the
 player's eye every third tick and shows proximity, normals, motion and flags
-at 2x. It is a CPU raycast against the shot geometry (level boxes, pawn
+at 2x. Ammo crates show orange in the flags tile (INTERACTABLE plus the AMMO
+object-class bit). It is a CPU raycast against the shot geometry (level boxes, pawn
 hitboxes), so it needs no GPU, reads the world without changing it, and gives
 identical bytes natively and in wasm. Cost: about 2 ms native, 1-2 ms in wasm
 per observation (`replay bench` prints it).
@@ -64,11 +89,12 @@ per observation (`replay bench` prints it).
 | F5 | reload | blocked; tested |
 | Space / arrows | scroll | blocked |
 | Tab | focus move | blocked |
-| `[` `]` `-` `=` | none (Ctrl+`-`/`=` zoom is untouched) | blocked only while live adjust is on and playing |
+| any bound key | — | default blocked while playing |
+| Mouse 4 / 5 | back / forward | always blocked on the page |
 | Ctrl+W, Ctrl+T, Ctrl+N | close / new tab / new window | can't be blocked, so Ctrl is unused (crouch is C) |
 
 Chrome refuses a new pointer lock for about a second after Esc. Clicking Play too soon keeps the menu open with a hint. If a browser refuses capture outright, play continues with drag-to-look.
 
 ## Buffers
 
-`Sim.layout()` returns the versioned descriptor (strides, field names, flag bits, event payloads). `client/src/sim.ts` checks the field order against its own constants at startup.
+`Sim.layout()` returns the versioned descriptor (version 2: strides, field names, flag bits, event payloads, the pickup record and the observation format). `client/src/sim.ts` checks the field order against its own constants at startup.

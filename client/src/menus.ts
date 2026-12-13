@@ -3,6 +3,7 @@
 // has a clickable control here (browsers reserve some keys, e.g. Esc exits
 // pointer lock and F1/F5 may be taken by the browser or OS).
 
+import { ACTIONS, BindAction, actionLabel, canBind, capture, clearBinding, codeLabel, codeOf, codesFor, mouseCode, onBindingsChanged, resetBindings, setBinding } from "./bindings";
 import { LiveTarget, SETTING_SLIDERS } from "./liveadjust";
 import { DEFAULTS, SettingKey, resetSettings, setSetting, settings } from "./settings";
 import { TuningMeta } from "./sim";
@@ -64,12 +65,15 @@ function sliderRow(label: string, min: number, max: number, step: number, get: (
 const PRESET_KEY = "fps.presets.v1";
 
 export class Menus {
-  mode: "playing" | "paused" | "settings" | "dev" = "paused";
+  mode: "playing" | "paused" | "settings" | "controls" | "dev" = "paused";
   private refreshers: (() => void)[] = [];
+  /** Ends an in-progress "press a key" capture, if any. */
+  private endCapture: (() => void) | null = null;
 
   constructor(private hooks: MenuHooks, private tuningMeta: TuningMeta[], private liveTargets: LiveTarget[]) {
     this.buildPause();
     this.buildSettings();
+    this.buildControls();
     this.buildDev();
     this.show("paused");
   }
@@ -79,16 +83,19 @@ export class Menus {
   }
 
   show(mode: Menus["mode"]) {
+    this.endCapture?.();
     this.mode = mode;
     $("overlay").style.display = mode === "playing" ? "none" : "flex";
     $("pause-menu").style.display = mode === "paused" ? "block" : "none";
     $("settings-menu").style.display = mode === "settings" ? "block" : "none";
+    $("controls-menu").style.display = mode === "controls" ? "block" : "none";
     $("dev-panel").style.display = mode === "dev" ? "block" : "none";
     if (mode !== "playing") this.refreshers.forEach((f) => f());
   }
 
   private buildPause() {
     const p = $("pause-menu");
+    const help = el("pre", { className: "help" });
     const btn = (text: string, f: () => void, cls = "") => {
       const b = el("button", { textContent: text, className: cls });
       b.addEventListener("click", f);
@@ -99,6 +106,7 @@ export class Menus {
       el("p", { className: "sub", textContent: "Click Play to capture the mouse. Gamepads work without capture." }),
       btn("Play", () => this.hooks.resume(), "primary"),
       btn("Settings", () => this.show("settings")),
+      btn("Controls", () => this.show("controls")),
       btn("Dev tuning", () => this.show("dev")),
       el(
         "div",
@@ -106,16 +114,123 @@ export class Menus {
         btn("Toggle debug readout", () => this.hooks.toggleDebug()),
         btn("Take 25 damage", () => this.hooks.selfDamage()),
       ),
-      el("pre", {
-        className: "help",
-        textContent:
-          "Move WASD / arrows · Look mouse · Jump Space · Crouch/slide C · Sprint Shift\n" +
-          "Fire LMB · Aim RMB · Reload R · Pause Esc · Pause/resume P · Dev panel ` or F1\n" +
-          "Debug F3 · Record F5 · Self-damage K · Live adjust [ ] and - = (turn on in Settings)\n" +
-          "Pad: left stick move · right stick look · A jump · B/R3 crouch · L3 sprint (latches)\n" +
-          "     RT fire · LT aim · X reload · Start pause · Back dev panel",
-      }),
+      help,
     );
+    const L = actionLabel;
+    const refreshHelp = () =>
+      (help.textContent =
+        `Move ${L("move_forward")}, ${L("move_left")}, ${L("move_back")}, ${L("move_right")} · Look mouse\n` +
+        `Jump ${L("jump")} · Crouch/slide ${L("crouch")} · Sprint ${L("sprint")} (crouch + sprint = crouch sprint)\n` +
+        `Fire ${L("fire")} · Aim ${L("ads")} · Reload ${L("reload")} · Pause Esc · Pause/resume ${L("pause")}\n` +
+        `Dev panel ${L("dev")} · Debug ${L("debug")} · Record ${L("record")} · Self-damage ${L("self_damage")}\n` +
+        `Live adjust A ${L("live_a_down")} ${L("live_a_up")} · B ${L("live_b_down")} ${L("live_b_up")} (turn on in Settings)\n` +
+        "Pad: left stick move · right stick look · A jump · B/R3 crouch · L3 sprint (latches)\n" +
+        "     RT fire · LT aim · X reload · Start pause · Back dev panel");
+    refreshHelp();
+    onBindingsChanged(refreshHelp);
+  }
+
+  /** Rebinding: two slots per action; click a slot, then press a key or mouse button. */
+  private buildControls() {
+    const p = $("controls-menu");
+    const note = el("p", {
+      className: "sub",
+      textContent:
+        "Click a slot, then press any key or mouse button (side buttons included). Esc cancels. " +
+        "A key already in use moves to the new action. Esc itself is fixed; gamepad buttons are not rebindable.",
+    });
+    p.append(el("h2", { textContent: "Controls" }), note);
+    const list = el("div");
+    let group = "";
+    for (const a of ACTIONS) {
+      if (a.group !== group) {
+        group = a.group;
+        list.append(el("div", { className: "bind-group", textContent: group }));
+      }
+      const row = el("div", { className: "bind-row" }, el("span", { textContent: a.label }));
+      for (const slot of [0, 1] as const) {
+        const b = el("button", { className: "bind" });
+        const x = el("button", { className: "clear", textContent: "×", title: "Clear" });
+        const refresh = () => {
+          const c = codesFor(a.id)[slot];
+          b.textContent = codeLabel(c);
+          b.title = c || "unbound";
+          b.classList.toggle("empty", !c);
+          b.classList.remove("listening");
+        };
+        b.addEventListener("click", () => this.listen(a.id, slot, b));
+        x.addEventListener("click", () => clearBinding(a.id, slot));
+        onBindingsChanged(refresh);
+        this.refreshers.push(refresh);
+        refresh();
+        row.append(b, x);
+      }
+      list.append(row);
+    }
+    const back = el("button", { textContent: "Back" });
+    back.addEventListener("click", () => this.show("paused"));
+    const reset = el("button", { textContent: "Reset controls to defaults" });
+    reset.addEventListener("click", () => {
+      resetBindings();
+      this.hooks.toast("Controls reset");
+    });
+    p.append(list, el("div", { className: "btnrow" }, reset, back));
+  }
+
+  /** Wait for the next key or mouse button and bind it to `a`'s slot. */
+  private listen(a: BindAction, slot: 0 | 1, btn: HTMLButtonElement) {
+    this.endCapture?.();
+    capture.active = true;
+    btn.textContent = "Press a key or button…";
+    btn.classList.add("listening");
+    const swallow = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    const finish = (code: string | null) => {
+      end();
+      if (code === null) return this.refreshers.forEach((f) => f());
+      const stolen = setBinding(a, slot, code);
+      if (stolen.length) this.hooks.toast(`${codeLabel(code)} moved from ${stolen.join(", ")}`, );
+      // Eat the one click / context menu / auxclick that follows a bound mouse press.
+      const m = /^Mouse(\d+)$/.exec(code);
+      if (m) {
+        const t = m[1] === "0" ? "click" : m[1] === "2" ? "contextmenu" : "auxclick";
+        const once = (e: Event) => {
+          swallow(e);
+          window.removeEventListener(t, once, true);
+        };
+        window.addEventListener(t, once, true);
+        setTimeout(() => window.removeEventListener(t, once, true), 1000);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      swallow(e);
+      if (e.repeat) return;
+      const code = codeOf(e);
+      if (code === "Escape") finish(null);
+      else if (code && canBind(code)) finish(code);
+    };
+    const onMouse = (e: MouseEvent) => {
+      swallow(e);
+      finish(mouseCode(e.button));
+    };
+    const end = () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("mousedown", onMouse, true);
+      capture.active = false;
+      this.endCapture = null;
+    };
+    // Start on the next tick so the click that opened this doesn't count.
+    setTimeout(() => {
+      if (!btn.classList.contains("listening")) return;
+      window.addEventListener("keydown", onKey, true);
+      window.addEventListener("mousedown", onMouse, true);
+    });
+    this.endCapture = () => {
+      end();
+      this.refreshers.forEach((f) => f());
+    };
   }
 
   private buildSettings() {
@@ -133,7 +248,7 @@ export class Menus {
       ["aim_assist", "Aim assist (controller)"],
       ["show_debug", "Show debug readout"],
       ["raw_mouse", "Raw mouse input (skip OS acceleration; applies on next capture)"],
-      ["live_adjust", "Live adjust in game: [ ] slot A, − = slot B, Shift ×10"],
+      ["live_adjust", "Live adjust in game (keys in Controls), Shift ×10"],
     ];
     for (const [k, label] of checks) {
       const c = el("input", { type: "checkbox" });
@@ -147,12 +262,14 @@ export class Menus {
     }
     const back = el("button", { textContent: "Back" });
     back.addEventListener("click", () => this.show("paused"));
+    const controls = el("button", { textContent: "Controls…" });
+    controls.addEventListener("click", () => this.show("controls"));
     const reset = el("button", { textContent: "Reset to defaults" });
     reset.addEventListener("click", () => {
       resetSettings();
       this.refreshers.forEach((f) => f());
     });
-    p.append(grid, el("div", { className: "btnrow" }, reset, back));
+    p.append(grid, el("div", { className: "btnrow" }, controls, reset, back));
   }
 
   private devCheck(k: "show_bot_vision" | "live_adjust", label: string) {
@@ -264,7 +381,7 @@ export class Menus {
         status,
       ),
       this.devCheck("show_bot_vision", "Show bot vision (player camera, 96×96 sensor)"),
-      this.devCheck("live_adjust", "Live adjust in game ([ ] slot A, − = slot B; pick values in Settings)"),
+      this.devCheck("live_adjust", "Live adjust in game (pick values in Settings, keys in Controls)"),
     );
     const byCat = new Map<string, TuningMeta[]>();
     for (const m of this.tuningMeta) {

@@ -57,3 +57,10 @@ button.primary { background: #3a6fd8; border-color: #5b8af0; font-weight: 700; }
 #bot-vision canvas { width: 192px; height: 192px; display: block; image-rendering: pixelated; }
 #bot-vision figcaption { opacity: 0.8; padding-top: 2px; }
 .bv-info { grid-column: 1 / -1; opacity: 0.7; }
+.bind-group { font-weight: 700; margin: 12px 0 4px; opacity: 0.85; }
+.bind-row { display: grid; grid-template-columns: 1fr 150px 26px 150px 26px; gap: 4px; align-items: center; padding: 2px 0; }
+.bind-row button { padding: 4px 8px; font-size: 13px; }
+.bind-row .bind { text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bind-row .bind.empty { opacity: 0.5; }
+.bind-row .bind.listening { background: #3a6fd8; border-color: #8fb0ff; }
+.bind-row .clear { padding: 4px 0; opacity: 0.7; }

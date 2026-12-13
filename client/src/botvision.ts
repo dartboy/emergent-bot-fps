@@ -1,4 +1,4 @@
-// Developer view of the bot vision sensor (observation format v1), rendered
+// Developer view of the bot vision sensor (observation format v2), rendered
 // from the player's eye by the Rust sensor at 20 Hz. Four tiles at 2x with
 // sharp pixels: proximity, normals, motion and flags.
 
@@ -6,6 +6,8 @@ const FLAG_OPPONENT = 1 << 0;
 const FLAG_INTERACTABLE = 1 << 1;
 const FLAG_WALKABLE = 1 << 2;
 const FLAG_MOVING = 1 << 5;
+/** Object-class bits in plane B alpha (format v2). */
+const CLASS_AMMO = 1 << 0;
 /** Motion is small in encoded units; amplify so it's visible. */
 const FLOW_GAIN = 4;
 
@@ -26,11 +28,11 @@ const TILES: [string, string, Decode][] = [
     out[o + 1] = 128 + (b[o + 1] - 128) * FLOW_GAIN;
     out[o + 2] = 128;
   }],
-  ["flags", "red opponent · yellow moving · cyan interactable · green walkable", (a, b, o, out) => {
+  ["flags", "red opponent · yellow moving · cyan interactable · orange ammo · green walkable", (a, b, o, out) => {
     const f = b[o + 2];
     let c: [number, number, number] = a[o] === 0 ? [0, 0, 0] : [36, 38, 44];
     if (f & FLAG_WALKABLE) c = [40, 96, 48];
-    if (f & FLAG_INTERACTABLE) c = [60, 220, 230];
+    if (f & FLAG_INTERACTABLE) c = b[o + 3] & CLASS_AMMO ? [255, 140, 30] : [60, 220, 230];
     if (f & FLAG_OPPONENT) c = f & FLAG_MOVING ? [255, 210, 40] : [240, 60, 60];
     out[o] = c[0];
     out[o + 1] = c[1];

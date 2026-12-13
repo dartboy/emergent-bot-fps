@@ -7,6 +7,7 @@
 // Excess look beyond the clamp is discarded, so a human can't exceed what a bot
 // can output. Aim assist is accumulated separately from intent.
 
+import { BindAction, LIVE_ACTIONS, actionsFor, capture, codeOf, codesFor, isBound, mouseCode } from "./bindings";
 import { clamp } from "./math";
 import { MOUSE_YAW, settings } from "./settings";
 
@@ -26,21 +27,17 @@ export interface LookTuning {
   sprint_forward_threshold: number;
 }
 
-/** Keys whose browser default (help, find, reload, scroll, focus move) we block. */
+/** Keys whose browser default (help, find, reload, scroll, focus move) we always block. */
 const BLOCKED_KEYS = new Set([
   "F1", "F3", "F5", "Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Backquote", "Tab",
 ]);
-
-/** Live-adjust keys: slot and direction. */
-const LIVE_KEYS: Record<string, [0 | 1, -1 | 1]> = {
-  BracketLeft: [0, -1], BracketRight: [0, 1],
-  Minus: [1, -1], Equal: [1, 1], NumpadSubtract: [1, -1], NumpadAdd: [1, 1],
+/** Actions fired once per press (not held levels). */
+const PRESS_ACTIONS: Partial<Record<BindAction, UiAction>> = {
+  pause: "pause", dev: "dev", debug: "debug", record: "record", self_damage: "self_damage",
 };
-/** Fallback by character when a synthetic event has no `code`. */
-const LIVE_CHARS: Record<string, string> = {
-  "[": "BracketLeft", "{": "BracketLeft", "]": "BracketRight", "}": "BracketRight",
-  "-": "Minus", "_": "Minus", "=": "Equal", "+": "Equal",
-};
+/** Hold-to-repeat timing for mouse-bound live adjust (keys use OS repeat). */
+const REPEAT_DELAY_MS = 350;
+const REPEAT_MS = 50;
 
 // Standard Gamepad mapping indices.
 const PAD = { A: 0, B: 1, X: 2, Y: 3, LT: 6, RT: 7, BACK: 8, START: 9, L3: 10, R3: 11 } as const;
@@ -61,8 +58,11 @@ export class Input {
   /** Live adjust step: slot 0 or 1, direction, Shift held for a big step. */
   onLiveAdjust: (slot: 0 | 1, dir: -1 | 1, big: boolean) => void = () => {};
 
+  /** Held keyboard codes. */
   private keys = new Set<string>();
-  private mouseButtons = new Set<number>();
+  /** Held mouse codes ("Mouse0", …). */
+  private mouseButtons = new Set<string>();
+  private repeatTimers = new Map<string, number>();
   private mouseAccum: [number, number] = [0, 0];
   private tickHuman: [number, number] = [0, 0];
   private tickAssist: [number, number] = [0, 0];
@@ -77,14 +77,24 @@ export class Input {
 
   constructor(target: HTMLElement) {
     window.addEventListener("keydown", (e) => this.keyDown(e));
-    window.addEventListener("keyup", (e) => this.keys.delete(e.code));
+    window.addEventListener("keyup", (e) => this.keys.delete(codeOf(e)));
     window.addEventListener("blur", () => this.releaseAll());
     target.addEventListener("mousedown", (e) => {
+      if (capture.active) return;
       this.setDevice("kbm");
-      this.mouseButtons.add(e.button);
+      const code = mouseCode(e.button);
+      this.mouseButtons.add(code);
+      // Bound mouse buttons act as presses only while playing with the mouse captured.
+      if (this.enabled && this.locked) this.press(code, e.shiftKey, false, true);
     });
-    window.addEventListener("mouseup", (e) => this.mouseButtons.delete(e.button));
+    window.addEventListener("mouseup", (e) => this.releaseMouse(mouseCode(e.button)));
     target.addEventListener("contextmenu", (e) => e.preventDefault());
+    // Side buttons (3/4) navigate back/forward on release in most browsers.
+    for (const t of ["mousedown", "mouseup", "auxclick"] as const) {
+      window.addEventListener(t, (e) => {
+        if (e.button === 3 || e.button === 4) e.preventDefault();
+      });
+    }
     document.addEventListener("mousemove", (e) => {
       if (!this.locked && !(this.dragLook && e.buttons & 1)) return;
       if (e.movementX * e.movementX + e.movementY * e.movementY > 0.5) this.setDevice("kbm");
@@ -102,47 +112,70 @@ export class Input {
   }
 
   private keyDown(e: KeyboardEvent) {
-    if (isTextTarget(e.target)) return;
-    if (BLOCKED_KEYS.has(e.code)) e.preventDefault();
+    if (capture.active || isTextTarget(e.target)) return;
+    const code = codeOf(e);
+    if (BLOCKED_KEYS.has(code) || (this.enabled && isBound(code))) e.preventDefault();
     this.setDevice("kbm");
-    const live = LIVE_KEYS[e.code || LIVE_CHARS[e.key]];
-    if (live && this.enabled && settings.live_adjust) {
-      // Key repeat is wanted here: hold to sweep a value.
-      e.preventDefault();
-      this.onLiveAdjust(live[0], live[1], e.shiftKey);
+    if (code === "Escape") {
+      // Fixed binding. Esc never counts as user activation, so it cannot re-capture the mouse.
+      if (!e.repeat) this.onAction("back");
       return;
     }
-    if (e.repeat) return;
-    this.keys.add(e.code);
-    switch (e.code) {
-      case "Escape":
-        // Esc never counts as user activation, so it cannot re-capture the mouse.
-        this.onAction("back");
-        break;
-      case "KeyP":
-        this.onAction("pause");
-        break;
-      case "F1":
-      case "Backquote":
-        this.onAction("dev");
-        break;
-      case "F3":
-        this.onAction("debug");
-        break;
-      case "F5":
-        this.onAction("record");
-        break;
-      case "KeyK":
-        if (this.enabled) this.onAction("self_damage");
-        break;
-      case "KeyC":
-        this.crouchPressed();
-        break;
-      case "ShiftLeft":
-      case "ShiftRight":
-        this.sprintPressed = true;
-        break;
+    if (!e.repeat) this.keys.add(code);
+    this.press(code, e.shiftKey, e.repeat, false);
+  }
+
+  /** A key or mouse button went down (or OS key repeat): run its press actions. */
+  private press(code: string, shift: boolean, repeat: boolean, mouse: boolean) {
+    for (const a of actionsFor(code)) {
+      const live = LIVE_ACTIONS[a];
+      if (live) {
+        // Repeat is wanted here: hold to sweep a value.
+        if (!this.enabled || !settings.live_adjust) continue;
+        this.onLiveAdjust(live[0], live[1], shift);
+        if (mouse) this.startRepeat(code, () => this.onLiveAdjust(live[0], live[1], shift));
+        continue;
+      }
+      if (repeat) continue;
+      const ui = PRESS_ACTIONS[a];
+      if (ui) {
+        // Self-damage only in play; the menu toggles work from menus too (keyboard).
+        if ((a === "self_damage" || mouse) && !this.enabled) continue;
+        this.onAction(ui);
+      } else if (a === "crouch") this.crouchPressed();
+      else if (a === "sprint") this.sprintPressed = true;
     }
+  }
+
+  private startRepeat(code: string, f: () => void) {
+    this.stopRepeat(code);
+    const id = window.setTimeout(() => {
+      const iv = window.setInterval(() => {
+        if (!this.mouseButtons.has(code) || !this.enabled) this.stopRepeat(code);
+        else f();
+      }, REPEAT_MS);
+      this.repeatTimers.set(code, iv);
+    }, REPEAT_DELAY_MS);
+    this.repeatTimers.set(code, id);
+  }
+
+  private stopRepeat(code: string) {
+    const id = this.repeatTimers.get(code);
+    if (id !== undefined) {
+      clearTimeout(id);
+      clearInterval(id);
+      this.repeatTimers.delete(code);
+    }
+  }
+
+  private releaseMouse(code: string) {
+    this.mouseButtons.delete(code);
+    this.stopRepeat(code);
+  }
+
+  /** Whether any code bound to `a` is held (mouse codes only while `mouseOk`). */
+  private held(a: BindAction, mouseOk: boolean) {
+    return codesFor(a).some((c) => c && (this.keys.has(c) || (mouseOk && this.mouseButtons.has(c))));
   }
 
   private crouchPressed() {
@@ -159,7 +192,7 @@ export class Input {
   /** Drop all held state (focus loss, pause, resume). */
   releaseAll() {
     this.keys.clear();
-    this.mouseButtons.clear();
+    for (const c of [...this.mouseButtons]) this.releaseMouse(c);
     this.clearLook();
     this.sprintLatched = false;
     this.sprintPressed = false;
@@ -272,9 +305,11 @@ export class Input {
       this.adsNow = false;
       return;
     }
-    const k = (c: string) => this.keys.has(c);
-    let mx = (k("KeyD") || k("ArrowRight") ? 1 : 0) - (k("KeyA") || k("ArrowLeft") ? 1 : 0);
-    let my = (k("KeyW") || k("ArrowUp") ? 1 : 0) - (k("KeyS") || k("ArrowDown") ? 1 : 0);
+    // Mouse buttons count only while captured, so clicking UI never shoots.
+    const mouseOk = this.locked || this.device === "pad";
+    const k = (a: BindAction) => this.held(a, mouseOk);
+    let mx = (k("move_right") ? 1 : 0) - (k("move_left") ? 1 : 0);
+    let my = (k("move_forward") ? 1 : 0) - (k("move_back") ? 1 : 0);
     if (mx !== 0 || my !== 0) {
       const l = Math.hypot(mx, my);
       mx /= l;
@@ -291,17 +326,15 @@ export class Input {
     }
     cmd[0] = mx;
     cmd[1] = my;
-    // Mouse buttons count only while captured, so clicking UI never shoots.
-    const mouseOk = this.locked || this.device === "pad";
-    const fire = (this.mouseButtons.has(0) && mouseOk) || this.btnValue(PAD.RT) > 0.3;
-    const ads = (this.mouseButtons.has(2) && mouseOk) || this.btnValue(PAD.LT) > 0.3;
-    const jump = k("Space") || this.btn(PAD.A);
-    const reload = k("KeyR") || this.btn(PAD.X);
-    let crouch = settings.crouch_toggle ? this.crouchToggled : k("KeyC") || this.btn(PAD.B) || this.btn(PAD.R3);
+    const fire = k("fire") || this.btnValue(PAD.RT) > 0.3;
+    const ads = k("ads") || this.btnValue(PAD.LT) > 0.3;
+    const jump = k("jump") || this.btn(PAD.A);
+    const reload = k("reload") || this.btn(PAD.X);
+    let crouch = settings.crouch_toggle ? this.crouchToggled : k("crouch") || this.btn(PAD.B) || this.btn(PAD.R3);
     // Sprint: keyboard holds; controller clicks to latch until forward input drops.
     if (sprintPressed && this.device === "pad") this.sprintLatched = true;
     if (my < t.sprint_forward_threshold) this.sprintLatched = false;
-    const sprint = this.sprintLatched || ((k("ShiftLeft") || k("ShiftRight")) && this.device !== "pad");
+    const sprint = this.sprintLatched || (k("sprint") && this.device !== "pad");
     if (sprint && this.crouchToggled && sprintPressed) {
       this.crouchToggled = false;
       crouch = false;

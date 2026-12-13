@@ -1,5 +1,9 @@
 # Handoff: dialing in the controls
 
+> Superseded for the next phase by `docs/handoff-bot-training.md`. Still accurate
+> for the mouse-look pipeline and tuning workflow; key bindings are now
+> rebindable (Controls menu), so the fixed keys below are only the defaults.
+
 Context for an agent helping the user tune game feel (mouse look, movement,
 camera, gun) in the browser build. Written 2026-12-12 after the live-adjust and
 bot-vision work landed on `master` (commits `681ad73`, `c71245f`).

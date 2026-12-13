@@ -7,6 +7,7 @@ use crate::input::{InputState, INPUT_FLOATS};
 use crate::level::{Level, ScriptMode};
 use crate::math::{cos, deg_to_rad, exp, lerp, move_toward, sin, tan, Vec3, TAU};
 use crate::pawn::{Controller, Pawn, PawnKind, Scripted};
+use crate::pickup::{Pickup, PickupKind};
 use crate::rng::{Rng, StreamKind};
 use crate::tuning::Tuning;
 
@@ -46,6 +47,15 @@ pub enum EventKind {
     DryFire,
     ReloadStarted,
     ReloadFinished,
+    /// The actor collected pickup `pickup`.
+    PickedUp {
+        pickup: u32,
+        kind: PickupKind,
+    },
+    /// Pickup `pickup` reappeared (actor is unused, 0).
+    PickupRespawned {
+        pickup: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -103,6 +113,7 @@ pub struct World {
     tuning_log: Vec<TuningChange>,
     level: Level,
     pawns: Vec<Pawn>,
+    pickups: Vec<Pickup>,
     events: Vec<Event>,
     applied: Vec<InputState>,
     /// When set, every actor (scripted ones included) takes the external command.
@@ -113,6 +124,12 @@ pub struct World {
 impl World {
     pub fn new(config: WorldConfig) -> World {
         let level = Level::arena();
+        let pickups = level
+            .pickup_spawns
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| Pickup::new(i as u32, s))
+            .collect();
         let mut w = World {
             tick: 0,
             seed: config.seed,
@@ -120,6 +137,7 @@ impl World {
             tuning_log: Vec::new(),
             level,
             pawns: Vec::new(),
+            pickups,
             events: Vec::new(),
             applied: Vec::new(),
             replay_override: false,
@@ -186,6 +204,9 @@ impl World {
     }
     pub fn pawn(&self, actor: u32) -> &Pawn {
         &self.pawns[actor as usize]
+    }
+    pub fn pickups(&self) -> &[Pickup] {
+        &self.pickups
     }
     /// Events produced by the last `step`.
     pub fn events(&self) -> &[Event] {
@@ -290,6 +311,16 @@ impl World {
                 });
             }
         }
+        for k in self.pickups.iter_mut() {
+            if !k.active && k.respawn_tick.is_some_and(|t| t <= tick) {
+                k.active = true;
+                k.respawn_tick = None;
+                self.events.push(Event {
+                    actor: 0,
+                    kind: EventKind::PickupRespawned { pickup: k.id },
+                });
+            }
+        }
 
         for i in 0..n {
             let mut external = if commands.is_empty() {
@@ -334,6 +365,7 @@ impl World {
             };
             self.pawns[i].physics_process(input, &scene, &self.tuning, DT, &mut self.events);
             self.weapon_process(i, tick);
+            self.pickup_process(i, tick);
         }
 
         self.tick += 1;
@@ -415,6 +447,57 @@ impl World {
         }
         let k = 1.0 - exp(-t.recoil_recovery * DT);
         p.recoil = (lerp(p.recoil.0, 0.0, k), lerp(p.recoil.1, 0.0, k));
+    }
+
+    /// Collect any active pickup pawn `i` touches. Ammo is only taken when it
+    /// would add something (reserve below full), so a full pawn leaves it.
+    fn pickup_process(&mut self, i: usize, tick: u64) {
+        let t = &self.tuning;
+        let p = &mut self.pawns[i];
+        if p.dead {
+            return;
+        }
+        for k in self.pickups.iter_mut().filter(|k| k.active) {
+            if !k.touches(p.body.position, p.body.shape.radius, p.height()) {
+                continue;
+            }
+            match k.kind {
+                PickupKind::Ammo => {
+                    let full = t.reserve_ammo as i32;
+                    if p.weapon.reserve >= full {
+                        continue;
+                    }
+                    p.weapon.reserve = full;
+                }
+            }
+            k.active = false;
+            let ticks = (t.ammo_pickup_respawn / DT).round() as u64;
+            k.respawn_tick = Some(tick + ticks.max(1));
+            self.events.push(Event {
+                actor: p.id,
+                kind: EventKind::PickedUp {
+                    pickup: k.id,
+                    kind: k.kind,
+                },
+            });
+        }
+    }
+
+    /// Closest active pickup box along a ray (sensor only; pickups never stop
+    /// shots). Returns distance, normal and pickup index.
+    pub fn raycast_pickups(&self, from: Vec3, dir: Vec3, max_t: f64) -> Option<(f64, Vec3, usize)> {
+        let mut best: Option<(f64, Vec3, usize)> = None;
+        for (i, k) in self.pickups.iter().enumerate() {
+            if !k.active {
+                continue;
+            }
+            if let Some(h) = ray_obb(from, dir, max_t, &k.obb()) {
+                if best.is_none_or(|b| h.t < b.0) {
+                    best = Some((h.t, h.normal, i));
+                }
+            }
+        }
+        best
     }
 
     fn shoot(&mut self, i: usize, tick: u64) {
@@ -579,6 +662,14 @@ impl World {
         for p in &self.pawns {
             hash_pawn(&mut h, p);
         }
+        h.u(self.pickups.len() as u64);
+        for k in &self.pickups {
+            h.u(k.id as u64);
+            h.u(k.kind as u64);
+            h.v(k.base);
+            h.b(k.active);
+            h.u(k.respawn_tick.unwrap_or(u64::MAX));
+        }
         h.finish()
     }
 }
@@ -712,6 +803,8 @@ fn hash_pawn(h: &mut StateHasher, p: &Pawn) {
     }
     for v in [
         p.is_sprinting,
+        p.is_crouch_sprinting,
+        p.sprint_airborne,
         p.is_sliding,
         p.is_ads,
         p.is_firing,

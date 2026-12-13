@@ -97,6 +97,9 @@ fn run_scenario(path: &Path, verbose: bool) -> Report {
     let name = header["scenario"].as_str().unwrap_or("?").to_string();
 
     let mut tuning = sim::Tuning::default();
+    // The Godot prototype has no crouch sprint: crouch + sprint moves at
+    // crouch_speed there. Model that unless the trace sets it explicitly.
+    tuning.crouch_sprint_speed = tuning.crouch_speed;
     if let Some(obj) = header["tuning"].as_object() {
         for (k, v) in obj {
             if let Some(x) = v.as_f64() {
@@ -192,7 +195,11 @@ fn run_scenario(path: &Path, verbose: bool) -> Report {
                 mismatches.push(format!("{k} {a}!={e}"));
             }
         }
-        let ms = p.movement_state().as_str();
+        // Godot reports crouch sprint as plain crouch (it has no such state).
+        let ms = match p.movement_state() {
+            sim::MoveState::CrouchSprint => "crouch",
+            m => m.as_str(),
+        };
         let gms = g["move_state"].as_str().unwrap_or("");
         if ms != gms {
             mismatches.push(format!("move_state {ms}!={gms}"));

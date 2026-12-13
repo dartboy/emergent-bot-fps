@@ -2,6 +2,7 @@
 //! `scripts/level/level_builder.gd` and `scripts/main.gd`.
 
 use crate::math::{atan2, Basis, Vec3};
+use crate::pickup::{PickupKind, PickupSpawn};
 
 /// Identifier recorded in manifests so a session can rebuild the same level.
 pub const ARENA_LEVEL_ID: &str = "arena_v1";
@@ -24,6 +25,12 @@ pub mod flags {
     pub const MOVING: u8 = 1 << 5;
     pub const FRIENDLY: u8 = 1 << 6;
     pub const CLIMBABLE: u8 = 1 << 7;
+}
+
+/// Object-class bits (observation format v2, plane B alpha). Zero for
+/// everything that is not a pickup.
+pub mod object_class {
+    pub const AMMO: u8 = 1 << 0;
 }
 
 /// An oriented box collider.
@@ -78,6 +85,7 @@ pub struct Level {
     pub boxes: Vec<Obb>,
     pub player_spawn: SpawnPoint,
     pub dummy_spawns: Vec<(SpawnPoint, ScriptMode)>,
+    pub pickup_spawns: Vec<PickupSpawn>,
 }
 
 pub const PLAYER_SPAWN: Vec3 = Vec3::new(0.0, 0.05, 14.0);
@@ -218,6 +226,14 @@ impl Level {
                 yaw: 0.0,
             },
             dummy_spawns,
+            pickup_spawns: vec![
+                // Right of the spawn, in view from the start.
+                PickupSpawn { kind: PickupKind::Ammo, base: Vec3::new(4.0, 0.0, 10.0) },
+                // Behind the tall cover on the left flank.
+                PickupSpawn { kind: PickupKind::Ammo, base: Vec3::new(-15.0, 0.0, 6.0) },
+                // On the step-up platform (top at 0.8 m).
+                PickupSpawn { kind: PickupKind::Ammo, base: Vec3::new(14.0, 0.8, -14.0) },
+            ],
         }
     }
 }

@@ -45,6 +45,8 @@ tuning! {
     walk_speed: 5.0, 1.0, 12.0, 0.1, "Movement";
     sprint_speed: 7.5, 2.0, 16.0, 0.1, "Movement";
     crouch_speed: 2.6, 0.5, 8.0, 0.1, "Movement";
+    // Crouch + sprint held: a faster crouch walk (not in the Godot prototype).
+    crouch_sprint_speed: 5.0, 0.5, 10.0, 0.1, "Movement";
     ads_move_mult: 0.6, 0.2, 1.0, 0.05, "Movement";
     ground_accel: 70.0, 5.0, 200.0, 1.0, "Movement";
     ground_decel: 55.0, 5.0, 200.0, 1.0, "Movement";
@@ -115,6 +117,8 @@ tuning! {
     dummy_max_health: 100.0, 1.0, 1000.0, 1.0, "Health";
     respawn_time: 2.0, 0.0, 10.0, 0.1, "Health";
     dummy_strafe_speed: 3.5, 0.0, 10.0, 0.1, "Health";
+    // Pickups (not in the Godot prototype)
+    ammo_pickup_respawn: 10.0, 1.0, 60.0, 0.5, "Pickups";
 }
 
 impl Tuning {

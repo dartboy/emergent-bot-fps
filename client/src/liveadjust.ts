@@ -3,6 +3,7 @@
 // the change is felt immediately. Shift multiplies the step by 10.
 // Settings save as usual; tuning values last for the session (use presets).
 
+import { actionLabel, onBindingsChanged } from "./bindings";
 import { setSetting, settings, SettingKey, onSettingsChanged } from "./settings";
 import { TuningMeta } from "./sim";
 
@@ -67,7 +68,8 @@ function decimals(step: number) {
   return s.includes(".") ? s.split(".")[1].length : 0;
 }
 
-const SLOT_KEYS = ["[ ]", "− ="];
+const slotKeys = (slot: 0 | 1) =>
+  slot === 0 ? `↓ ${actionLabel("live_a_down")} · ↑ ${actionLabel("live_a_up")}` : `↓ ${actionLabel("live_b_down")} · ↑ ${actionLabel("live_b_up")}`;
 
 export class LiveAdjust {
   private byId = new Map<string, LiveTarget>();
@@ -78,6 +80,7 @@ export class LiveAdjust {
   constructor(readonly targets: LiveTarget[], private tuning: TuningAccess, private toast: (t: string) => void) {
     for (const t of targets) this.byId.set(t.id, t);
     onSettingsChanged(() => this.render());
+    onBindingsChanged(() => this.render());
     this.render();
   }
 
@@ -131,7 +134,7 @@ export class LiveAdjust {
       (row.querySelector(".la-name") as HTMLElement).textContent = t.label;
       (row.querySelector(".la-val") as HTMLElement).textContent = v.toFixed(decimals(t.step));
       (row.querySelector(".la-fill") as HTMLElement).style.width = `${(Math.min(1, Math.max(0, frac)) * 100).toFixed(1)}%`;
-      (row.querySelector(".la-keys") as HTMLElement).textContent = `${SLOT_KEYS[slot]} · step ${t.step} (Shift ×10)`;
+      (row.querySelector(".la-keys") as HTMLElement).textContent = `${slotKeys(slot)} · step ${t.step} (Shift ×10)`;
       this.rows[slot] = row;
       kids.push(row);
     }

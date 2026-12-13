@@ -251,6 +251,6 @@ mod tests {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/parity/");
         assert_eq!(verify(&format!("{dir}wasm_parity_v1.json")), Ok(3600));
         // Recorded in the browser (WASM, real frame timing and look preview).
-        assert_eq!(verify(&format!("{dir}browser_session_v1.json")), Ok(140));
+        assert_eq!(verify(&format!("{dir}browser_session_v1.json")), Ok(180));
     }
 }

@@ -12,7 +12,7 @@ import { LiveAdjust, buildTargets } from "./liveadjust";
 import { Menus } from "./menus";
 import { Renderer } from "./renderer";
 import { onSettingsChanged, settings } from "./settings";
-import { EV, FLAG, P, SimHost } from "./sim";
+import { EV, FLAG, P, PK, SimHost } from "./sim";
 import { Viewmodel } from "./viewmodel";
 
 const DT = 1 / 60;
@@ -20,7 +20,7 @@ const DT = 1 / 60;
 const MAX_CATCHUP = 5;
 const PITCH_LIMIT = 89 * DEG;
 const PLAYER = 0;
-const MOVE_STATES = ["idle", "walk", "sprint", "crouch", "air", "slide", "dead"];
+const MOVE_STATES = ["idle", "walk", "sprint", "crouch", "air", "slide", "dead", "crouch_sprint"];
 
 interface Recording {
   format: "fps-recording-v1";
@@ -78,6 +78,11 @@ async function main() {
   let lastAssist = { target: false, strength: 0, slowdown: 1 };
   /** Copy of the latest packed pawn records (views die on memory growth). */
   let pawns = new Float32Array(host.pawns());
+  let pickups = new Float32Array(host.pickups());
+  const refreshPawns = () => {
+    pawns = new Float32Array(host.pawns());
+    pickups = new Float32Array(host.pickups());
+  };
   const boxes = new Float32Array(host.boxes());
 
   const lookTuning = (): LookTuning => ({
@@ -111,7 +116,7 @@ async function main() {
       tuningJson: () => host.sim.tuning_json(),
       respawnDummies: () => {
         host.sim.respawn_dead();
-        pawns = new Float32Array(host.pawns());
+        refreshPawns();
         hud.showToast("Respawned");
       },
       toggleRecord: () => toggleRecord(),
@@ -126,7 +131,7 @@ async function main() {
       },
       restoreSnapshot: () => {
         if (host.sim.restore_snapshot()) {
-          pawns = new Float32Array(host.pawns());
+          refreshPawns();
           fx.clear();
           cam.reset();
           refreshTuning();
@@ -240,7 +245,7 @@ async function main() {
   };
   function selfDamage() {
     host.sim.debug_damage(PLAYER, 25);
-    pawns = new Float32Array(host.pawns());
+    refreshPawns();
     hud.damaged(25);
   }
 
@@ -269,7 +274,7 @@ async function main() {
       // Recordings start from a fresh world so the native replay tool can rerun them.
       host.reset(seed, host.sim.tuning_json());
       host.sim.assist_reset();
-      pawns = new Float32Array(host.pawns());
+      refreshPawns();
       fx.clear();
       cam.reset();
       recording = {
@@ -318,6 +323,9 @@ async function main() {
         case EV.died:
           if (actor === PLAYER) hud.showToast("Eliminated");
           break;
+        case EV.picked_up:
+          if (actor === PLAYER) hud.showToast("+ Ammo (reserve full)");
+          break;
         case EV.respawned:
           if (actor === PLAYER) {
             cam.reset();
@@ -340,7 +348,7 @@ async function main() {
       recording.assist.push(Array.from(assistOut));
       recording.hashes.push(host.sim.state_hash());
     }
-    pawns = new Float32Array(host.pawns());
+    refreshPawns();
     handleEvents();
     if (settings.aim_assist && input.device === "pad") host.sim.assist_tick(cmd[5] > 0.5);
     else host.sim.assist_reset();
@@ -476,6 +484,19 @@ async function main() {
       const visor = add(feet, applyBasis(basis, [0, h - 0.3, -0.33]));
       compose(tmp, basis[0], basis[1], basis[2], [0.42, 0.12, 0.16], visor);
       renderer.draw(renderer.cube, tmp, [0.12, 0.14, 0.18]);
+    }
+    // Pickups: an olive ammo crate with a yellow band, while active.
+    {
+      const ks = host.layout.pickup.stride;
+      for (let i = 0; i + ks <= pickups.length; i += ks) {
+        if (pickups[i + PK.active] < 0.5) continue;
+        const half: Vec3 = [pickups[i + PK.hx], pickups[i + PK.hy], pickups[i + PK.hz]];
+        const c: Vec3 = [pickups[i + PK.x], pickups[i + PK.y] + half[1], pickups[i + PK.z]];
+        compose(tmp, [1, 0, 0], [0, 1, 0], [0, 0, 1], [half[0] * 2, half[1] * 2, half[2] * 2], c);
+        renderer.draw(renderer.cube, tmp, [0.36, 0.44, 0.22]);
+        compose(tmp, [1, 0, 0], [0, 1, 0], [0, 0, 1], [half[0] * 2 + 0.02, half[1] * 0.5, half[2] * 2 + 0.02], c);
+        renderer.draw(renderer.cube, tmp, [0.95, 0.78, 0.2]);
+      }
     }
     renderer.setBlend(true);
     fx.draw(renderer);

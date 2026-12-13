@@ -1,4 +1,4 @@
-//! Bot vision sensor, observation format v1 (rebuild.md): a 96 x 96
+//! Bot vision sensor, observation format v2 (rebuild.md): a 96 x 96
 //! perspective view from an actor's eye, 90 degree vertical FOV, written as
 //! two RGBA8 planes into reusable storage. CPU raycast against the same level
 //! boxes and pawn hitboxes that shots use, so it needs no GPU and native and
@@ -6,12 +6,17 @@
 //!
 //! Plane A: proximity, normal (bot right, world up, bot backward; yaw only).
 //! Plane B: screen displacement since the previous observation (x right,
-//! y down, pixels / 32), flag bits, reserved zero.
+//! y down, pixels / 32), flag bits, object-class bits.
+//!
+//! v2 (vs v1): the B.a byte, previously reserved zero, holds object-class
+//! bits (`level::object_class`; bit 0 = ammo pickup). Pickups are also
+//! flagged INTERACTABLE in B.b. Everything else is unchanged.
 //!
 //! The sensor only reads the world; it never changes simulation state.
 
 use crate::body::floor_max_angle;
-use crate::level::flags;
+use crate::level::{flags, object_class};
+use crate::pickup::PickupKind;
 use crate::math::{cos, deg_to_rad, tan, Vec3};
 use crate::world::{RayTarget, World};
 
@@ -19,6 +24,8 @@ pub const SENSOR_SIZE: usize = 96;
 pub const SENSOR_VFOV_DEG: f64 = 90.0;
 pub const SENSOR_FAR: f64 = 200.0;
 pub const SENSOR_NEAR: f64 = 0.04;
+/// Observation format version written by this sensor.
+pub const OBSERVATION_FORMAT: u32 = 2;
 /// Bytes in one RGBA8 plane.
 pub const PLANE_BYTES: usize = SENSOR_SIZE * SENSOR_SIZE * 4;
 /// Displacement in pixels is divided by this before encoding.
@@ -159,7 +166,30 @@ impl VisionSensor {
             for i in 0..SENSOR_SIZE {
                 let o = (j * SENSOR_SIZE + i) * 4;
                 let dir = cam.ray(i, j, th);
-                let Some(hit) = world.raycast(cam.eye, dir, SENSOR_FAR, Some(actor as usize)) else {
+                let hit = world.raycast(cam.eye, dir, SENSOR_FAR, Some(actor as usize));
+                let far = hit.map_or(SENSOR_FAR, |h| h.t);
+                // Pickups are sensor-only: nearer than the scene hit wins.
+                if let Some((t, n, k)) = world.raycast_pickups(cam.eye, dir, far) {
+                    let p = cam.eye + dir * t;
+                    out_a[o] = encode_proximity(t);
+                    out_a[o + 1] = encode_signed(n.dot(right));
+                    out_a[o + 2] = encode_signed(n.y);
+                    out_a[o + 3] = encode_signed(n.dot(back));
+                    // Static: motion comes from the camera only.
+                    let flow = self.prev.as_ref().and_then(|(pc, _)| {
+                        pc.project(p, th)
+                            .map(|(px, py)| ((i as f64 + 0.5) - px, (j as f64 + 0.5) - py))
+                    });
+                    let (fx, fy) = flow.unwrap_or((0.0, 0.0));
+                    out_b[o] = encode_signed(fx / FLOW_SCALE);
+                    out_b[o + 1] = encode_signed(fy / FLOW_SCALE);
+                    out_b[o + 2] = flags::INTERACTABLE;
+                    out_b[o + 3] = match world.pickups()[k].kind {
+                        PickupKind::Ammo => object_class::AMMO,
+                    };
+                    continue;
+                }
+                let Some(hit) = hit else {
                     // Sky: zero proximity, encoded-zero normal and motion, no flags.
                     out_a[o..o + 4].copy_from_slice(&[0, 128, 128, 128]);
                     out_b[o..o + 4].copy_from_slice(&[128, 128, 0, 0]);
@@ -268,6 +298,23 @@ mod tests {
         s.observe(&w, 0);
         let b = px(&s, 1, 48, 80);
         assert!(b[0] > 128, "scene moves right after turning left: {b:?}");
+    }
+
+    #[test]
+    fn sees_ammo_pickup_as_interactable_ammo() {
+        // The player spawns facing -Z; the first pickup is ahead and to the right.
+        let w = World::new(WorldConfig::default());
+        let mut s = VisionSensor::new();
+        s.observe(&w, 0);
+        let b = &s.planes()[PLANE_BYTES..];
+        let ammo = b
+            .chunks(4)
+            .filter(|c| c[3] & object_class::AMMO != 0)
+            .collect::<Vec<_>>();
+        assert!(!ammo.is_empty(), "ammo pickup visible from spawn");
+        assert!(ammo.iter().all(|c| c[2] & flags::INTERACTABLE != 0));
+        // Nothing else uses the object-class byte.
+        assert!(b.chunks(4).all(|c| c[3] == 0 || c[3] == object_class::AMMO));
     }
 
     #[test]

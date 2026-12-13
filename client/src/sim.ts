@@ -13,6 +13,8 @@ export interface Layout {
   pawn: { stride: number; fields: string[]; flags: string[]; move_states: string[] };
   event: { stride: number; header: string[]; types: { name: string; payload: string[] }[] };
   box: { stride: number; fields: string[]; kinds: string[] };
+  pickup: { stride: number; fields: string[]; kinds: string[] };
+  observation_format: number;
   sim_version: string;
   level_id: string;
   rng: string;
@@ -27,7 +29,7 @@ export interface TuningMeta {
   category: string;
 }
 
-export const LAYOUT_VERSION = 1;
+export const LAYOUT_VERSION = 2;
 
 /** Field offsets inside a pawn record. */
 export const P = {
@@ -39,12 +41,16 @@ export const P = {
 
 export const FLAG = {
   on_floor: 1 << 0, on_wall: 1 << 1, on_ceiling: 1 << 2, sprinting: 1 << 3, sliding: 1 << 4,
-  dead: 1 << 5, ads: 1 << 6, firing: 1 << 7, reloading: 1 << 8,
+  dead: 1 << 5, ads: 1 << 6, firing: 1 << 7, reloading: 1 << 8, crouch_sprinting: 1 << 9,
 } as const;
+
+/** Field offsets inside a pickup record. */
+export const PK = { id: 0, kind: 1, x: 2, y: 3, z: 4, hx: 5, hy: 6, hz: 7, active: 8, respawn_in: 9 } as const;
 
 export const EV = {
   jumped: 1, landed: 2, slide_started: 3, damaged: 4, died: 5, respawned: 6,
   fired: 7, hit: 8, dry_fire: 9, reload_started: 10, reload_finished: 11,
+  picked_up: 12, pickup_respawned: 13,
 } as const;
 
 export class SimHost {
@@ -91,6 +97,9 @@ export class SimHost {
   }
   boxes() {
     return this.view(this.sim.boxes_ptr(), this.sim.boxes_len());
+  }
+  pickups() {
+    return this.view(this.sim.pickups_ptr(), this.sim.pickups_len());
   }
   /** Bot vision planes A then B (RGBA8, 96x96 each); valid until the next sim call. */
   vision() {

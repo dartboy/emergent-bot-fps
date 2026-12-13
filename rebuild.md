@@ -94,7 +94,9 @@ Export one downloadable archive per session. Give each file a schema version and
 - At 20 Hz one view produces about 84.4 MiB per minute before compression. Stream bounded chunks to browser storage or downloadable segments. Surface dropped samples, storage failures and incomplete sessions. Never silently relabel a missing frame. Flush on stop and preserve completed chunks.
 - Verify alignment by changing only the current look command in a replay. The current image and state must match, while the next pose must differ. Compare same-build state hashes under identical inputs, seeds and tuning. Cross-engine parity uses measured tolerances.
 
-## Observation format v1
+## Observation format v2
+
+v2 differs from v1 only in byte 7: the reserved B.a byte now carries object-class bits (bit 0 = ammo pickup), and pickups set the interactable flag. Sensor-only pickups never block shots or movement.
 
 Render a 96 × 96 perspective view from the observed actor’s eye. Start with a fixed 90° vertical sensor FOV, square aspect and identical clipping planes across backends. Both paths produce the same two RGBA8 planes. For the WebGL benchmark use one framebuffer with two linear RGBA8 colour attachments, drawBuffers and a shared depth attachment. Write both outputs in one fragment pass. Use depth testing, opaque writes, no blending, dithering, MSAA, sRGB conversion or post-processing. Sample data textures with nearest filtering.
 
@@ -104,7 +106,7 @@ Render a 96 × 96 perspective view from the observed actor’s eye. Start with a
 | 1–3 | A.gba | Geometric surface normal along bot right, world up and bot backward, using yaw only |
 | 4–5 | B.rg | Screen displacement X right, Y down, since previous observation |
 | 6 | B.b | Flags in bit order 0–7 below |
-| 7 | B.a | Reserved, clear to zero |
+| 7 | B.a | Object class bits: 0 ammo pickup; others reserved, clear to zero (v1: reserved) |
 
 Store attachments as two contiguous 36,864-byte planes, RGBA interleaved within each. Total 72 KiB per observation, about 1.47 MB/s at 20 Hz. Flip WebGL rows once to top-left origin. Round proximity times 255. Encode signed values as round(127 × clamp(value, −1, 1)) + 128. Divide displacement in pixels by 32 before encoding. Use 128 for zero motion. Clear background normals to encoded zero.
 

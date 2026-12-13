@@ -29,10 +29,12 @@ pub struct InputState {
     pub reload: bool,
 }
 
+/// Non-finite becomes zero, and -0 becomes +0: JSON writes -0 as 0, so a
+/// recorded command would otherwise replay with different state-hash bits.
 #[inline]
 fn finite(v: f32) -> f64 {
     if v.is_finite() {
-        v as f64
+        v as f64 + 0.0
     } else {
         0.0
     }
@@ -133,5 +135,9 @@ mod tests {
         assert!(s.fire && !s.ads && s.jump && s.reload);
         let r = InputState::from_array(&s.to_array());
         assert_eq!(r.buttons_bits(), s.buttons_bits());
+        let z = InputState::from_array(&[-0.0; 10]).with_assist(-0.0, -0.0);
+        assert!([z.move_x, z.move_y, z.look_x, z.look_y, z.assist_x, z.assist_y]
+            .iter()
+            .all(|v| v.to_bits() == 0));
     }
 }

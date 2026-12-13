@@ -2,6 +2,7 @@
   {"name":"walk_speed","default":5.0,"min":1.0,"max":12.0,"step":0.1,"category":"Movement"},
   {"name":"sprint_speed","default":7.5,"min":2.0,"max":16.0,"step":0.1,"category":"Movement"},
   {"name":"crouch_speed","default":2.6,"min":0.5,"max":8.0,"step":0.1,"category":"Movement"},
+  {"name":"crouch_sprint_speed","default":5.0,"min":0.5,"max":10.0,"step":0.1,"category":"Movement"},
   {"name":"ads_move_mult","default":0.6,"min":0.2,"max":1.0,"step":0.05,"category":"Movement"},
   {"name":"ground_accel","default":70.0,"min":5.0,"max":200.0,"step":1.0,"category":"Movement"},
   {"name":"ground_decel","default":55.0,"min":5.0,"max":200.0,"step":1.0,"category":"Movement"},
@@ -65,5 +66,6 @@
   {"name":"player_max_health","default":100.0,"min":1.0,"max":500.0,"step":1.0,"category":"Health"},
   {"name":"dummy_max_health","default":100.0,"min":1.0,"max":1000.0,"step":1.0,"category":"Health"},
   {"name":"respawn_time","default":2.0,"min":0.0,"max":10.0,"step":0.1,"category":"Health"},
-  {"name":"dummy_strafe_speed","default":3.5,"min":0.0,"max":10.0,"step":0.1,"category":"Health"}
+  {"name":"dummy_strafe_speed","default":3.5,"min":0.0,"max":10.0,"step":0.1,"category":"Health"},
+  {"name":"ammo_pickup_respawn","default":10.0,"min":1.0,"max":60.0,"step":0.5,"category":"Pickups"}
 ]

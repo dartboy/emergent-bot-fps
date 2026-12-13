@@ -36,6 +36,8 @@ pub enum MoveState {
     Air = 4,
     Slide = 5,
     Dead = 6,
+    /// Crouched with sprint held: `crouch_sprint_speed` instead of `crouch_speed`.
+    CrouchSprint = 7,
 }
 
 impl MoveState {
@@ -48,6 +50,7 @@ impl MoveState {
             MoveState::Air => "air",
             MoveState::Slide => "slide",
             MoveState::Dead => "dead",
+            MoveState::CrouchSprint => "crouch_sprint",
         }
     }
 }
@@ -128,6 +131,11 @@ pub struct Pawn {
 
     pub crouch_amount: f64,
     pub is_sprinting: bool,
+    /// Crouched, sprint held and moving forward on the floor.
+    pub is_crouch_sprinting: bool,
+    /// The pawn left the floor while sprinting (jump or ledge). Lets a crouch
+    /// held on the landing tick start a slide; cleared on landing.
+    pub sprint_airborne: bool,
     pub is_sliding: bool,
     pub is_ads: bool,
     pub is_firing: bool,
@@ -187,6 +195,8 @@ impl Pawn {
             prev_input: InputState::default(),
             crouch_amount: 0.0,
             is_sprinting: false,
+            is_crouch_sprinting: false,
+            sprint_airborne: false,
             is_sliding: false,
             is_ads: false,
             is_firing: false,
@@ -251,7 +261,11 @@ impl Pawn {
         } else if !self.is_on_floor() {
             MoveState::Air
         } else if self.crouch_amount > 0.5 {
-            MoveState::Crouch
+            if self.is_crouch_sprinting {
+                MoveState::CrouchSprint
+            } else {
+                MoveState::Crouch
+            }
         } else if self.is_sprinting {
             MoveState::Sprint
         } else if self.horizontal_speed() > 0.2 {
@@ -297,6 +311,8 @@ impl Pawn {
         events: &mut Vec<Event>,
     ) {
         let on_floor = self.is_on_floor();
+        // First tick on the floor after being airborne (air_time is reset below).
+        let just_landed = on_floor && self.air_time > 0.0;
 
         // Timers
         self.slide_cooldown = (self.slide_cooldown - dt).max(0.0);
@@ -331,14 +347,18 @@ impl Pawn {
             && !s.crouch)
             || (self.is_sprinting && !on_floor && forward_ok && s.sprint);
 
-        // Slide start: crouch pressed while sprinting fast
+        // Slide start: crouch pressed while sprinting fast, or crouch held on
+        // landing from a sprint jump (a walking jump never qualifies).
         let crouch_edge = s.crouch && !self.prev_input.crouch;
-        if crouch_edge
+        let sprint_landing = just_landed && self.sprint_airborne && s.crouch;
+        if just_landed {
+            self.sprint_airborne = false;
+        }
+        if (sprint_landing || (crouch_edge && (self.is_sprinting || self.prev_input.sprint)))
             && !self.is_sliding
             && on_floor
             && self.slide_cooldown <= 0.0
             && hspeed >= t.slide_min_start_speed
-            && (self.is_sprinting || self.prev_input.sprint)
         {
             self.is_sliding = true;
             self.is_sprinting = false;
@@ -356,6 +376,16 @@ impl Pawn {
         }
 
         self.update_crouch(s.crouch || self.is_sliding, on_floor, scene, t, dt);
+
+        // Crouch sprint: a faster crouch walk. Same gates as sprint, except it
+        // needs the crouch (held, or forced by low headroom) instead of forbidding it.
+        self.is_crouch_sprinting = s.sprint
+            && forward_ok
+            && on_floor
+            && (s.crouch || self.crouch_amount > 0.5)
+            && !self.is_sliding
+            && !self.is_ads
+            && !self.is_firing;
 
         // Horizontal velocity
         if self.is_sliding {
@@ -428,6 +458,10 @@ impl Pawn {
         self.body.move_and_slide(scene, dt);
 
         let now_floor = self.is_on_floor();
+        if self.was_on_floor && !now_floor {
+            // Took off (jump or ledge): remember whether it was at a sprint.
+            self.sprint_airborne = self.is_sprinting;
+        }
         if now_floor && !self.was_on_floor {
             events.push(Event {
                 actor: self.id,
@@ -445,7 +479,12 @@ impl Pawn {
         } else {
             t.walk_speed
         };
-        speed = lerp(speed, t.crouch_speed, self.crouch_amount);
+        let crouched = if self.is_crouch_sprinting {
+            t.crouch_sprint_speed
+        } else {
+            t.crouch_speed
+        };
+        speed = lerp(speed, crouched, self.crouch_amount);
         if self.is_ads {
             speed *= t.ads_move_mult;
         }
@@ -507,6 +546,8 @@ impl Pawn {
         self.dead = true;
         self.is_sliding = false;
         self.is_sprinting = false;
+        self.is_crouch_sprinting = false;
+        self.sprint_airborne = false;
         self.body.velocity = Vec3::ZERO;
         // Godot's SceneTree timer fires in the idle step after `respawn_time`
         // seconds of frames, so the pawn is back for the tick after that.

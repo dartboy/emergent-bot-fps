@@ -13,6 +13,7 @@ pub mod input;
 pub mod level;
 pub mod math;
 pub mod pawn;
+pub mod pickup;
 pub mod rng;
 pub mod tuning;
 pub mod vision;
@@ -27,4 +28,4 @@ pub use tuning::{Tuning, PARAMS};
 pub use world::{ControllerSpec, Event, EventKind, Snapshot, World, WorldConfig, DT, TICK_RATE};
 
 /// Version of the simulation rules; bump when any behaviour changes.
-pub const SIM_VERSION: &str = "sim-0.1.0";
+pub const SIM_VERSION: &str = "sim-0.2.0";

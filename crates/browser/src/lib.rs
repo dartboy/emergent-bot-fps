@@ -11,7 +11,7 @@ use sim::vision::VisionSensor;
 use sim::{EventKind, Snapshot, World, WorldConfig, INPUT_FLOATS};
 use wasm_bindgen::prelude::*;
 
-pub const LAYOUT_VERSION: u32 = 1;
+pub const LAYOUT_VERSION: u32 = 2;
 
 /// Pawn record fields, in order. Stride = `PAWN_FIELDS.len()`.
 pub const PAWN_FIELDS: &[&str] = &[
@@ -59,8 +59,18 @@ pub const PAWN_FLAGS: &[&str] = &[
     "ads",
     "firing",
     "reloading",
+    "crouch_sprinting",
 ];
-pub const MOVE_STATES: &[&str] = &["idle", "walk", "sprint", "crouch", "air", "slide", "dead"];
+pub const MOVE_STATES: &[&str] = &[
+    "idle",
+    "walk",
+    "sprint",
+    "crouch",
+    "air",
+    "slide",
+    "dead",
+    "crouch_sprint",
+];
 pub const EVENT_STRIDE: usize = 12;
 /// Event types (index = type id). Payload p0..p9 per type in `layout()`.
 pub const EVENT_TYPES: &[(&str, &str)] = &[
@@ -79,6 +89,22 @@ pub const EVENT_TYPES: &[(&str, &str)] = &[
     ("dry_fire", ""),
     ("reload_started", ""),
     ("reload_finished", ""),
+    ("picked_up", "pickup,kind"),
+    ("pickup_respawned", "pickup"),
+];
+/// Pickup record: id, kind (0 = ammo), base xyz, half extents xyz, active,
+/// seconds until it reappears (0 while active).
+pub const PICKUP_FIELDS: &[&str] = &[
+    "id",
+    "kind",
+    "x",
+    "y",
+    "z",
+    "hx",
+    "hy",
+    "hz",
+    "active",
+    "respawn_in",
 ];
 /// Static box record: id, kind, flags, center xyz, half xyz, basis columns x/y/z.
 pub const BOX_FIELDS: &[&str] = &[
@@ -93,6 +119,7 @@ pub struct Sim {
     events: Vec<f32>,
     applied: Vec<f32>,
     boxes: Vec<f32>,
+    pickups: Vec<f32>,
     assist: AimAssist,
     human: u32,
     snapshot: Option<Snapshot>,
@@ -146,6 +173,7 @@ impl Sim {
             events: Vec::new(),
             applied: Vec::new(),
             boxes: Vec::new(),
+            pickups: Vec::new(),
             assist: AimAssist::default(),
             human: 0,
             snapshot: None,
@@ -176,6 +204,8 @@ impl Sim {
              \"pawn\":{{\"stride\":{},\"fields\":[{}],\"flags\":[{}],\"move_states\":[{}]}},\
              \"event\":{{\"stride\":{EVENT_STRIDE},\"header\":[\"type\",\"actor\"],\"types\":[{events}]}},\
              \"box\":{{\"stride\":{},\"fields\":[{}],\"kinds\":[\"floor\",\"wall\",\"cover\"]}},\
+             \"pickup\":{{\"stride\":{},\"fields\":[{}],\"kinds\":[\"ammo\"]}},\
+             \"observation_format\":{},\
              \"sim_version\":{},\"level_id\":{},\"rng\":{}}}",
             sim::TICK_RATE,
             PAWN_FIELDS.len(),
@@ -184,6 +214,9 @@ impl Sim {
             list(MOVE_STATES),
             BOX_FIELDS.len(),
             list(BOX_FIELDS),
+            PICKUP_FIELDS.len(),
+            list(PICKUP_FIELDS),
+            sim::vision::OBSERVATION_FORMAT,
             json_str(sim::SIM_VERSION),
             json_str(sim::level::ARENA_LEVEL_ID),
             json_str(sim::rng::RNG_STREAM_VERSION),
@@ -237,10 +270,17 @@ impl Sim {
     pub fn boxes_len(&self) -> usize {
         self.boxes.len()
     }
+    /// Pickups (refreshed every step).
+    pub fn pickups_ptr(&self) -> *const f32 {
+        self.pickups.as_ptr()
+    }
+    pub fn pickups_len(&self) -> usize {
+        self.pickups.len()
+    }
 
-    // ---- vision sensor (observation format v1; read-only on the world)
+    // ---- vision sensor (observation format v2; read-only on the world)
     /// Render one 96x96 observation from `actor`'s eye into the sensor
-    /// buffer: plane A (proximity, normal) then plane B (flow, flags, 0).
+    /// buffer: plane A (proximity, normal) then plane B (flow, flags, object class).
     pub fn vision_observe(&mut self, actor: u32) {
         self.sensor.observe(&self.world, actor);
     }
@@ -385,6 +425,7 @@ impl Sim {
                 p.is_ads,
                 p.is_firing,
                 p.weapon.reloading,
+                p.is_crouch_sprinting,
             ]
             .iter()
             .enumerate()
@@ -428,6 +469,29 @@ impl Sim {
             ];
             debug_assert_eq!(rec.len(), PAWN_FIELDS.len());
             self.pawns.extend(rec.iter().map(|&v| v as f32));
+        }
+        self.pickups.clear();
+        for k in self.world.pickups() {
+            let half = k.obb().half;
+            let respawn_in = k
+                .respawn_tick
+                .map_or(0.0, |r| r.saturating_sub(tick) as f64 * sim::DT);
+            self.pickups.extend(
+                [
+                    k.id as f64,
+                    k.kind as u8 as f64,
+                    k.base.x,
+                    k.base.y,
+                    k.base.z,
+                    half.x,
+                    half.y,
+                    half.z,
+                    k.active as u8 as f64,
+                    respawn_in,
+                ]
+                .iter()
+                .map(|&v| v as f32),
+            );
         }
         for s in self.world.applied_inputs() {
             self.applied.extend_from_slice(&s.to_array());
@@ -483,6 +547,15 @@ impl Sim {
                 EventKind::DryFire => r[0] = 9.0,
                 EventKind::ReloadStarted => r[0] = 10.0,
                 EventKind::ReloadFinished => r[0] = 11.0,
+                EventKind::PickedUp { pickup, kind } => {
+                    r[0] = 12.0;
+                    r[2] = pickup as f32;
+                    r[3] = kind as u8 as f32;
+                }
+                EventKind::PickupRespawned { pickup } => {
+                    r[0] = 13.0;
+                    r[2] = pickup as f32;
+                }
             }
             self.events.extend_from_slice(&r);
         }
@@ -499,7 +572,8 @@ mod tests {
         assert_eq!(s.pawns_len(), 6 * PAWN_FIELDS.len());
         assert_eq!(s.boxes_len(), 14 * BOX_FIELDS.len());
         let l = Sim::layout();
-        assert!(l.starts_with("{\"version\":1"));
+        assert!(l.starts_with("{\"version\":2"));
+        assert_eq!(s.pickups_len(), 3 * PICKUP_FIELDS.len());
         assert!(l.contains("\"fired\""));
     }
 
