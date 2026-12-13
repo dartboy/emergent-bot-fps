@@ -8,7 +8,12 @@
 //!       Rerun browser recordings (fps-recording-v1) and check every tick's hash.
 //!   replay gen-fixture [--out FILE] [--ticks N] [--seed S]
 //!       Write the native recording used by the native/WASM parity check.
+//!   replay mapgen --seed S
+//!       Print a generated map's parameters, attempts and an ASCII top view.
+//!   replay mapgen --count N [--start S]
+//!       Sweep N map seeds: rejection rate, fallbacks, worst generation time.
 
+mod mapgen;
 mod recording;
 
 use std::time::Instant;
@@ -60,8 +65,17 @@ fn main() {
             std::fs::write(&out, serde_json::to_string(&v).unwrap()).expect("write fixture");
             println!("wrote {out}: {summary}");
         }
+        "mapgen" => {
+            let seed =
+                |n: &str| opt(n).map(|s| mapgen::parse_seed(&s).expect("seed: decimal or 0x hex"));
+            if let Some(count) = opt("--count").and_then(|s| s.parse().ok()) {
+                mapgen::sweep(seed("--start").unwrap_or(0), count);
+            } else {
+                mapgen::show(seed("--seed").unwrap_or(1));
+            }
+        }
         _ => {
-            eprintln!("usage: replay [bench|tuning|verify|gen-fixture] ...");
+            eprintln!("usage: replay [bench|tuning|verify|gen-fixture|mapgen] ...");
             std::process::exit(2);
         }
     }

@@ -210,7 +210,8 @@ pub struct GeneratedMap {
     /// Side A, side B.
     pub spawns: [SpawnPoint; 2],
     pub pickups: Vec<PickupSpawn>,
-    /// Generation attempts used (1 = first try). 0 for the fallback layout.
+    /// Generation attempts used (1 = first try); `max_attempts` when the
+    /// fallback layout was used.
     pub attempts: u32,
     /// Every attempt failed validation; this is the fixed fallback layout.
     pub fallback: bool,
@@ -257,11 +258,31 @@ pub fn shell(width: f64, depth: f64) -> Vec<Obb> {
     let (hx, hz) = (width * 0.5, depth * 0.5);
     let (wh, t) = (WALL_HEIGHT, WALL_THICKNESS);
     use SurfaceKind::*;
-    add(Vec3::new(0.0, -0.5, 0.0), Vec3::new(width, 1.0, depth), Floor);
-    add(Vec3::new(0.0, wh * 0.5, -hz - t * 0.5), Vec3::new(width + 2.0 * t, wh, t), Wall);
-    add(Vec3::new(0.0, wh * 0.5, hz + t * 0.5), Vec3::new(width + 2.0 * t, wh, t), Wall);
-    add(Vec3::new(-hx - t * 0.5, wh * 0.5, 0.0), Vec3::new(t, wh, depth), Wall);
-    add(Vec3::new(hx + t * 0.5, wh * 0.5, 0.0), Vec3::new(t, wh, depth), Wall);
+    add(
+        Vec3::new(0.0, -0.5, 0.0),
+        Vec3::new(width, 1.0, depth),
+        Floor,
+    );
+    add(
+        Vec3::new(0.0, wh * 0.5, -hz - t * 0.5),
+        Vec3::new(width + 2.0 * t, wh, t),
+        Wall,
+    );
+    add(
+        Vec3::new(0.0, wh * 0.5, hz + t * 0.5),
+        Vec3::new(width + 2.0 * t, wh, t),
+        Wall,
+    );
+    add(
+        Vec3::new(-hx - t * 0.5, wh * 0.5, 0.0),
+        Vec3::new(t, wh, depth),
+        Wall,
+    );
+    add(
+        Vec3::new(hx + t * 0.5, wh * 0.5, 0.0),
+        Vec3::new(t, wh, depth),
+        Wall,
+    );
     boxes
 }
 
@@ -346,7 +367,9 @@ pub fn fallback(map_seed: u64) -> GeneratedMap {
         a(Crate, (4.0, 0.625, 21.0), (1.25, 1.25, 1.25)),
         // Lane blocker on the spawn line.
         a(FullWall, (0.0, 1.25, 12.0), (6.0, 2.5, 1.0)),
-        a(Pillar, (9.0, 1.5, 6.0), (1.0, 3.0, 1.0)),
+        a(FullWall, (12.0, 1.25, 6.0), (8.0, 2.5, 1.0)),
+        a(FullWall, (-6.0, 1.25, 17.0), (4.0, 2.5, 1.0)),
+        a(Pillar, (-20.0, 1.5, 20.0), (1.0, 3.0, 1.0)),
         a(Crate, (-9.0, 0.625, 8.0), (1.25, 1.25, 1.25)),
         a(FullWall, (16.0, 1.25, 16.0), (1.0, 2.5, 6.0)),
         a(LowWall, (-15.0, 0.5, 14.0), (4.0, 1.0, 1.0)),
@@ -368,7 +391,980 @@ pub fn fallback(map_seed: u64) -> GeneratedMap {
     m
 }
 
-/// Generate the map for `map_seed`.
+// ---------------------------------------------------------------- generator
+
+use crate::geom::{capsule_obb, ray_obb};
+use crate::math::{cos, deg_to_rad, tan};
+use crate::pawn::{EYE_FROM_TOP, RADIUS};
+use crate::rng::{Rng, StreamKind};
+use crate::tuning::Tuning;
+
+/// Generator probabilities, sizes and validation thresholds. Movement limits
+/// come from `Tuning::default()` (not live tuning), so a seed's map does not
+/// change when the dev panel does; changing those defaults changes maps and
+/// needs a `MAPGEN_VERSION` bump.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapGenParams {
+    /// Arena interior width and depth: `size_min..=size_max` in `size_step`s.
+    pub size_min: f64,
+    pub size_max: f64,
+    pub size_step: f64,
+    /// Chance of 180° rotation (else mirror across z = 0).
+    pub rotate_chance: f64,
+    pub verticality_chance: f64,
+    pub crawlspace_chance: f64,
+    pub centre_feature_chance: f64,
+    pub centre_pickup_chance: f64,
+    /// Chance that spawn A is shifted off the centre line.
+    pub spawn_offset_chance: f64,
+    /// Chance of a second ammo pair.
+    pub second_pickup_chance: f64,
+    /// General cover pieces per 100 m² of the A half.
+    pub density_min: f64,
+    pub density_max: f64,
+    /// Minimum walkable gap between pieces and from the outer walls.
+    pub gap: f64,
+    /// No box within this distance of a spawn.
+    pub spawn_clear: f64,
+    /// Some cover >= 1 m tall within this distance of each spawn.
+    pub spawn_cover_radius: f64,
+    /// Pickups at least this far from both spawns.
+    pub pickup_spawn_distance: f64,
+    /// Highest ledge counted as reachable by jumping.
+    pub jump_reach: f64,
+    /// Highest rise between neighbouring walk cells counted as walking.
+    pub walk_rise: f64,
+    /// Reject when more than this fraction of the eye-height lanes along the
+    /// spawn axis run wall to wall unblocked.
+    pub max_open_lane_fraction: f64,
+    pub max_attempts: u32,
+}
+
+impl Default for MapGenParams {
+    fn default() -> Self {
+        MapGenParams {
+            size_min: 40.0,
+            size_max: 80.0,
+            size_step: 4.0,
+            rotate_chance: 0.5,
+            verticality_chance: 0.8,
+            crawlspace_chance: 0.7,
+            centre_feature_chance: 0.75,
+            centre_pickup_chance: 0.5,
+            spawn_offset_chance: 0.5,
+            second_pickup_chance: 0.5,
+            density_min: 0.8,
+            density_max: 1.4,
+            gap: 1.5,
+            spawn_clear: 2.0,
+            spawn_cover_radius: 6.0,
+            pickup_spawn_distance: 6.0,
+            jump_reach: 0.9,
+            walk_rise: 0.3,
+            max_open_lane_fraction: 0.3,
+            max_attempts: 32,
+        }
+    }
+}
+
+/// Fixed ramp angles (degrees), well under the 46° floor limit.
+pub const RAMP_ANGLES: [f64; 3] = [10.0, 15.0, 20.0];
+/// Platform heights; the ones above `jump_reach` are ramp-only.
+pub const PLATFORM_HEIGHTS: [f64; 4] = [0.75, 1.0, 1.25, 1.5];
+pub const RAMP_THICKNESS: f64 = 0.25;
+/// Crawlspace inner width and wall thickness.
+pub const CRAWL_WIDTH: f64 = 3.0;
+pub const CRAWL_WALL: f64 = 0.5;
+
+/// Why an attempt was rejected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reject {
+    SpawnCoverPlacement,
+    SpawnClear,
+    SpawnCover,
+    LineOfSight,
+    OpenLanes,
+    Unreachable,
+    Pickups,
+}
+
+impl Reject {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Reject::SpawnCoverPlacement => "spawn_cover_placement",
+            Reject::SpawnClear => "spawn_clear",
+            Reject::SpawnCover => "spawn_cover",
+            Reject::LineOfSight => "line_of_sight",
+            Reject::OpenLanes => "open_lanes",
+            Reject::Unreachable => "unreachable",
+            Reject::Pickups => "pickups",
+        }
+    }
+}
+
+#[inline]
+fn snap(v: f64) -> f64 {
+    (v * 4.0).round() / 4.0
+}
+
+fn pick<T: Copy>(rng: &mut Rng, items: &[T]) -> T {
+    items[(rng.next_u64() % items.len() as u64) as usize]
+}
+
+/// Multiples of `step` in `[lo, hi]`, uniformly.
+fn steps(rng: &mut Rng, lo: f64, hi: f64, step: f64) -> f64 {
+    let n = ((hi - lo) / step).round() as u64;
+    lo + step * (rng.next_u64() % (n + 1)) as f64
+}
+
+fn overlaps(a: &Rect, b: &Rect) -> bool {
+    a.x0 < b.x1 && b.x0 < a.x1 && a.z0 < b.z1 && b.z0 < a.z1
+}
+
+/// Seed salt for retry `attempt` (0 for the first attempt).
+pub fn attempt_salt(attempt: u32) -> u64 {
+    (attempt as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// Unit direction a ramp with quarter-turn yaw `q` rises toward.
+fn rise_dir(q: u8) -> Vec3 {
+    match q % 4 {
+        0 => Vec3::new(0.0, 0.0, -1.0),
+        1 => Vec3::new(-1.0, 0.0, 0.0),
+        2 => Vec3::new(0.0, 0.0, 1.0),
+        _ => Vec3::new(1.0, 0.0, 0.0),
+    }
+}
+
+struct Builder<'a> {
+    p: &'a MapGenParams,
+    symmetry: Symmetry,
+    width: f64,
+    depth: f64,
+    spawns: [Vec3; 2],
+    /// Footprints of everything placed, mirrors included (S-invariant set).
+    placed: Vec<Rect>,
+    centre: Vec<Piece>,
+    half: Vec<Piece>,
+}
+
+impl Builder<'_> {
+    fn inside(&self, r: &Rect) -> bool {
+        let (hx, hz) = (self.width * 0.5, self.depth * 0.5);
+        r.x0 >= -hx && r.x1 <= hx && r.z0 >= -hz && r.z1 <= hz
+    }
+
+    /// Place a group of pieces (members may touch each other) if every member
+    /// keeps the gap to everything placed, the walls and the spawns.
+    fn try_group(&mut self, group: &[Piece], centre: bool) -> bool {
+        let gap = self.p.gap;
+        let mut fps = Vec::with_capacity(group.len());
+        for piece in group {
+            let fp = piece.footprint();
+            let grown = fp.inflate(gap);
+            if !self.inside(&grown) || (!centre && fp.z0 < gap * 0.5) {
+                return false;
+            }
+            if self
+                .spawns
+                .iter()
+                .any(|s| fp.distance_to(s.x, s.z) < self.p.spawn_clear)
+            {
+                return false;
+            }
+            if self.placed.iter().any(|r| overlaps(&grown, r)) {
+                return false;
+            }
+            fps.push(fp);
+        }
+        for (piece, fp) in group.iter().zip(fps) {
+            self.placed.push(fp);
+            if centre {
+                self.centre.push(*piece);
+            } else {
+                self.placed
+                    .push(piece.transformed(self.symmetry).footprint());
+                self.half.push(*piece);
+            }
+        }
+        true
+    }
+
+    /// x on the spawn-to-spawn line at depth z.
+    fn line_x(&self, z: f64) -> f64 {
+        let (a, b) = (self.spawns[0], self.spawns[1]);
+        a.x + (b.x - a.x) * (z - a.z) / (b.z - a.z)
+    }
+
+    fn random_center(&self, rng: &mut Rng, size: Vec3) -> (f64, f64) {
+        let g = self.p.gap;
+        let (hx, hz) = (size.x * 0.5, size.z * 0.5);
+        let x = snap(rng.randf_range(-self.width * 0.5 + g + hx, self.width * 0.5 - g - hx));
+        let z = snap(rng.randf_range(g * 0.5 + hz, self.depth * 0.5 - g - hz));
+        (x, z)
+    }
+}
+
+fn centre_feature(rng: &mut Rng) -> Vec<Piece> {
+    use PieceKind::*;
+    match rng.next_u64() % 3 {
+        0 => {
+            let d = pick(rng, &[2.5, 3.0]);
+            [(-d, -d), (d, -d), (-d, d), (d, d)]
+                .iter()
+                .map(|&(x, z)| Piece::aabb(Pillar, Vec3::new(x, 1.5, z), Vec3::new(1.0, 3.0, 1.0)))
+                .collect()
+        }
+        1 => {
+            let l = pick(rng, &[5.0, 6.0, 7.0]);
+            vec![
+                Piece::aabb(LowWall, Vec3::new(0.0, 0.5, 0.0), Vec3::new(l, 1.0, 1.0)),
+                Piece::aabb(LowWall, Vec3::new(0.0, 0.5, 0.0), Vec3::new(1.0, 1.0, l)),
+            ]
+        }
+        _ => {
+            let l = pick(rng, &[4.0, 6.0, 8.0]);
+            vec![Piece::aabb(
+                FullWall,
+                Vec3::new(0.0, 1.25, 0.0),
+                Vec3::new(l, 2.5, 1.0),
+            )]
+        }
+    }
+}
+
+/// A platform with one ramp on side `q` (the ramp rises toward `rise_dir(q)`).
+pub fn platform_with_ramp(
+    center: (f64, f64),
+    size: (f64, f64),
+    h: f64,
+    q: u8,
+    angle: f64,
+    ramp_w: f64,
+) -> [Piece; 2] {
+    let (cx, cz) = center;
+    let (pw, pd) = size;
+    let platform = Piece::aabb(
+        PieceKind::Platform,
+        Vec3::new(cx, h * 0.5, cz),
+        Vec3::new(pw, h, pd),
+    );
+    let u = -rise_dir(q);
+    let edge = Vec3::new(cx + u.x * pw * 0.5, h, cz + u.z * pd * 0.5);
+    let a = deg_to_rad(angle);
+    // Top surface from the platform edge down to the floor, continued 0.5 m
+    // under the floor so the low end has no lip.
+    let run = h / tan(a) + 0.5;
+    let mid = edge + u * (run * 0.5) - Vec3::UP * (run * 0.5 * tan(a));
+    let mut ramp = Piece {
+        kind: PieceKind::Ramp,
+        center: mid,
+        size: Vec3::new(ramp_w, RAMP_THICKNESS, run / cos(a)),
+        yaw_q: q,
+        pitch_deg: angle,
+    };
+    let n = ramp.basis().y;
+    ramp.center = mid - n * (RAMP_THICKNESS * 0.5);
+    [platform, ramp]
+}
+
+/// Roof slab and two side walls with `clearance` underneath.
+pub fn crawlspace(center: (f64, f64), len: f64, along_z: bool, clearance: f64) -> [Piece; 3] {
+    let (cx, cz) = center;
+    let outer = CRAWL_WIDTH + 2.0 * CRAWL_WALL;
+    let off = (CRAWL_WIDTH + CRAWL_WALL) * 0.5;
+    let sz = |w: f64, h: f64| {
+        if along_z {
+            Vec3::new(w, h, len)
+        } else {
+            Vec3::new(len, h, w)
+        }
+    };
+    let at = |o: f64, y: f64| {
+        if along_z {
+            Vec3::new(cx + o, y, cz)
+        } else {
+            Vec3::new(cx, y, cz + o)
+        }
+    };
+    [
+        Piece::aabb(
+            PieceKind::CrawlRoof,
+            at(0.0, clearance + 0.25),
+            sz(outer, 0.5),
+        ),
+        Piece::aabb(
+            PieceKind::CrawlWall,
+            at(-off, clearance * 0.5),
+            sz(CRAWL_WALL, clearance),
+        ),
+        Piece::aabb(
+            PieceKind::CrawlWall,
+            at(off, clearance * 0.5),
+            sz(CRAWL_WALL, clearance),
+        ),
+    ]
+}
+
+fn general_piece(rng: &mut Rng) -> Piece {
+    use PieceKind::*;
+    let r = rng.randf();
+    let along_z = rng.randf() < 0.5;
+    let wall = |l: f64, h: f64| {
+        if along_z {
+            Vec3::new(1.0, h, l)
+        } else {
+            Vec3::new(l, h, 1.0)
+        }
+    };
+    let (kind, size) = if r < 0.3 {
+        (LowWall, wall(steps(rng, 2.0, 4.0, 0.5), 1.0))
+    } else if r < 0.55 {
+        (Crate, Vec3::new(1.25, 1.25, 1.25))
+    } else if r < 0.85 {
+        (FullWall, wall(steps(rng, 3.0, 8.0, 0.5), 2.5))
+    } else {
+        (Pillar, Vec3::new(1.0, 3.0, 1.0))
+    };
+    Piece::aabb(kind, Vec3::new(0.0, size.y * 0.5, 0.0), size)
+}
+
+/// One generation attempt with the stream for `stream_seed`.
+fn attempt(
+    map_seed: u64,
+    stream_seed: u64,
+    p: &MapGenParams,
+    t: &Tuning,
+) -> Result<GeneratedMap, Reject> {
+    let mut rng = Rng::stream(stream_seed, StreamKind::MapGen, 0);
+    let symmetry = if rng.randf() < p.rotate_chance {
+        Symmetry::Rotate180
+    } else {
+        Symmetry::MirrorZ
+    };
+    let mut width = steps(&mut rng, p.size_min, p.size_max, p.size_step);
+    let mut depth = steps(&mut rng, p.size_min, p.size_max, p.size_step);
+    if depth < width {
+        core::mem::swap(&mut width, &mut depth);
+    }
+    let has_vert = rng.randf() < p.verticality_chance;
+    let has_crawl = rng.randf() < p.crawlspace_chance;
+    let has_centre = rng.randf() < p.centre_feature_chance;
+    let centre_pickup = rng.randf() < p.centre_pickup_chance;
+    let pickup_pairs = 1 + (rng.randf() < p.second_pickup_chance) as usize;
+    let density = rng.randf_range(p.density_min, p.density_max);
+    let spawn_x = if rng.randf() < p.spawn_offset_chance {
+        snap(rng.randf_range(-width * 0.25, width * 0.25))
+    } else {
+        0.0
+    };
+    let sp = spawns(symmetry, depth, spawn_x);
+    let mut b = Builder {
+        p,
+        symmetry,
+        width,
+        depth,
+        spawns: [sp[0].pos, sp[1].pos],
+        placed: Vec::new(),
+        centre: Vec::new(),
+        half: Vec::new(),
+    };
+
+    // Centre feature (S-invariant, emitted once).
+    if has_centre {
+        let f = centre_feature(&mut rng);
+        b.try_group(&f, true);
+    }
+
+    // Spawn cover: beside spawn A, never on its line to the centre.
+    let a = b.spawns[0];
+    let first_side = if rng.randf() < 0.5 { -1.0 } else { 1.0 };
+    let n_cover = 1 + (rng.randf() < 0.5) as usize;
+    for i in 0..n_cover {
+        let side = if i == 0 { first_side } else { -first_side };
+        let mut ok = false;
+        for _ in 0..12 {
+            let lat = snap(rng.randf_range(3.0, 5.0));
+            let fwd = snap(rng.randf_range(0.0, 3.0));
+            let size = if i == 0 {
+                if rng.randf() < 0.6 {
+                    Vec3::new(1.0, 1.0, steps(&mut rng, 2.0, 4.0, 0.5))
+                } else {
+                    Vec3::new(1.0, 2.5, 3.0)
+                }
+            } else if rng.randf() < 0.5 {
+                Vec3::new(1.25, 1.25, 1.25)
+            } else {
+                Vec3::new(1.0, 1.0, steps(&mut rng, 2.0, 3.0, 0.5))
+            };
+            let kind = if size.y >= 2.5 {
+                PieceKind::FullWall
+            } else if size.y > 1.0 {
+                PieceKind::Crate
+            } else {
+                PieceKind::LowWall
+            };
+            let c = Vec3::new(a.x + side * lat, size.y * 0.5, a.z - fwd);
+            if b.try_group(&[Piece::aabb(kind, c, size)], false) {
+                ok = true;
+                break;
+            }
+        }
+        if !ok && i == 0 {
+            return Err(Reject::SpawnCoverPlacement);
+        }
+    }
+
+    // Verticality: platforms, each with a ramp.
+    if has_vert {
+        let n = 1 + (width * depth > 3600.0 && rng.randf() < 0.5) as usize;
+        for _ in 0..n {
+            for _ in 0..20 {
+                let pw = steps(&mut rng, 4.0, 7.0, 0.5);
+                let pd = steps(&mut rng, 4.0, 7.0, 0.5);
+                let h = pick(&mut rng, &PLATFORM_HEIGHTS);
+                let angle = pick(&mut rng, &RAMP_ANGLES);
+                let q = (rng.next_u64() % 4) as u8;
+                let ramp_w = pick(&mut rng, &[2.5, 3.0]);
+                let c = b.random_center(&mut rng, Vec3::new(pw, h, pd));
+                let g = platform_with_ramp(c, (pw, pd), h, q, angle, ramp_w);
+                if b.try_group(&g, false) {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Crawlspace.
+    if has_crawl {
+        let clearance = snap(t.crouch_height + 0.15);
+        for _ in 0..20 {
+            let len = steps(&mut rng, 4.0, 8.0, 0.5);
+            let along_z = rng.randf() < 0.5;
+            let outer = CRAWL_WIDTH + 2.0 * CRAWL_WALL;
+            let size = if along_z {
+                Vec3::new(outer, 1.0, len)
+            } else {
+                Vec3::new(len, 1.0, outer)
+            };
+            let c = b.random_center(&mut rng, size);
+            if b.try_group(&crawlspace(c, len, along_z, clearance), false) {
+                break;
+            }
+        }
+    }
+
+    // General cover up to the rolled density.
+    let target = (width * depth * 0.5 / 100.0 * density) as usize;
+    let mut placed = 0;
+    let mut tries = target * 8;
+    while placed < target && tries > 0 {
+        tries -= 1;
+        let mut piece = general_piece(&mut rng);
+        let (x, z) = b.random_center(&mut rng, piece.size);
+        piece.center.x = x;
+        piece.center.z = z;
+        if b.try_group(&[piece], false) {
+            placed += 1;
+        }
+    }
+
+    let build = |b: &Builder| {
+        assemble(
+            map_seed,
+            symmetry,
+            width,
+            depth,
+            spawn_x,
+            &b.centre,
+            &b.half,
+            &[],
+            &[],
+        )
+    };
+    let mut map = build(&b);
+
+    // Repair: break up the widest run of open lanes with a tall piece.
+    for _ in 0..16 {
+        let l = lanes(&map, t);
+        let open = l.iter().filter(|x| x.1).count();
+        if open as f64 <= p.max_open_lane_fraction * l.len() as f64 {
+            break;
+        }
+        let (mut best, mut run_start, mut best_len) = (0, 0, 0);
+        for (i, lane) in l.iter().enumerate() {
+            if !lane.1 {
+                run_start = i + 1;
+            } else if i + 1 - run_start > best_len {
+                best_len = i + 1 - run_start;
+                best = run_start;
+            }
+        }
+        let (lo, hi) = (l[best].0, l[best + best_len - 1].0);
+        let x_mid = if best_len > 3 {
+            snap(rng.randf_range(lo + 2.0, hi - 2.0))
+        } else {
+            (lo + hi) * 0.5
+        };
+        let len = (best_len as f64 * 2.0).clamp(1.0, 6.0);
+        let size = if len <= 1.0 {
+            Vec3::new(1.0, 3.0, 1.0)
+        } else {
+            Vec3::new(len, 2.5, 1.0)
+        };
+        let kind = if len <= 1.0 {
+            PieceKind::Pillar
+        } else {
+            PieceKind::FullWall
+        };
+        let mut done = false;
+        for _ in 0..8 {
+            let (_, z) = b.random_center(&mut rng, size);
+            let c = Vec3::new(snap(x_mid), size.y * 0.5, z);
+            if b.try_group(&[Piece::aabb(kind, c, size)], false) {
+                done = true;
+                break;
+            }
+        }
+        if done {
+            map = build(&b);
+        }
+    }
+
+    // Repair: block the spawn-to-spawn line with a wall if nothing does.
+    if spawn_los_clear(&map, t) {
+        let mut z = snap(a.z - 5.0);
+        let mut fixed = false;
+        while z >= 3.0 && !fixed {
+            let x = snap(b.line_x(z));
+            let len = pick(&mut rng, &[4.0, 5.0, 6.0]);
+            let w = Piece::aabb(
+                PieceKind::FullWall,
+                Vec3::new(x, 1.25, z),
+                Vec3::new(len, 2.5, 1.0),
+            );
+            if b.try_group(&[w], false) {
+                map = build(&b);
+                fixed = !spawn_los_clear(&map, t);
+            }
+            z -= 1.0;
+        }
+        if !fixed {
+            return Err(Reject::LineOfSight);
+        }
+    }
+
+    // Pickups on reachable floor or platform tops in the A half.
+    let grid = WalkGrid::build(&map.boxes, width, depth, t);
+    let start = grid
+        .node_at(map.spawns[0].pos, 0.3)
+        .ok_or(Reject::Unreachable)?;
+    let reach = grid.reachable(start, p);
+    let sb = map.spawns[1].pos;
+    let far = |x: f64, z: f64| {
+        let d = |s: Vec3| ((s.x - x) * (s.x - x) + (s.z - z) * (s.z - z)).sqrt();
+        d(a) >= p.pickup_spawn_distance && d(sb) >= p.pickup_spawn_distance
+    };
+    let mut candidates = Vec::new();
+    for (n, &r) in reach.iter().enumerate() {
+        if !r || grid.crouch_only[n] {
+            continue;
+        }
+        let (x, z) = grid.node_xz(n);
+        if z >= 1.5 && far(x, z) {
+            candidates.push(Vec3::new(x, grid.heights[n], z));
+        }
+    }
+    let mut half_pickups: Vec<Vec3> = Vec::new();
+    for _ in 0..pickup_pairs {
+        for _ in 0..30 {
+            if candidates.is_empty() {
+                break;
+            }
+            let c = candidates[(rng.next_u64() % candidates.len() as u64) as usize];
+            let mc = transform_point(symmetry, c);
+            let clear = (mc - c).horizontal().length() >= 8.0
+                && half_pickups.iter().all(|&q| {
+                    let mq = transform_point(symmetry, q);
+                    (q - c).horizontal().length() >= 8.0 && (mq - c).horizontal().length() >= 8.0
+                });
+            if clear {
+                half_pickups.push(c);
+                break;
+            }
+        }
+    }
+    if half_pickups.is_empty() {
+        return Err(Reject::Pickups);
+    }
+    let mut centre_pickups = Vec::new();
+    if centre_pickup {
+        let free = [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]
+            .iter()
+            .all(|&(x, z)| {
+                grid.node_at(Vec3::new(x, 0.0, z), 0.05)
+                    .is_some_and(|n| reach[n] && !grid.crouch_only[n])
+            });
+        if free {
+            centre_pickups.push(Vec3::ZERO);
+        }
+    }
+    let map = assemble(
+        map_seed,
+        symmetry,
+        width,
+        depth,
+        spawn_x,
+        &b.centre,
+        &b.half,
+        &half_pickups,
+        &centre_pickups,
+    );
+    validate(&map, p, t)?;
+    Ok(map)
+}
+
+/// Result of `generate_report`: the map plus every rejected attempt's reason.
+pub struct Report {
+    pub map: GeneratedMap,
+    pub rejects: Vec<Reject>,
+}
+
+/// Generate the map for `map_seed` with default parameters.
 pub fn generate(map_seed: u64) -> GeneratedMap {
-    fallback(map_seed)
+    generate_report(map_seed, &MapGenParams::default()).map
+}
+
+/// Generate with explicit parameters, keeping rejection reasons. Attempt `i`
+/// uses the stream for `map_seed ^ attempt_salt(i)`; when every attempt is
+/// rejected the result is the fixed `fallback` layout.
+pub fn generate_report(map_seed: u64, p: &MapGenParams) -> Report {
+    let t = Tuning::default();
+    let mut rejects = Vec::new();
+    for i in 0..p.max_attempts {
+        match attempt(map_seed, map_seed ^ attempt_salt(i), p, &t) {
+            Ok(mut m) => {
+                m.attempts = i + 1;
+                return Report { map: m, rejects };
+            }
+            Err(r) => rejects.push(r),
+        }
+    }
+    let mut m = fallback(map_seed);
+    m.attempts = p.max_attempts;
+    Report { map: m, rejects }
+}
+
+// ---------------------------------------------------------------- validation
+
+/// Eye points of a spawn: standing and crouched, each with a ±0.5 m lateral fan.
+fn spawn_eyes(from: Vec3, to: Vec3, t: &Tuning) -> [Vec3; 6] {
+    let d = (to - from).horizontal().normalized();
+    let side = Vec3::new(-d.z, 0.0, d.x) * 0.5;
+    let stand = Vec3::UP * (t.stand_height - EYE_FROM_TOP);
+    let crouch = Vec3::UP * (t.crouch_height - EYE_FROM_TOP);
+    [
+        from + stand,
+        from + stand + side,
+        from + stand - side,
+        from + crouch,
+        from + crouch + side,
+        from + crouch - side,
+    ]
+}
+
+fn segment_blocked(boxes: &[Obb], from: Vec3, to: Vec3) -> bool {
+    let d = to - from;
+    let len = d.length();
+    let dir = d / len;
+    boxes.iter().any(|b| ray_obb(from, dir, len, b).is_some())
+}
+
+/// True when some eye-to-eye ray between the two spawns is unobstructed.
+pub fn spawn_los_clear(m: &GeneratedMap, t: &Tuning) -> bool {
+    let (a, b) = (m.spawns[0].pos, m.spawns[1].pos);
+    let ea = spawn_eyes(a, b, t);
+    let eb = spawn_eyes(b, a, t);
+    ea.iter()
+        .any(|&x| eb.iter().any(|&y| !segment_blocked(&m.boxes, x, y)))
+}
+
+/// Eye-height lanes along z, every 2 m across the width, skipping the strips
+/// beside the side walls where the wall gap keeps pieces out (x = -w/2 + 2.5,
+/// +4.5, ...): `(x, open)` where open means it runs wall to wall unblocked.
+pub fn lanes(m: &GeneratedMap, t: &Tuning) -> Vec<(f64, bool)> {
+    let y = t.stand_height - EYE_FROM_TOP;
+    let (hx, hz) = (m.width * 0.5, m.depth * 0.5);
+    let mut out = Vec::new();
+    let mut x = -hx + 2.5;
+    while x <= hx - 2.5 {
+        let from = Vec3::new(x, y, hz - 0.25);
+        let to = Vec3::new(x, y, -hz + 0.25);
+        out.push((x, !segment_blocked(&m.boxes, from, to)));
+        x += 2.0;
+    }
+    out
+}
+
+/// Fraction of `lanes` that are open.
+pub fn open_lane_fraction(m: &GeneratedMap, t: &Tuning) -> f64 {
+    let l = lanes(m, t);
+    l.iter().filter(|x| x.1).count() as f64 / l.len().max(1) as f64
+}
+
+/// Check a generated map against every rule in the plan.
+pub fn validate(m: &GeneratedMap, p: &MapGenParams, t: &Tuning) -> Result<(), Reject> {
+    for s in &m.spawns {
+        let (x, z) = (s.pos.x, s.pos.z);
+        for b in m.boxes.iter().skip(1) {
+            let h = world_half(b);
+            let r = Rect::new(
+                b.center.x - h.x,
+                b.center.z - h.z,
+                b.center.x + h.x,
+                b.center.z + h.z,
+            );
+            if r.distance_to(x, z) < p.spawn_clear - 1e-9 {
+                return Err(Reject::SpawnClear);
+            }
+        }
+        let covered = m.pieces.iter().any(|q| {
+            q.top() >= 1.0 - 1e-9 && q.footprint().distance_to(x, z) <= p.spawn_cover_radius
+        });
+        if !covered {
+            return Err(Reject::SpawnCover);
+        }
+    }
+    if spawn_los_clear(m, t) {
+        return Err(Reject::LineOfSight);
+    }
+    if open_lane_fraction(m, t) > p.max_open_lane_fraction {
+        return Err(Reject::OpenLanes);
+    }
+    let grid = WalkGrid::build(&m.boxes, m.width, m.depth, t);
+    let node = |v: Vec3| grid.node_at(v, 0.3).ok_or(Reject::Unreachable);
+    let (na, nb) = (node(m.spawns[0].pos)?, node(m.spawns[1].pos)?);
+    if grid.crouch_only[na] || grid.crouch_only[nb] {
+        return Err(Reject::SpawnClear);
+    }
+    let ra = grid.reachable(na, p);
+    let rb = grid.reachable(nb, p);
+    if !ra[nb] || !rb[na] {
+        return Err(Reject::Unreachable);
+    }
+    for k in &m.pickups {
+        let n = grid.node_at(k.base, 0.3).ok_or(Reject::Pickups)?;
+        if !ra[n] || !rb[n] {
+            return Err(Reject::Pickups);
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- walk grid
+
+/// Feet lift used when testing clearance above a surface.
+const LIFT: f64 = 0.06;
+
+/// Walkability over 0.5 m cells: each cell holds one node per standable
+/// surface height (floor, box tops, ramp surfaces) where a crouched pawn fits.
+pub struct WalkGrid {
+    pub cell: f64,
+    pub x0: f64,
+    pub z0: f64,
+    pub nx: usize,
+    pub nz: usize,
+    /// Nodes of cell `c` are `start[c]..start[c + 1]`.
+    pub start: Vec<u32>,
+    pub heights: Vec<f64>,
+    /// Only a crouched pawn fits here.
+    pub crouch_only: Vec<bool>,
+    /// Cell index of each node.
+    pub node_cell: Vec<u32>,
+}
+
+impl WalkGrid {
+    pub fn build(boxes: &[Obb], width: f64, depth: f64, t: &Tuning) -> WalkGrid {
+        let cell = 0.5;
+        let (x0, z0) = (-width * 0.5, -depth * 0.5);
+        let nx = (width / cell).round() as usize;
+        let nz = (depth / cell).round() as usize;
+        let ncell = nx * nz;
+        // Boxes near each cell (CSR), floor (box 0) excluded.
+        let reach = RADIUS + cell * 0.5 + 0.05;
+        let range = |b: &Obb| {
+            let h = world_half(b);
+            let ci = |v: f64, o: f64, n: usize| {
+                (((v - o) / cell).floor().max(0.0) as usize).min(n.saturating_sub(1))
+            };
+            (
+                ci(b.center.x - h.x - reach, x0, nx),
+                ci(b.center.x + h.x + reach, x0, nx),
+                ci(b.center.z - h.z - reach, z0, nz),
+                ci(b.center.z + h.z + reach, z0, nz),
+            )
+        };
+        let mut count = vec![0u32; ncell + 1];
+        for b in boxes.iter().skip(1) {
+            let (i0, i1, j0, j1) = range(b);
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    count[j * nx + i + 1] += 1;
+                }
+            }
+        }
+        for c in 0..ncell {
+            count[c + 1] += count[c];
+        }
+        let mut fill = count.clone();
+        let mut list = vec![0u32; count[ncell] as usize];
+        for (bi, b) in boxes.iter().enumerate().skip(1) {
+            let (i0, i1, j0, j1) = range(b);
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    let c = j * nx + i;
+                    list[fill[c] as usize] = bi as u32;
+                    fill[c] += 1;
+                }
+            }
+        }
+
+        let r = RADIUS;
+        let fits = |near: &[u32], feet: Vec3, h: f64| {
+            let p0 = feet + Vec3::UP * r;
+            let p1 = feet + Vec3::UP * (h - r);
+            near.iter()
+                .all(|&bi| capsule_obb(p0, p1, r, &boxes[bi as usize]).distance > 0.0)
+        };
+        let mut g = WalkGrid {
+            cell,
+            x0,
+            z0,
+            nx,
+            nz,
+            start: Vec::with_capacity(ncell + 1),
+            heights: Vec::new(),
+            crouch_only: Vec::new(),
+            node_cell: Vec::new(),
+        };
+        let mut cand: Vec<f64> = Vec::new();
+        for c in 0..ncell {
+            g.start.push(g.heights.len() as u32);
+            let (x, z) = g.cell_xz(c);
+            let near = &list[count[c] as usize..count[c + 1] as usize];
+            cand.clear();
+            cand.push(0.0);
+            for &bi in near {
+                let b = &boxes[bi as usize];
+                if b.kind == SurfaceKind::Wall {
+                    continue;
+                }
+                if b.basis == Basis::IDENTITY {
+                    if (x - b.center.x).abs() <= b.half.x && (z - b.center.z).abs() <= b.half.z {
+                        cand.push(b.center.y + b.half.y);
+                    }
+                } else if b.basis.y.y > 0.5 {
+                    let by = b.basis.y;
+                    let (dx, dz) = (x - b.center.x, z - b.center.z);
+                    let dy = (b.half.y - by.x * dx - by.z * dz) / by.y;
+                    let d = Vec3::new(dx, dy, dz);
+                    if d.dot(b.basis.x).abs() <= b.half.x
+                        && d.dot(b.basis.z).abs() <= b.half.z
+                        && b.center.y + dy > 0.02
+                    {
+                        cand.push(b.center.y + dy);
+                    }
+                }
+            }
+            for (k, &h) in cand.iter().enumerate() {
+                if cand[..k].iter().any(|&o| (o - h).abs() < 0.01) {
+                    continue;
+                }
+                let feet = Vec3::new(x, h + LIFT, z);
+                if !fits(near, feet, t.crouch_height) {
+                    continue;
+                }
+                let stand = fits(near, feet, t.stand_height);
+                g.heights.push(h);
+                g.crouch_only.push(!stand);
+                g.node_cell.push(c as u32);
+            }
+        }
+        g.start.push(g.heights.len() as u32);
+        g
+    }
+
+    pub fn cell_xz(&self, c: usize) -> (f64, f64) {
+        let (i, j) = (c % self.nx, c / self.nx);
+        (
+            self.x0 + (i as f64 + 0.5) * self.cell,
+            self.z0 + (j as f64 + 0.5) * self.cell,
+        )
+    }
+
+    pub fn node_xz(&self, n: usize) -> (f64, f64) {
+        self.cell_xz(self.node_cell[n] as usize)
+    }
+
+    pub fn cell_at(&self, x: f64, z: f64) -> Option<usize> {
+        let i = ((x - self.x0) / self.cell).floor();
+        let j = ((z - self.z0) / self.cell).floor();
+        if i < 0.0 || j < 0.0 || i as usize >= self.nx || j as usize >= self.nz {
+            return None;
+        }
+        Some(j as usize * self.nx + i as usize)
+    }
+
+    /// The node of `p`'s cell whose surface is closest to `p.y` (within `tol`).
+    pub fn node_at(&self, p: Vec3, tol: f64) -> Option<usize> {
+        let c = self.cell_at(p.x, p.z)?;
+        (self.start[c] as usize..self.start[c + 1] as usize)
+            .filter(|&n| (self.heights[n] - p.y).abs() <= tol)
+            .min_by(|&a, &b| {
+                (self.heights[a] - p.y)
+                    .abs()
+                    .total_cmp(&(self.heights[b] - p.y).abs())
+            })
+    }
+
+    /// Breadth-first reachability from `start`: walk between neighbours when
+    /// the rise is at most `walk_rise` (ramps), jump up to `jump_reach` when
+    /// neither end is crouch-only, drop down any height.
+    pub fn reachable(&self, start: usize, p: &MapGenParams) -> Vec<bool> {
+        let mut seen = vec![false; self.heights.len()];
+        let mut queue = std::collections::VecDeque::new();
+        seen[start] = true;
+        queue.push_back(start);
+        while let Some(a) = queue.pop_front() {
+            let c = self.node_cell[a] as usize;
+            let (i, j) = (c % self.nx, c / self.nx);
+            let mut nbrs = [usize::MAX; 4];
+            if i > 0 {
+                nbrs[0] = c - 1;
+            }
+            if i + 1 < self.nx {
+                nbrs[1] = c + 1;
+            }
+            if j > 0 {
+                nbrs[2] = c - self.nx;
+            }
+            if j + 1 < self.nz {
+                nbrs[3] = c + self.nx;
+            }
+            for nc in nbrs.into_iter().filter(|&n| n != usize::MAX) {
+                for b in self.start[nc] as usize..self.start[nc + 1] as usize {
+                    if seen[b] {
+                        continue;
+                    }
+                    let rise = self.heights[b] - self.heights[a];
+                    let jump = !self.crouch_only[a] && !self.crouch_only[b];
+                    if rise <= p.walk_rise || (jump && rise <= p.jump_reach) {
+                        seen[b] = true;
+                        queue.push_back(b);
+                    }
+                }
+            }
+        }
+        seen
+    }
 }

@@ -12,6 +12,8 @@ pub enum StreamKind {
     Script = 1,
     /// Gameplay randomness: weapon spread and recoil.
     Weapon = 2,
+    /// Map generation (`mapgen`); keyed by the map seed, actor 0.
+    MapGen = 3,
 }
 
 #[inline]
