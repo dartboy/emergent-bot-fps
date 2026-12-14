@@ -20,9 +20,34 @@ pub struct ActorSpec {
 }
 
 impl ActorSpec {
+    pub(crate) fn scripted(&self) -> Result<Option<sim::bot::ScriptedKnobs>, String> {
+        if !self.temperature.is_finite() || self.temperature < 0.0 {
+            return Err("temperature must be finite and nonnegative".into());
+        }
+        if !(0.0..=1.0).contains(&self.jitter) {
+            return Err("actor jitter must be in [0, 1]".into());
+        }
+        let PolicySource::Scripted(preset) = self.source()? else {
+            if self.jitter != 0.0 || self.knobs.as_ref().is_some_and(|k| !k.is_empty()) {
+                return Err("knobs and jitter require a scripted policy".into());
+            }
+            return Ok(None);
+        };
+        let mut knobs = preset.knobs();
+        if let Some(values) = &self.knobs {
+            let kv: Vec<_> = values.clone().into_iter().collect();
+            knobs = knobs.with_overrides(&kv)?;
+        }
+        Ok(Some(knobs))
+    }
+
     pub fn source(&self) -> Result<PolicySource, String> {
-        PolicySource::from_name(&self.policy)
-            .ok_or_else(|| format!("unknown policy {:?} (external, scripted, random)", self.policy))
+        PolicySource::from_name(&self.policy).ok_or_else(|| {
+            format!(
+                "unknown policy {:?} (external, scripted, random)",
+                self.policy
+            )
+        })
     }
 }
 
@@ -202,7 +227,8 @@ impl EnvConfig {
         sim::MapProfile::from_name(&self.map.profile).ok_or("invalid map.profile")?;
         sim::PairMode::from_name(&self.map.pair_mode).ok_or("invalid map.pair_mode")?;
         let weights = self.map.size_weights;
-        if weights.iter().any(|v| !v.is_finite() || *v < 0.0) || weights.iter().sum::<f64>() <= 0.0 {
+        if weights.iter().any(|v| !v.is_finite() || *v < 0.0) || weights.iter().sum::<f64>() <= 0.0
+        {
             return Err("map.size_weights must be nonnegative with positive sum".into());
         }
         if self.worlds == 0 {
@@ -215,16 +241,22 @@ impl EnvConfig {
             ));
         }
         for a in &self.actors {
-            a.source()?;
-            if a.temperature.is_nan() || a.temperature < 0.0 {
-                return Err("env config: temperature must be >= 0".into());
-            }
+            a.scripted()?;
+        }
+        if !self.explore_cell.is_finite() || self.explore_cell <= 0.0 {
+            return Err("explore_cell must be finite and positive".into());
+        }
+        if self.reward.win < 0.0 {
+            return Err("reward.win must be nonnegative".into());
         }
         if !matches!(self.map.side.as_str(), "A" | "B" | "random") {
-            return Err(format!("env config: side {:?} (A, B or random)", self.map.side));
+            return Err(format!(
+                "env config: side {:?} (A, B or random)",
+                self.map.side
+            ));
         }
-        if self.match_seconds.is_nan() || self.match_seconds <= 0.0 {
-            return Err("env config: match_seconds must be > 0".into());
+        if !self.match_seconds.is_finite() || self.match_seconds < 0.0 {
+            return Err("env config: match_seconds must be >= 0".into());
         }
         if !(0.0..1.0).contains(&self.jitter.fraction) {
             return Err("env config: jitter.fraction must be in [0, 1)".into());
@@ -240,7 +272,8 @@ impl EnvConfig {
     /// Match length in ticks, rounded up to whole decision periods.
     pub fn match_ticks(&self) -> u64 {
         let t = (self.match_seconds * sim::TICK_RATE as f64).ceil() as u64;
-        t.div_ceil(sim::bot::DECISION_EVERY) * sim::bot::DECISION_EVERY
+        t.div_ceil(sim::bot::DECISION_EVERY)
+            .saturating_mul(sim::bot::DECISION_EVERY)
     }
 }
 

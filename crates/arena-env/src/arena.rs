@@ -1,10 +1,14 @@
 //! One world of a [`crate::VecEnv`]: its matches (episodes), bots, rewards,
 //! statistics and optional recording.
 
-use crate::config::{EnvConfig, RewardWeights};
+use crate::config::{ActorSpec, EnvConfig, RewardWeights};
 use serde_json::{json, Value};
-use sim::bot::{step_world, Bot, BotConfig, PolicySource, DECISION_EVERY, LOGITS_SIZE, STATE_SIZE, VISION_SIZE};
+use sim::bot::{
+    step_world, Bot, BotConfig, PolicySource, DECISION_EVERY, LOGITS_SIZE, STATE_SIZE, VISION_SIZE,
+};
+use sim::vision::PLANE_BYTES;
 use sim::{ControllerSpec, EventKind, MapSpec, Side, Tuning, World, WorldConfig, INPUT_FLOATS};
+use std::collections::HashSet;
 
 /// Per-actor episode statistics (also the training log's raw numbers).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -24,6 +28,7 @@ pub struct ActorStats {
     pub hits: u32,
     pub headshots: u32,
     pub pickups: u32,
+    pub visible_ticks: u64,
     pub alive_ticks: u64,
     pub decisions: u64,
 }
@@ -38,6 +43,9 @@ pub struct EpisodeSummary {
     pub world: usize,
     pub episode: u64,
     pub world_seed: u64,
+    pub map: Value,
+    pub requested_band: Option<&'static str>,
+    pub size_miss: bool,
     pub level_id: String,
     pub side: String,
     pub ticks: u64,
@@ -82,11 +90,14 @@ fn unit(seed: u64) -> f64 {
 pub struct Arena {
     pub index: usize,
     config: EnvConfig,
-    policies: Vec<(PolicySource, f64)>,
+    visible: Vec<bool>,
+    visited: Vec<HashSet<(i32, i32, i32)>>,
+    requested_band: Option<&'static str>,
+    size_miss: bool,
     match_ticks: u64,
     episode: u64,
     pub assignment_id: u64,
-    pub(crate) next_assignment_id: u64,
+    next_assignment_id: u64,
     world: World,
     bots: Vec<Bot>,
     map: MapSpec,
@@ -109,21 +120,23 @@ struct Recorder {
 }
 
 fn effective_knobs(b: &Bot) -> Option<std::collections::BTreeMap<String, f64>> {
-    b.scripted_knobs()
-        .map(|k| k.values().into_iter().map(|(key, v)| (key.to_owned(), v)).collect())
+    b.scripted_knobs().map(|k| {
+        k.values()
+            .into_iter()
+            .map(|(key, v)| (key.to_owned(), v))
+            .collect()
+    })
 }
 
 impl Arena {
     pub fn new(index: usize, config: &EnvConfig) -> Arena {
-        let policies = config
-            .actors
-            .iter()
-            .map(|a| (a.source().expect("validated"), a.temperature))
-            .collect();
         let mut a = Arena {
             index,
             config: config.clone(),
-            policies,
+            visible: vec![false; config.actors.len()],
+            visited: vec![HashSet::new(); config.actors.len()],
+            requested_band: None,
+            size_miss: false,
             match_ticks: config.match_ticks(),
             episode: 0,
             assignment_id: 0,
@@ -149,7 +162,7 @@ impl Arena {
     }
 
     pub fn actors(&self) -> usize {
-        self.policies.len()
+        self.config.actors.len()
     }
     pub fn world(&self) -> &World {
         &self.world
@@ -168,7 +181,23 @@ impl Arena {
 
     /// Change actor `actor`'s policy from the next episode on.
     pub fn set_policy(&mut self, actor: usize, policy: PolicySource, temperature: f64) {
-        self.policies[actor] = (policy, temperature);
+        self.queue(
+            actor,
+            ActorSpec {
+                policy: policy.name().into(),
+                temperature,
+                knobs: None,
+                jitter: 0.0,
+            },
+            None,
+        );
+    }
+
+    pub(crate) fn queue(&mut self, actor: usize, spec: ActorSpec, assignment_id: Option<u64>) {
+        self.config.actors[actor] = spec;
+        if actor == 1 {
+            self.next_assignment_id = assignment_id.unwrap_or(0);
+        }
     }
 
     /// Seeds of episode `episode` of this world.
@@ -176,12 +205,54 @@ impl Arena {
         mix(mix(mix(self.config.seed) ^ self.index as u64) ^ self.episode) ^ mix(salt)
     }
 
+    fn draw_map(&self, profile: sim::MapProfile) -> (u64, Option<&'static str>, bool) {
+        if let Some(seed) = self.config.map.seed {
+            return (seed, None, false);
+        }
+        let weights = self.config.map.size_weights;
+        let scale = weights.into_iter().fold(0.0, f64::max);
+        let [small, medium, large] = weights.map(|w| w / scale);
+        let draw = unit(self.episode_seed(4)) * (small + medium + large);
+        let band = if draw < small {
+            "small"
+        } else if draw < small + medium {
+            "medium"
+        } else {
+            "large"
+        };
+        let first = self.episode_seed(2);
+        // Standard cannot reach the small band. Keep the first unmodified
+        // seed on a miss, including when the generator exhausts our budget.
+        if band != "small" || sim::mapgen::MapGenParams::for_profile(profile).size_min < 36.0 {
+            let mut seed = first;
+            for _ in 0..32 {
+                let map = sim::mapgen::generate_profile(seed, profile);
+                let side = map.width.min(map.depth);
+                let actual = if side < 36.0 {
+                    "small"
+                } else if side < 52.0 {
+                    "medium"
+                } else {
+                    "large"
+                };
+                if actual == band {
+                    return (seed, Some(band), false);
+                }
+                seed = mix(seed);
+            }
+        }
+        (first, Some(band), true)
+    }
+
     fn begin_episode(&mut self) {
         self.assignment_id = self.next_assignment_id;
         let c = &self.config;
         // Below 2^53 so the recording's JSON seed is exact in JavaScript too.
         self.world_seed = self.episode_seed(1) & ((1 << 53) - 1);
-        let map_seed = c.map.seed.unwrap_or_else(|| self.episode_seed(2));
+        let profile = sim::MapProfile::from_name(&c.map.profile).expect("validated");
+        let (map_seed, band, miss) = self.draw_map(profile);
+        self.requested_band = band;
+        self.size_miss = miss;
         let side = match c.map.side.as_str() {
             "A" => Side::A,
             "B" => Side::B,
@@ -189,7 +260,7 @@ impl Arena {
             _ => Side::B,
         };
         self.map = MapSpec::Generated {
-            profile: sim::MapProfile::from_name(&c.map.profile).expect("validated"),
+            profile,
             pair_mode: sim::PairMode::from_name(&c.map.pair_mode).expect("validated"),
             map_seed,
             player_side: side,
@@ -200,7 +271,8 @@ impl Arena {
         }
         if c.jitter.fraction > 0.0 {
             for (i, name) in c.jitter.params.iter().enumerate() {
-                let f = 1.0 + c.jitter.fraction * (2.0 * unit(self.episode_seed(100 + i as u64)) - 1.0);
+                let f =
+                    1.0 + c.jitter.fraction * (2.0 * unit(self.episode_seed(100 + i as u64)) - 1.0);
                 let v = tuning.get(name).expect("validated");
                 tuning.set(name, v * f);
             }
@@ -213,13 +285,16 @@ impl Arena {
             ..Default::default()
         });
         let n = self.world.pawns().len();
-        debug_assert_eq!(n, self.policies.len());
+        debug_assert_eq!(n, self.config.actors.len());
         self.bots = self
-            .policies
+            .config
+            .actors
             .iter()
             .enumerate()
-            .map(|(a, &(policy, temperature))| {
-                Bot::new(
+            .map(|(a, spec)| {
+                let policy = spec.source().expect("validated");
+                let temperature = spec.temperature;
+                let mut bot = Bot::new(
                     self.world_seed,
                     a as u32,
                     BotConfig {
@@ -227,9 +302,19 @@ impl Arena {
                         temperature,
                         reaction_delay: 0,
                     },
-                )
+                );
+                if let Some(mut knobs) = spec.scripted().expect("validated") {
+                    if spec.jitter > 0.0 {
+                        let mut rng = sim::rng::Rng::from_state(self.episode_seed(10 + a as u64));
+                        knobs = knobs.jitter(&mut rng, spec.jitter);
+                    }
+                    bot.set_scripted_knobs(knobs);
+                }
+                bot
             })
             .collect();
+        self.visible.fill(false);
+        self.visited.iter_mut().for_each(HashSet::clear);
         self.commands = vec![0.0; n * INPUT_FLOATS];
         self.pending_reward.iter_mut().for_each(|r| *r = 0.0);
         self.stats = vec![ActorStats::default(); n];
@@ -243,7 +328,11 @@ impl Arena {
     fn reward_tick(&mut self) {
         let w: &RewardWeights = &self.config.reward;
         let n = self.stats.len();
-        let mut r = vec![0.0f64; n];
+        let mut r = [0.0; 2];
+        let mut shaping = [0.0; 2];
+        for (a, s) in self.stats.iter_mut().enumerate() {
+            s.visible_ticks += self.visible[a] as u64;
+        }
         for e in self.world.events() {
             let a = e.actor as usize;
             if a >= n {
@@ -275,11 +364,20 @@ impl Arena {
                 }
                 EventKind::Died { .. } => {
                     s.deaths += 1;
+                    self.visible[a] = false;
                     r[a] += w.death;
                 }
                 EventKind::Fired { .. } => {
                     s.shots += 1;
+                    if !self.visible[a] {
+                        s.no_target_shots += 1;
+                        shaping[a] += w.no_target_shot;
+                    }
                     r[a] += w.shot;
+                }
+                EventKind::Respawned => {
+                    self.visited[a].clear();
+                    self.visible[a] = false;
                 }
                 EventKind::PickedUp { .. } => {
                     s.pickups += 1;
@@ -290,9 +388,23 @@ impl Arena {
         }
         for (a, ra) in r.iter_mut().enumerate() {
             if !self.world.pawn(a as u32).dead {
+                let p = self.world.pawn(a as u32).position();
+                let d = self.config.explore_cell;
+                let cell = (
+                    (p.x / d).floor() as i32,
+                    (p.z / d).floor() as i32,
+                    (p.y / 1.5).floor() as i32,
+                );
+                if self.visited[a].insert(cell) {
+                    self.stats[a].cells_explored += 1;
+                    shaping[a] += w.explore;
+                }
                 self.stats[a].alive_ticks += 1;
                 *ra += w.alive * sim::DT;
             }
+            self.stats[a].base_return += *ra;
+            self.stats[a].shaping_return += shaping[a];
+            *ra += shaping[a];
             self.stats[a].reward += *ra;
             self.pending_reward[a] += *ra;
         }
@@ -338,15 +450,35 @@ impl Arena {
                 r.commands.push(self.commands.clone());
                 r.hashes.push(format!("{:016x}", self.world.state_hash()));
             }
-            if self.world.tick() >= self.match_ticks {
+            if (self.match_ticks > 0 && self.world.tick() >= self.match_ticks)
+                || (self.config.kill_limit > 0
+                    && self.stats.iter().any(|s| s.kills >= self.config.kill_limit))
+            {
                 done = true;
                 break;
             }
         }
         // Rewards left over at the end of a match are delivered with `done`.
         let final_rewards: Vec<f64> = if done {
+            let winner = match self.stats[0].kills.cmp(&self.stats[1].kills) {
+                std::cmp::Ordering::Equal => -1,
+                std::cmp::Ordering::Greater => 0,
+                std::cmp::Ordering::Less => 1,
+            };
+            if winner >= 0 {
+                for (a, s) in self.stats.iter_mut().enumerate() {
+                    let bonus = if a as i32 == winner {
+                        self.config.reward.win
+                    } else {
+                        -self.config.reward.win
+                    };
+                    s.base_return += bonus;
+                    s.reward += bonus;
+                    self.pending_reward[a] += bonus;
+                }
+            }
             let r = self.pending_reward.clone();
-            self.finish_episode();
+            self.finish_episode(winner);
             r
         } else {
             vec![0.0; n]
@@ -365,6 +497,12 @@ impl Arena {
             let valid = captured && external;
             *o.valid = valid as u8;
             let b = &self.bots[a];
+            self.visible[a] = captured
+                && b.planes()[PLANE_BYTES..2 * PLANE_BYTES]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|pixel| pixel[2] & sim::level::flags::OPPONENT != 0);
             *o.first = (valid && b.first_of_life()) as u8;
             let mut reward = if done { final_rewards[a] } else { 0.0 };
             if valid {
@@ -393,14 +531,19 @@ impl Arena {
             if best.is_none_or(|(b, _)| dist < b) {
                 best = Some((
                     dist,
-                    [d.dot(right) as f32, d.y as f32, d.dot(fwd) as f32, (!p.dead) as u8 as f32],
+                    [
+                        d.dot(right) as f32,
+                        d.y as f32,
+                        d.dot(fwd) as f32,
+                        (!p.dead) as u8 as f32,
+                    ],
                 ));
             }
         }
         out.copy_from_slice(&best.map_or([0.0; DIAG_SIZE], |b| b.1));
     }
 
-    fn finish_episode(&mut self) {
+    fn finish_episode(&mut self, winner: i32) {
         let level_id = self.world.level().id.clone();
         let side = match self.map {
             MapSpec::Generated { player_side, .. } => format!("{player_side:?}"),
@@ -410,17 +553,15 @@ impl Arena {
             s.decisions = b.decisions();
             s.policy = b.config.policy.name().into();
             s.knobs = effective_knobs(b);
-            s.base_return = s.reward;
         }
         self.finished.push(EpisodeSummary {
             episode_id: self.episode,
             assignment_id: self.assignment_id,
             elapsed_ticks: self.world.tick(),
-            winner: match self.stats[0].kills.cmp(&self.stats[1].kills) {
-                std::cmp::Ordering::Equal => -1,
-                std::cmp::Ordering::Greater => 0,
-                std::cmp::Ordering::Less => 1,
-            },
+            winner,
+            map: serde_json::from_str(&self.map.to_json()).unwrap(),
+            requested_band: self.requested_band,
+            size_miss: self.size_miss,
             world: self.index,
             episode: self.episode,
             world_seed: self.world_seed,
@@ -440,7 +581,7 @@ impl Arena {
             actors: self.stats.clone(),
         });
         if let Some(r) = self.recording.take() {
-            let text = self.recording_json(r);
+            let text = self.recording_json(r, winner);
             self.recordings.push((self.index, self.episode, text));
         }
         self.episode += 1;
@@ -451,7 +592,7 @@ impl Arena {
     /// command per tick, so the client and `replay verify` replay it with
     /// no policy. In-sim bots are listed under `bots` (verify re-runs them);
     /// `agents` lists every actor's policy source.
-    fn recording_json(&self, r: Recorder) -> String {
+    fn recording_json(&self, r: Recorder, winner: i32) -> String {
         let ticks = r.commands.len();
         let agents: Vec<Value> = self
             .bots
@@ -482,7 +623,11 @@ impl Arena {
             "commands": r.commands,
             "assist": vec![[0.0f32; 2]; ticks],
             "hashes": r.hashes,
-            "episode": {"world": self.index, "episode": self.episode, "stats": self.stats},
+            "episode": {
+                "world": self.index, "episode": self.episode, "episode_id": self.episode,
+                "assignment_id": self.assignment_id, "elapsed_ticks": ticks,
+                "winner": winner, "stats": self.stats
+            },
             "training": r.meta,
         });
         v.to_string()

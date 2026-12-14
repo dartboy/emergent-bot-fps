@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import numpy as np
 
@@ -39,6 +39,45 @@ class Step:
     act_look: np.ndarray  # int32 [S, 2]: sampled look bins (x, y)
     act_buttons: np.ndarray  # uint8 [S, 6]: sampled presses
     diag: np.ndarray  # float32 [S, 4]: nearest opponent right/up/forward (m) and alive; never a policy input
+
+
+class ActorStats(TypedDict):
+    policy: str
+    knobs: dict[str, float] | None
+    reward: float
+    base_return: float
+    shaping_return: float
+    kills: int
+    deaths: int
+    damage_dealt: float
+    damage_taken: float
+    shots: int
+    no_target_shots: int
+    cells_explored: int
+    visible_ticks: int
+    hits: int
+    headshots: int
+    pickups: int
+    alive_ticks: int
+    decisions: int
+
+
+class Episode(TypedDict):
+    world: int
+    episode: int
+    episode_id: int
+    assignment_id: int
+    world_seed: int
+    level_id: str
+    map: dict[str, Any]
+    requested_band: str | None
+    size_miss: bool
+    side: str
+    winner: int
+    ticks: int
+    elapsed_ticks: int
+    policies: list[dict[str, Any]]
+    actors: list[ActorStats]
 
 
 class ArenaEnv:
@@ -118,10 +157,9 @@ class ArenaEnv:
         knobs: dict[str, float] | None = None, jitter: float = 0.0, assignment_id: int | None = None,
     ) -> None:
         """Switch a slot to external, scripted or random from that world's next episode."""
-        # Phase 0 accepts knobs and jitter while all scripted presets use classic.
-        self._env.set_policy(world, actor, policy, temperature, assignment_id)
+        self._env.queue_policy(world, actor, policy, temperature, assignment_id, knobs, jitter)
 
-    def take_episodes(self) -> list[dict[str, Any]]:
+    def take_episodes(self) -> list[Episode]:
         """Episodes finished since the last call (per-actor stats)."""
         return json.loads(self._env.take_episodes_json())
 

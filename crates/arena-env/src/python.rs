@@ -65,7 +65,9 @@ fn check(env: &VecEnv, o: &Outputs) -> PyResult<()> {
     if ok {
         Ok(())
     } else {
-        Err(err("output buffers have the wrong sizes for this env (use arena_env.ArenaEnv)"))
+        Err(err(
+            "output buffers have the wrong sizes for this env (use arena_env.ArenaEnv)",
+        ))
     }
 }
 
@@ -188,13 +190,29 @@ impl NativeEnv {
         temperature: f64,
         assignment_id: Option<u64>,
     ) -> PyResult<()> {
-        if world >= self.env.worlds() || actor >= self.env.actors() {
-            return Err(err(format!("no slot ({world}, {actor})")));
-        }
-        let p = sim::bot::PolicySource::from_name(policy).ok_or_else(|| err(format!("unknown policy {policy}")))?;
+        self.queue_policy(world, actor, policy, temperature, assignment_id, None, 0.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn queue_policy(
+        &mut self,
+        world: usize,
+        actor: usize,
+        policy: &str,
+        temperature: f64,
+        assignment_id: Option<u64>,
+        knobs: Option<std::collections::BTreeMap<String, f64>>,
+        jitter: f64,
+    ) -> PyResult<()> {
+        let spec = crate::ActorSpec {
+            policy: policy.into(),
+            temperature,
+            knobs,
+            jitter,
+        };
         self.env
-            .set_policy_with_assignment(world, actor, p, temperature, assignment_id);
-        Ok(())
+            .queue_policy(world, actor, spec, assignment_id)
+            .map_err(err)
     }
 
     fn active_ids(&self) -> Vec<(u64, u64)> {
