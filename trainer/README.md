@@ -321,6 +321,63 @@ try {
 
 Run `python tests/check_robust.py` for the standard-library recovery checks.
 
+## Queue
+
+From `trainer/`, add jobs in execution order. References resolve when
+the job starts, so a fork can use an earlier job's checkpoint.
+
+```powershell
+uv run fps-queue add new configs/smoke.toml --name first --iterations 50
+uv run fps-queue add resume misc/first --iterations 100
+uv run fps-queue add fork misc/first configs/pool.toml --name second --keep optimizer --anchor misc/first --set env.worlds=96 --hours 1
+uv run fps-queue list
+uv run fps-queue run
+```
+
+`fps-supervise queue` runs the same queue. Only one runner can hold
+`runs/queue.lock`. You can add jobs during a run or use
+`uv run fps-queue remove <id>` on any non-running row. Removing a row
+leaves its files intact. The runner exits when no pending jobs remain.
+
+Choose either `--hours` or `--iterations` for a positive **total** limit.
+Each clears the other limit, overriding config and `--set` values.
+Without either flag the trainer uses its usual limits. Resume accepts
+only `run.hours` and `run.iterations` through `--set`. The example
+resumes from iteration 50 and stops at 100.
+
+Each job gets the supervisor retry policy above. Check `runs/queue.json`
+for times, exit codes, failure reasons and folders. Failed jobs stay
+listed and the next job starts. Ctrl-C waits for a checkpoint and stops
+the queue. The interrupted job returns to pending with its folder.
+Run the queue again to resume it before the untouched jobs. After a
+runner crash, a new runner can take the lock once the old trainer exits.
+
+## Foundation day run
+
+After rehearsal and gate calibration, start from `trainer/` in PowerShell.
+Check the list for earlier pending work and use a fresh run name.
+
+```powershell
+uv run fps-queue list
+uv run fps-queue add new configs/foundation-day.toml --name found-a
+Start-Process -WindowStyle Minimized pwsh -ArgumentList '-NoExit','-Command','uv run fps-supervise queue'
+```
+
+Restore that PowerShell window and press Ctrl-C once to stop cleanly.
+Wait for the entry to return to pending. Repeat just the `Start-Process`
+line to continue. Ask Claude “How’s training going?” Claude runs
+`uv run fps-status --latest` from `trainer/` to report the active stage,
+gates, throughput, remaining budget and recent events.
+
+The 96-world run budgets six hours, aiming to unlock full play by
+hour three and blend for the rest. It keeps checkpoints and milestones
+with recording off and an ONNX export per checkpoint. For a shorter rehearsal,
+`--set curriculum.iteration_scale=0.05` scales only the iteration limits.
+The default is 1.0. Use a finite positive factor. The trainer rounds
+limits to whole iterations and keeps maxima at least one. Gate windows,
+thresholds, review cadence and the run budget stay unchanged. Resume
+uses the scaled plan saved in the checkpoint.
+
 ## Config
 
 A TOML file merged over the defaults in `fps_trainer/config.py`:

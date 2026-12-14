@@ -1,3 +1,10 @@
+# T7 estimate, pending rehearsal. 96 x 128 = 12,288 decisions/iteration.
+# Phase 4 env-only decisions/s: move 11,143, navigate 7,643, explore 8,315,
+# dummy 11,656. Budget these at the 32-world mixed learner rate of 1,300/s.
+# Bot proxy: 96-world match learner 1,700 x (3,118 bot / 3,391 match) = 1,563/s.
+# 5 x 190 x 12,288 / 1,300 + 160 x 12,288 / 1,563 = ~10,238 s (2.84 h),
+# leaving ~9 min for saves/reviews before the three-hour blend target.
+
 [curriculum]
 name = "foundation"
 focus_share = 0.7
@@ -65,26 +72,26 @@ kind = "match"
 [[stage]]
 id = "move"
 scenarios = { visible = 1 }
-gate = { metric = "success", min = 0.85, window = 512 }
+gate = { metric = "success", min = 0.85, window = 512 }  # calibrate in rehearsal
 min_iters = 30
-max_iters = 300
+max_iters = 190
 blend_weight = 0.5
 
 [[stage]]
 id = "move_search"
 scenarios = { search = 1 }
-gate = { metric = "success", min = 0.80, window = 512 }
+gate = { metric = "success", min = 0.80, window = 512 }  # calibrate in rehearsal
 min_iters = 30
-max_iters = 300
+max_iters = 190
 blend_weight = 0.5
 
 [[stage]]
 id = "navigate"
 scenarios = { hidden = 7, survey = 3 }
 min_iters = 30
-max_iters = 300
+max_iters = 190
 blend_weight = 1
-[stage.gate]
+[stage.gate]  # calibrate in rehearsal
 window = 512
 conditions = [
   { metric = "success", min = 0.70 },
@@ -94,26 +101,25 @@ conditions = [
 [[stage]]
 id = "aim_static"
 scenarios = { static = 1 }
-gate = { metric = "success", min = 0.80, window = 512 }
+gate = { metric = "success", min = 0.80, window = 512 }  # calibrate in rehearsal
 min_iters = 30
-max_iters = 300
+max_iters = 190
 blend_weight = 1
 
 [[stage]]
 id = "track"
 scenarios = { strafe = 4, jump = 2, random = 2, generated = 2 }
-# Provisional until the Phase 6 rehearsal.
-gate = { scenarios = ["strafe"], metric = "kills_per_minute", min = 3, window = 256 }
+gate = { scenarios = ["strafe"], metric = "kills_per_minute", min = 3, window = 256 }  # calibrate in rehearsal
 min_iters = 30
-max_iters = 300
+max_iters = 190
 blend_weight = 1
 
 [[stage]]
 id = "engage_passive"
 scenarios = { passive = 3, weak = 1 }
-gate = { metric = "success", min = 0.70, window = 256 }
+gate = { metric = "success", min = 0.70, window = 256 }  # calibrate in rehearsal
 min_iters = 30
-max_iters = 300
+max_iters = 160
 blend_weight = 1
 
 [[stage]]

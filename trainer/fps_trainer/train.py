@@ -881,6 +881,8 @@ class Trainer:
         )
         for sig in {signal.SIGINT, getattr(signal, "SIGBREAK", signal.SIGINT)}:
             signal.signal(sig, lambda *_: setattr(self, "stop", True))
+        if os.getenv("FPS_SUPERVISED"):
+            print("FPS_READY", flush=True)
         if not self.finite_weights():
             self.recovery.emit("invalid_initial_weights")
             raise SystemExit(3)

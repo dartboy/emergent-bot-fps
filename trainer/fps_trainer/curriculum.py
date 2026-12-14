@@ -28,13 +28,19 @@ def number(x):
     return type(x) in (int, float) and math.isfinite(x)
 
 
-def load(path):
+def load(path, iteration_scale=1.0):
+    require(number(iteration_scale) and iteration_scale > 0, "iteration_scale must be finite and positive")
     try:
         with Path(path).open("rb") as f:
             plan = tomllib.load(f)
     except OSError as exc:
         raise ValueError(f"cannot read curriculum {path}: {exc}") from exc
     validate(plan)
+    for stage in plan["stage"]:
+        if "max_iters" in stage:
+            high = max(1, round(stage["max_iters"] * iteration_scale))
+            stage["max_iters"] = high
+            stage["min_iters"] = min(high, round(stage.get("min_iters", 0) * iteration_scale))
     return plan
 
 

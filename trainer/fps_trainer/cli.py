@@ -9,10 +9,10 @@ from pathlib import Path
 from . import config, console, robust, runs, status
 
 
-def arguments(argv):
-    parser = argparse.ArgumentParser(prog="fps-train")
+def arguments(argv, *, queued=False):
+    parser = argparse.ArgumentParser(prog="fps-queue add" if queued else "fps-train")
     parser.set_defaults(config=None, name=None, anchor=None, keep=set(), overrides=[], ref=None)
-    if argv and argv[0] not in ("new", "resume", "fork", "-h", "--help"):
+    if not queued and argv and argv[0] not in ("new", "resume", "fork", "-h", "--help"):
         print("! Deprecated trainer syntax. Use fps-train new, resume or fork and --set.", file=sys.stderr)
         parser.add_argument("config", nargs="?")
         parser.add_argument("--name")
@@ -35,7 +35,8 @@ def arguments(argv):
 
     commands = parser.add_subparsers(dest="command", required=True)
     new = commands.add_parser("new")
-    commands.add_parser("resume").add_argument("ref")
+    resume = commands.add_parser("resume")
+    resume.add_argument("ref")
     fork = commands.add_parser("fork")
     fork.add_argument("ref")
     fork.add_argument("--keep", type=runs.parse_keep, default=set(), metavar="optimizer,counters,league")
@@ -43,7 +44,12 @@ def arguments(argv):
     for command in (new, fork):
         command.add_argument("config")
         command.add_argument("--name")
+    for command in (new, fork, resume):
         command.add_argument("--set", dest="overrides", action="extend", default=[], nargs="+", metavar="section.key=value")
+        if queued:
+            budget = command.add_mutually_exclusive_group()
+            budget.add_argument("--hours", type=float)
+            budget.add_argument("--iterations", type=int)
     return parser.parse_args(argv)
 
 
@@ -66,6 +72,10 @@ def launch(args, trainer):
             cfg = saved["config"]
             for section in ("run", "ppo", "supervisor", "log"):
                 cfg[section] = config.DEFAULTS[section] | cfg.get(section, {})
+            for key, value in runs.overrides(args.overrides).items():
+                if key not in ("run.hours", "run.iterations"):
+                    raise ValueError("resume only accepts run.hours and run.iterations")
+                cfg["run"][key.split(".")[1]] = value
             config.validate(cfg)
             folder = ref.folder
             run_id = ref.id if folder.is_relative_to(runs.RUNS) else folder.name

@@ -28,7 +28,7 @@ from .runs import PROGRAMS
 
 PRESETS = ("classic", "hesitant", "overcorrector", "tagger", "camper", "parkour")
 DEFAULTS: dict[str, Any] = {
-    "curriculum": {"file": ""},
+    "curriculum": {"file": "", "iteration_scale": 1.0},
     "shaping": {"no_target_shot": 0.0, "explore": 0.0, "fade_steps": 50_000_000},
     "anchor": {"beta": 0.5, "fade_steps": 30_000_000},
     "league": {
@@ -139,13 +139,14 @@ def load(path: str | Path | None, overrides: dict[str, Any] | None = None) -> di
             if not isinstance(target, dict):
                 raise ValueError(f"expected table in {dotted}")
         target[k] = value
-    file = cfg.pop("curriculum")["file"]
-    if file or "curriculum" in user or "curriculum.file" in (overrides or {}):
+    options = cfg.pop("curriculum")
+    file = options["file"]
+    if "curriculum" in user or any(k.startswith("curriculum.") for k in overrides or {}):
         if not isinstance(file, str) or not file:
             raise ValueError("expected curriculum.file")
         if "scenarios" in cfg["env"]:
             raise ValueError("cannot combine curriculum and env.scenarios")
-        plan = curriculum.load((Path(path).parent if path else Path.cwd()) / file)
+        plan = curriculum.load((Path(path).parent if path else Path.cwd()) / file, options["iteration_scale"])
         cfg["curriculum"] = plan
         cfg["env"]["scenarios"] = curriculum.Curriculum(plan).scenarios()
     validate(cfg)

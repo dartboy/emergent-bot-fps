@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
 from . import robust, runs
 from .console import duration
@@ -102,6 +103,14 @@ def alive(pid):
 
 
 def latest():
+    # A queued resume may be an older or unregistered flat run.
+    queue = runs.RUNS / "queue.json"
+    if queue.exists():
+        for row in json.loads(queue.read_text(encoding="utf8")):
+            if row["status"] == "running" and row.get("folder") and alive(row.get("runner_pid") or 0):
+                folder = Path(row["folder"])
+                if (folder / "status.json").is_file():
+                    return folder
     candidates = []
     for ref, row in runs.registry().items():
         folder = runs.RUNS / ref

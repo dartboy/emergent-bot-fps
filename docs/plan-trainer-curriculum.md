@@ -218,7 +218,7 @@ blend_weight = 0.5
 
 - **Queue (T12).** `runs/queue.json`: an ordered list of `{ref or config, action new/fork/resume, args, budget (hours or iterations), status}`. `fps-queue add | list | remove | run`. `fps-supervise queue` runs the entries one after another, each under the Phase 2 restart rules. A failed entry is marked and the queue moves on.
 - **Day config.** `configs/foundation-day.toml`: `program = "foundation"`, 96 worlds (or whatever Phase 4's benchmark favours), `run.hours = 6`, curriculum `foundation.toml`. Size the stage `max_iters` so stages 1–7 are all unlocked by about 3 hours at the measured throughput, leaving about 3 hours of blending and reviews (T7).
-- **Rehearsal.** Claude runs a 45-minute dress rehearsal with fault injection (one crash, one NaN, one export failure), checks `fps-status` throughout, then calibrates the gate thresholds from the random-policy floor and the observed learning curves. Write the calibration into DECISIONS.
+- **Rehearsal.** Claude runs a 20-minute dress rehearsal with fault injection (one crash, one NaN, one export failure), checks `fps-status` throughout, then calibrates the gate thresholds from the random-policy floor and the observed learning curves. Write the calibration into DECISIONS.
 - **Handover.** Give the user the exact detached start command and the "ask Claude" workflow. The user starts the real 6-hour run.
 
 **Done when:** the rehearsal ran clean and the user has started the day run.

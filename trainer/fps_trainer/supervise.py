@@ -46,8 +46,11 @@ def output(pipe, lines):
 
 
 class Supervisor:
-    def __init__(self, folder=None):
+    def __init__(self, folder=None, *, on_run=None, resume_options=()):
         self.folder = folder
+        self.on_run = on_run
+        self.resume_options = resume_options
+        self.exit_code = self.reason = None
         self.tail = deque(maxlen=50)
         self.iteration = 0
         self.stopping = False
@@ -64,11 +67,14 @@ class Supervisor:
             lines = queue.Queue()
             # Keep the main thread responsive to Ctrl-C during long, silent rollouts.
             threading.Thread(target=output, args=(proc.stdout, lines), daemon=True).start()
+            if self.on_run:
+                self.on_run(self.folder, proc.pid)
             early = []
             log = None
             sent = False
+            ready = False
             while True:
-                if self.stopping and not sent and proc.poll() is None:
+                if self.stopping and ready and not sent and proc.poll() is None:
                     proc.send_signal(signal.CTRL_BREAK_EVENT if windows else signal.SIGINT)
                     sent = True
                 try:
@@ -77,9 +83,14 @@ class Supervisor:
                     continue
                 if line is None:
                     break
+                if line.rstrip() == "FPS_READY":
+                    ready = True
+                    continue
                 if line.startswith("FPS_RUN "):
                     if self.folder is None:
                         self.folder = Path(line[8:].rstrip())
+                        if self.on_run:
+                            self.on_run(self.folder, proc.pid)
                     continue
                 line = robust.plain(line)
                 print(line, end="", flush=True)
@@ -102,8 +113,11 @@ class Supervisor:
         policy = None
         while not self.stopping:
             code = self.child(args)
+            self.exit_code = code
+            self.reason = {2: "configuration or usage error", 3: "numerical instability"}.get(code)
             if self.folder is None:
                 # A rejected new/fork command has no run to log or resume.
+                self.reason = self.reason or "exited before announcing a run"
                 return 0 if self.stopping else code
             data = status.read(self.folder)
             self.iteration = data.get("iteration", self.iteration)
@@ -117,6 +131,13 @@ class Supervisor:
             if policy and not self.stopping:
                 delay = policy.delay(code, clock())
             if delay is None or not (self.folder / "checkpoints/latest.pt").is_file():
+                if code and not self.reason:
+                    if delay is not None:
+                        self.reason = "no latest checkpoint"
+                    elif code == 4 and policy and policy.env_retry:
+                        self.reason = "environment retry exhausted"
+                    else:
+                        self.reason = "hourly restart budget exhausted"
                 if data:
                     status.publish(self.folder, data, "finished" if code == 0 else "failed")
                 self.notice(robust.event_line(exit_event))
@@ -132,7 +153,7 @@ class Supervisor:
                 return 0
             restart = robust.event(self.folder, self.iteration, "restart", delay=delay, **details)
             self.notice(robust.event_line(restart))
-            args = ["resume", str(self.folder)]
+            args = ["resume", str(self.folder), *self.resume_options]
         return 0
 
     def notice(self, message):
@@ -144,9 +165,12 @@ class Supervisor:
 
 def main():
     sys.stdout.reconfigure(encoding="utf8", errors="replace")
-    parser = argparse.ArgumentParser(prog="fps-supervise", usage="%(prog)s REF | new CONFIG ... | fork REF CONFIG ...")
+    parser = argparse.ArgumentParser(prog="fps-supervise", usage="%(prog)s queue | REF | new CONFIG ... | fork REF CONFIG ...")
     parser.add_argument("args", nargs=argparse.REMAINDER)
     args = parser.parse_args().args
+    if args == ["queue"]:
+        from . import run_queue
+        return run_queue.main(["run"])
     if not args:
         parser.error("expected a run reference, new or fork")
     folder = None

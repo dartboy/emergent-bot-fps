@@ -23,6 +23,7 @@ dependencies = [
 ]
 
 [project.scripts]
+fps-queue = "fps_trainer.run_queue:main"
 fps-curriculum = "fps_trainer.curriculum:main"
 fps-supervise = "fps_trainer.supervise:main"
 fps-status = "fps_trainer.status:main"
