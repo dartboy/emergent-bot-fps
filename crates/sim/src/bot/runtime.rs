@@ -15,8 +15,10 @@
 //! [`step_world`] does 2–3 for every bot in a world.
 
 use super::action::{sample, Sampled};
+use super::brain::ScriptedBrain;
 use super::features::{build_state, decode_vision, PrevObs};
-use super::policy::{random_logits, scripted_logits};
+use super::policy::random_logits;
+use super::preset::TAG;
 use super::senses::Senses;
 use super::{ScriptedKnobs, ScriptedPreset};
 use super::{DECISION_EVERY, LOGITS_SIZE, STALE_TICKS, STATE_SIZE, VISION_SIZE};
@@ -55,7 +57,11 @@ impl PolicySource {
             "external" => PolicySource::External,
             _ => {
                 let label = s.strip_prefix("scripted:")?;
-                PolicySource::Scripted(ScriptedPreset::ALL.into_iter().find(|p| p.label() == label)?)
+                PolicySource::Scripted(
+                    ScriptedPreset::ALL
+                        .into_iter()
+                        .find(|p| p.label() == label)?,
+                )
             }
         })
     }
@@ -99,6 +105,8 @@ pub struct Bot {
     senses: Senses,
     sampler: Rng,
     random: Rng,
+    brain: ScriptedBrain,
+    overrides: Option<ScriptedKnobs>,
     prev_obs: Option<PrevObs>,
     /// Capture tick of the latest observation, if it has not been answered.
     awaiting: Option<u64>,
@@ -126,6 +134,8 @@ impl Bot {
             senses: Senses::default(),
             sampler: Rng::stream(world_seed, StreamKind::Policy, actor),
             random: Rng::stream(world_seed, StreamKind::PolicyRandom, actor),
+            brain: ScriptedBrain::new(world_seed, actor),
+            overrides: None,
             prev_obs: None,
             awaiting: None,
             first_of_life: true,
@@ -144,6 +154,7 @@ impl Bot {
     /// senses and pending decisions. A model must also zero its memory (the
     /// next capture reports `first_of_life`).
     pub fn reset(&mut self) {
+        self.brain.reset();
         self.sensor.reset();
         self.senses.reset();
         self.prev_obs = None;
@@ -153,13 +164,14 @@ impl Bot {
         self.held = None;
     }
 
-    pub fn set_scripted_knobs(&mut self, _knobs: ScriptedKnobs) {
+    pub fn set_scripted_knobs(&mut self, knobs: ScriptedKnobs) {
+        self.overrides = Some(knobs);
         self.reset();
     }
 
     pub fn scripted_knobs(&self) -> Option<ScriptedKnobs> {
         match self.config.policy {
-            PolicySource::Scripted(p) => Some(p.knobs()),
+            PolicySource::Scripted(p) => Some(self.overrides.unwrap_or_else(|| p.knobs())),
             _ => None,
         }
     }
@@ -168,6 +180,7 @@ impl Bot {
     pub fn set_policy(&mut self, policy: PolicySource) {
         if policy != self.config.policy {
             self.config.policy = policy;
+            self.overrides = None;
             self.reset();
         }
     }
@@ -182,7 +195,13 @@ impl Bot {
         self.first_of_life = self.prev_obs.is_none();
         self.sensor.observe(world, self.actor);
         decode_vision(self.sensor.planes(), &mut self.vision);
-        build_state(world, self.actor, &self.senses, self.prev_obs, &mut self.state);
+        build_state(
+            world,
+            self.actor,
+            &self.senses,
+            self.prev_obs,
+            &mut self.state,
+        );
         let p = world.pawn(self.actor);
         self.prev_obs = Some(PrevObs {
             tick: t,
@@ -193,7 +212,12 @@ impl Bot {
         self.awaiting = Some(t);
         match self.config.policy {
             PolicySource::Scripted(_) => {
-                scripted_logits(&self.vision, &self.state, &mut self.logits);
+                self.brain.decide(
+                    self.scripted_knobs().unwrap(),
+                    &self.vision,
+                    &self.state,
+                    &mut self.logits,
+                );
                 let l = self.logits;
                 self.submit(t, &l);
             }
@@ -215,10 +239,14 @@ impl Bot {
             return false;
         }
         self.awaiting = None;
-        let Some(action) = sample(logits, self.config.temperature, &mut self.sampler) else {
+        let Some(mut action) = sample(logits, self.config.temperature, &mut self.sampler) else {
             self.dropped += 1;
             return false;
         };
+        // Even a negative logit can sample true at nonzero temperature.
+        if self.scripted_knobs().is_some_and(|k| k.engage_mode == TAG) && !self.brain.hunter() {
+            action.buttons[0] = false;
+        }
         let command = action.command();
         self.last_action = Some(action);
         self.decisions += 1;
@@ -257,7 +285,12 @@ impl Bot {
             .events()
             .iter()
             .any(|e| e.actor == self.actor && e.kind == EventKind::Respawned);
-        if respawned {
+        let round_over = self.scripted_knobs().is_some_and(|k| k.engage_mode == TAG)
+            && world
+                .events()
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Died { .. }));
+        if respawned || round_over {
             self.reset();
         }
         self.senses.tick(world, self.actor);
@@ -320,4 +353,85 @@ pub fn step_world(world: &mut World, bots: &mut [Bot], commands: &mut [f32]) -> 
         b.after_step(world);
     }
     tick
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vision::SENSOR_SIZE as N;
+
+    fn observe(bot: &mut Bot, p: f32) {
+        let centre = N * N / 2 + N / 2;
+        bot.vision[centre] = p;
+        bot.vision[6 * N * N + centre] = 1.0;
+        bot.vision[8 * N * N + centre] = 1.0;
+        bot.state[21] = 1.0;
+        bot.brain.decide(
+            bot.scripted_knobs().unwrap(),
+            &bot.vision,
+            &bot.state,
+            &mut bot.logits,
+        );
+    }
+
+    #[test]
+    fn tagger_requires_five_separate_approaches_and_resets_on_either_death() {
+        for victim in [0, 1] {
+            let mut world = World::new(Default::default());
+            let mut b = Bot::new(
+                27,
+                0,
+                BotConfig {
+                    policy: PolicySource::Scripted(ScriptedPreset::Tagger),
+                    temperature: 100.0,
+                    reaction_delay: 0,
+                },
+            );
+            let mut k = b.scripted_knobs().unwrap();
+            k.flee_ms = 100;
+            b.set_scripted_knobs(k);
+            for tag in 1..=5 {
+                observe(&mut b, 0.85);
+                if tag == 5 {
+                    break;
+                }
+                assert_eq!(b.logits[50], 6.0);
+                for t in 0..10 {
+                    observe(&mut b, 0.85);
+                    assert!(!b.brain.hunter());
+                    b.awaiting = Some(t);
+                    let logits = b.logits;
+                    b.submit(t, &logits);
+                    assert!(!b.last_action().unwrap().buttons[0]);
+                }
+                observe(&mut b, 0.5);
+            }
+            assert!(b.brain.hunter());
+            assert_eq!(b.logits[46], 6.0);
+            assert!(world.apply_damage(victim, 1000.0, None));
+            b.after_step(&world);
+            assert!(!b.brain.hunter());
+            assert!(b.pending.is_empty());
+            assert_eq!(b.scripted_knobs(), Some(k));
+            b.set_policy(PolicySource::Scripted(ScriptedPreset::Classic));
+            assert_eq!(b.scripted_knobs(), Some(ScriptedPreset::Classic.knobs()));
+        }
+    }
+
+    #[test]
+    fn classic_centre_logits_are_bit_exact_and_overrides_take_effect() {
+        let mut b = Bot::new(42, 1, Default::default());
+        observe(&mut b, 0.5);
+        let mut expected = [0.0f32; LOGITS_SIZE];
+        expected[2..4].fill(-5.0);
+        expected[16] = 8.0;
+        expected[33] = 8.0;
+        expected[46..].copy_from_slice(&[6.0, 6.0, -6.0, -6.0, -6.0, -6.0]);
+        assert_eq!(b.logits.map(f32::to_bits), expected.map(f32::to_bits));
+        let mut k = ScriptedPreset::Classic.knobs();
+        k.fire_cone_deg = 0.1;
+        b.set_scripted_knobs(k);
+        observe(&mut b, 0.5);
+        assert_eq!(b.logits[46], -6.0);
+    }
 }

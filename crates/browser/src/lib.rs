@@ -375,13 +375,23 @@ impl Sim {
         self.bots.retain(|b| b.actor != actor);
     }
     pub fn bot_set_knobs(&mut self, actor: u32, json: &str) -> Result<(), JsError> {
+        // parse_flat_json skips malformed entries. Reject partial updates.
+        let body = json.trim().strip_prefix('{').and_then(|s| s.strip_suffix('}'))
+            .ok_or_else(|| JsError::new("expected a flat knob object"))?.trim();
+        let fields = parse_flat_json(json);
+        if !body.is_empty() && (fields.len() != body.split(',').count()
+            || body.split(',').zip(&fields).any(|(pair, (name, _))| {
+                pair.split_once(':').is_none_or(|(key, _)| key.trim() != format!("\"{name}\""))
+            })) {
+            return Err(JsError::new("expected numeric scripted knobs"));
+        }
         let b = self.bot_mut(actor)?;
         let knobs = b
             .scripted_knobs()
             .ok_or_else(|| JsError::new("expected scripted policy"))?;
         b.set_scripted_knobs(
             knobs
-                .with_overrides(&parse_flat_json(json))
+                .with_overrides(&fields)
                 .map_err(|e| JsError::new(&e))?,
         );
         Ok(())

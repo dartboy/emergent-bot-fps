@@ -68,7 +68,10 @@ fn scripted_bots_find_and_shoot_each_other() {
         PolicySource::Scripted(sim::bot::ScriptedPreset::Classic),
     );
     let t = play(&mut w, &mut b, 60 * 60);
-    eprintln!("scripted vs scripted: {:?} {:?} {:?}", t.shots, t.hits, t.kills);
+    eprintln!(
+        "scripted vs scripted: {:?} {:?} {:?}",
+        t.shots, t.hits, t.kills
+    );
     assert!(t.hits[0] + t.hits[1] > 0, "someone lands a hit: {t:?}");
     assert!(b.iter().all(|b| b.decisions() > 900 && b.dropped() == 0));
 }
@@ -117,7 +120,12 @@ fn facing() -> World {
         ..Default::default()
     });
     // Actor 0 faces -Z (yaw 0); actor 1 faces +Z (yaw pi).
-    w.add_pawn(PawnKind::Player, ControllerSpec::External, Vec3::new(-14.0, 0.05, 16.0), 0.0);
+    w.add_pawn(
+        PawnKind::Player,
+        ControllerSpec::External,
+        Vec3::new(-14.0, 0.05, 16.0),
+        0.0,
+    );
     w.add_pawn(
         PawnKind::Dummy,
         ControllerSpec::External,
@@ -223,7 +231,11 @@ fn first_observation_has_full_health_and_ammo_and_no_history() {
     assert_eq!(s[22], 1.0, "reserve fraction");
     assert_eq!(s[8], 1.0, "grounded");
     assert_eq!((s[4], s[5]), (0.0, 1.0), "yaw 0");
-    assert!(s[6..8].iter().chain(&s[30..34]).chain(&s[42..]).all(|&x| x == 0.0));
+    assert!(s[6..8]
+        .iter()
+        .chain(&s[30..34])
+        .chain(&s[42..])
+        .all(|&x| x == 0.0));
     // The opponent straight ahead shows up in the spot channels, centred.
     let v = b.vision();
     let plane = 96 * 96;
@@ -231,7 +243,10 @@ fn first_observation_has_full_health_and_ammo_and_no_history() {
         .iter()
         .enumerate()
         .fold((0, 0.0f32), |a, (k, &x)| if x > a.1 { (k, x) } else { a });
-    assert!(peak > 0.5 && ((k % 96) as i32 - 48).abs() <= 1, "peak {peak} at {k}");
+    assert!(
+        peak > 0.5 && ((k % 96) as i32 - 48).abs() <= 1,
+        "peak {peak} at {k}"
+    );
 }
 
 #[test]
@@ -258,7 +273,10 @@ fn hearing_and_damage_point_at_the_shooter() {
     let h = listener.senses().hearing;
     let loudest = (0..8).max_by(|&a, &b| h[a].total_cmp(&h[b])).unwrap();
     assert_eq!(loudest, 6, "shots from the left: {h:?}");
-    assert!(w.pawn(0).health < w.pawn(0).max_health, "the listener was hit");
+    assert!(
+        w.pawn(0).health < w.pawn(0).max_health,
+        "the listener was hit"
+    );
     // Intensity fades after each hit; the direction is what matters here.
     let (s, c) = listener.senses().damage_feature(w.pawn(0).yaw);
     let i = (s * s + c * c).sqrt();
@@ -289,4 +307,58 @@ fn respawn_resets_the_bot() {
     assert!(b.first_of_life());
     assert!(b.state()[42..].iter().all(|&x| x == 0.0));
     assert_eq!(b.command(w.tick())[2], 0.0, "old decisions are gone");
+}
+
+#[test]
+fn seeded_scripted_presets_round_trip_and_repeat() {
+    use sim::bot::ScriptedPreset;
+    use sim::rng::Rng;
+    assert_eq!(
+        PolicySource::from_name("scripted"),
+        Some(PolicySource::Scripted(ScriptedPreset::Classic))
+    );
+    for preset in ScriptedPreset::ALL {
+        let policy = PolicySource::Scripted(preset);
+        assert_eq!(PolicySource::from_name(policy.name()), Some(policy));
+        let knobs = preset.knobs();
+        let mut rng = Rng::from_state(912);
+        assert_eq!(knobs.jitter(&mut rng, 0.0), knobs);
+        for _ in 0..32 {
+            let j = knobs.jitter(&mut rng, 1.5);
+            assert_eq!(j.engage_mode, knobs.engage_mode);
+            assert_eq!(j.tags_to_hunt, 5);
+            let fields = j.values().map(|(name, value)| (name.to_string(), value));
+            assert_eq!(knobs.with_overrides(&fields).unwrap(), j);
+            for ((_, old), (_, new)) in knobs.values().into_iter().zip(j.values()) {
+                if old == 0.0 {
+                    assert_eq!(new, 0.0);
+                }
+            }
+        }
+        let run = || {
+            let mut w = facing();
+            let mut pair = bots(&w, policy, PolicySource::Random);
+            pair[0].config.temperature = 1.0;
+            let trace = play(&mut w, &mut pair, 120);
+            assert!(pair[0].decisions() > 0 && pair[0].dropped() == 0);
+            if preset == ScriptedPreset::Tagger {
+                assert_eq!(trace.shots[0], 0);
+            }
+            trace
+        };
+        assert_eq!(run(), run(), "{preset:?}");
+    }
+    for (name, value) in [
+        ("unknown", 0.0),
+        ("tags_to_hunt", 4.0),
+        ("aim_gain", f64::NAN),
+        ("engage_mode", 1.5),
+        ("fire_delay_min_ms", 1.0),
+        ("ads_chance", 1.1),
+    ] {
+        assert!(ScriptedPreset::Classic
+            .knobs()
+            .with_overrides(&[(name.to_string(), value)])
+            .is_err());
+    }
 }

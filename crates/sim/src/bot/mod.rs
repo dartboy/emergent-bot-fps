@@ -16,6 +16,7 @@
 //! - [`Bot`]: one actor's sensor, senses, sampler and decision schedule.
 
 pub mod action;
+mod brain;
 pub mod features;
 pub mod policy;
 mod preset;
