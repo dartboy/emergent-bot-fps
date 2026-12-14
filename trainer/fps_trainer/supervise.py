@@ -1,0 +1,158 @@
+"""Run one trainer, resuming its latest checkpoint after a crash."""
+
+import argparse
+import json
+import os
+import queue
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from contextlib import ExitStack
+from pathlib import Path
+
+from . import config, robust, runs
+
+
+class Policy:
+    def __init__(self, budget):
+        self.budget = budget
+        self.restarts = []
+        self.env_retry = False
+
+    def delay(self, code, now):
+        self.restarts = robust.recent(self.restarts, now)
+        if code in (0, 2, 3) or len(self.restarts) >= self.budget:
+            return None
+        delay = (10, 30, 120, 300)[min(len(self.restarts), 3)]
+        if code == 4:
+            if self.env_retry:
+                return None
+            self.env_retry = True
+            delay = max(120, delay)
+        self.restarts.append(now)
+        return delay
+
+
+def output(pipe, lines):
+    try:
+        for line in pipe:
+            lines.put(line)
+    finally:
+        lines.put(None)
+
+
+class Supervisor:
+    def __init__(self, folder=None):
+        self.folder = folder
+        self.tail = deque(maxlen=50)
+        self.iteration = 0
+        self.stopping = False
+
+    def child(self, args):
+        windows = os.name == "nt"
+        cmd = [sys.executable, "-u", "-m", "fps_trainer.train", *args]
+        with ExitStack() as stack:
+            proc = stack.enter_context(subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                encoding="utf8", errors="replace", env=dict(os.environ, FPS_SUPERVISED="1", PYTHONIOENCODING="utf8"),
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if windows else 0,
+                start_new_session=not windows))
+            lines = queue.Queue()
+            # Keep the main thread responsive to Ctrl-C during long, silent rollouts.
+            threading.Thread(target=output, args=(proc.stdout, lines), daemon=True).start()
+            early = []
+            log = None
+            sent = False
+            while True:
+                if self.stopping and not sent and proc.poll() is None:
+                    proc.send_signal(signal.CTRL_BREAK_EVENT if windows else signal.SIGINT)
+                    sent = True
+                try:
+                    line = lines.get(timeout=.2)
+                except queue.Empty:
+                    continue
+                if line is None:
+                    break
+                print(line, end="", flush=True)
+                if self.folder is None and line.startswith("FPS_RUN "):
+                    self.folder = Path(line[8:].rstrip())
+                if match := re.match(r"it\s+(\d+)", line):
+                    self.iteration = int(match[1])
+                if self.folder and log is None:
+                    log = stack.enter_context((self.folder / "train.log").open("a", encoding="utf8", buffering=1))
+                    if not self.tail:
+                        with (self.folder / "train.log").open(encoding="utf8", errors="replace") as old:
+                            self.tail.extend(x.rstrip() for x in old)
+                    log.writelines(early)
+                    self.tail.extend(x.rstrip() for x in early)
+                if log:
+                    log.write(line)
+                    self.tail.append(line.rstrip())
+                else:
+                    early.append(line)
+            return proc.wait()
+
+    def run(self, args, sleep=time.sleep, clock=time.monotonic):
+        policy = None
+        while not self.stopping:
+            code = self.child(args)
+            if self.folder is None:
+                # A rejected new/fork command has no run to log or resume.
+                return 0 if self.stopping else code
+            details = dict(code=code, tail=list(self.tail))
+            robust.event(self.folder, self.iteration, "exit", **details)
+            if self.stopping:
+                return 0
+            if code in (0, 2, 3):
+                return code
+            if policy is None:
+                path = self.folder / "run.json"
+                cfg = json.loads(path.read_text(encoding="utf8"))["config"] if path.exists() else {}
+                policy = Policy(cfg.get("supervisor", config.DEFAULTS["supervisor"])["max_restarts_per_hour"])
+            delay = policy.delay(code, clock())
+            if delay is None or not (self.folder / "checkpoints/latest.pt").is_file():
+                return code
+            print(f"! trainer exited {code}, restarting in {delay}s", flush=True)
+            sleep(delay)
+            if self.stopping:
+                return 0
+            robust.event(self.folder, self.iteration, "restart", delay=delay, **details)
+            args = ["resume", str(self.folder)]
+        return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="fps-supervise", usage="%(prog)s REF | new CONFIG ... | fork REF CONFIG ...")
+    parser.add_argument("args", nargs=argparse.REMAINDER)
+    args = parser.parse_args().args
+    if not args:
+        parser.error("expected a run reference, new or fork")
+    folder = None
+    if args[0] not in ("new", "fork"):
+        if len(args) != 1:
+            parser.error("expected one run reference")
+        try:
+            ref = runs.resolve(args[0])
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        if ref.path != ref.folder / "checkpoints/latest.pt":
+            parser.error("resume requires a run or latest.pt, use fork for earlier checkpoints")
+        folder = ref.folder
+        args = ["resume", args[0]]
+    supervisor = Supervisor(folder)
+    stop = threading.Event()
+
+    def interrupt(*_):
+        supervisor.stopping = True
+        stop.set()
+
+    signal.signal(signal.SIGINT, interrupt)
+    return supervisor.run(args, sleep=stop.wait)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

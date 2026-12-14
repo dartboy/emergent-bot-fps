@@ -25,7 +25,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
-import shutil
+import os
 import signal
 import time
 from collections import defaultdict
@@ -38,7 +38,8 @@ from torch import nn
 
 from arena_env import ArenaEnv
 
-from . import runs
+from . import robust, runs
+from .robust import guarded
 from .league import League, learner_slots, schedule, settle
 from .model import MOVE_MEAN, MOVE_SPREAD, LOOK_X, LOOK_Y, BUTTONS, LOG_SPREAD_MIN, LOG_SPREAD_MAX
 from .export import export, trainer_commit
@@ -108,6 +109,14 @@ class Rollout:
         self.ret = z(t, n)
 
 
+class EnvFailure(Exception):
+    pass
+
+
+class Rollback(Exception):
+    pass
+
+
 class Trainer:
     def __init__(self, cfg: dict[str, Any], run_dir: Path, run_id, state, *, resume=False,
                  parent=None, diff=None, source=None):
@@ -119,8 +128,11 @@ class Trainer:
         r, p = cfg["run"], cfg["ppo"]
         torch.set_num_threads(r["torch_threads"])
         if r["device"].startswith("cuda") and not torch.cuda.is_available():
-            raise SystemExit("CUDA is not available: install the CUDA PyTorch build (uv sync) or set run.device = 'cpu'")
-        self.device = torch.device(r["device"])
+            raise ValueError("CUDA is not available: install the CUDA PyTorch build (uv sync) or set run.device = 'cpu'")
+        try:
+            self.device = torch.device(r["device"])
+        except RuntimeError as exc:
+            raise ValueError(f"invalid device: {r['device']}") from exc
         torch.manual_seed(r["seed"])
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
@@ -130,6 +142,13 @@ class Trainer:
         # A resumed run must not replay the episodes it already played: its
         # environment seed also depends on the iteration it resumes from.
         start = state.get("iteration", 0)
+        self.recovery = robust.Recovery(run_dir, start, robust.faults(os.getenv("FPS_FAULT", "")))
+        self.resume = resume
+        self.metrics_size = state.get("metrics_size")
+        self.cooldown = state.get("cooldown", 0)
+        self.bad = state.get("bad", [])
+        self.rollbacks = self.recovery.rollbacks
+        self.env_errors = []
         self.env_seed = r["seed"] if start == 0 else (r["seed"] * 1_000_003 + start) % 2**53
         env_cfg = dict(cfg["env"], seed=self.env_seed)
         self.env = ArenaEnv(env_cfg)
@@ -140,7 +159,7 @@ class Trainer:
         self.opponent_actors = [i for i, a in enumerate(actors) if a["policy"] != "external"]
         self.temperature = float(actors[self.learner_actors[0]]["temperature"])
         if any(float(actors[i]["temperature"]) != self.temperature for i in self.learner_actors):
-            raise SystemExit("every learning actor must use the same temperature")
+            raise ValueError("every learning actor must use the same temperature")
         self.slots = learner_slots(actors, self.env.worlds)
         self.n = len(self.slots)
 
@@ -169,17 +188,14 @@ class Trainer:
             self.anchor_ref = load_weights(self.anchor, self.anchor_ref["path"], self.spec,
                                            self.anchor_ref.get("sha256"))
         if resume:
-            self.rng.bit_generator.state = state["rng"]
-            torch.set_rng_state(state["torch_rng"])
-            if self.device.type == "cuda" and state.get("cuda_rng") is not None:
-                torch.cuda.set_rng_state(state["cuda_rng"], self.device)
+            self.restore_rng(state)
         self.league = League(cfg, run_dir / "league", self.rng, state.get("league"), run_id=run_id)
         self.visible = np.zeros(self.env.slots, np.int64)
         for name in self.league.snapshots:
             if source:
                 self.league.folder.mkdir(parents=True, exist_ok=True)
                 path = self.league.path(name)
-                shutil.copyfile(source / "league" / path.name, path)
+                robust.copy(source / "league" / path.name, path)
             if not self.league.path(name).is_file():
                 raise FileNotFoundError(f"missing league snapshot {name}")
         # Row zero is reserved for a previous rollout's unsettled decision.
@@ -196,13 +212,15 @@ class Trainer:
 
     # -- opponents and recordings ------------------------------------------
 
+    @guarded("record_request")
     def request_recording(self, reason: str) -> None:
         """Record some world's next episode (it plays out over the next iterations)."""
+        if self.recovery.disabled.intersection(("record_save", "record_collect")):
+            return
         for _ in range(self.env.worlds):
             w = self.next_record_world
             self.next_record_world = (w + 1) % self.env.worlds
             if w not in self.pending_records:
-                self.pending_records[w] = self.iteration
                 self.env.record_next(
                     w,
                     {
@@ -214,16 +232,22 @@ class Trainer:
                         "trainer_commit": self.commit,
                     },
                 )
+                self.pending_records[w] = self.iteration
                 return
 
+    @guarded("record_collect")
     def save_recordings(self) -> None:
-        folder = self.run_dir / "episodes"
         for world, episode, text in self.env.take_recordings():
             it = self.pending_records.pop(world, self.iteration)
-            folder.mkdir(parents=True, exist_ok=True)
-            path = folder / f"it{it:06d}_w{world:03d}_e{episode:05d}.json"
-            path.write_text(text, encoding="utf-8")
-            print(f"  episode saved: {path.relative_to(self.run_dir)}")
+            self.save_episode(it, world, episode, text)
+
+    @guarded("record_save")
+    def save_episode(self, it, world, episode, text):
+        folder = self.run_dir / "episodes"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"it{it:06d}_w{world:03d}_e{episode:05d}.json"
+        robust.write_text(path, text)
+        print(f"  episode saved: {path.relative_to(self.run_dir)}")
 
     # -- rollout -------------------------------------------------------------
 
@@ -276,9 +300,14 @@ class Trainer:
                 self.league.infer(out, self.logits_np, self.frozen_h)
             seen = out.vision[rows, 6].any(axis=(1, 2))
             self.visible[rows] += seen * cadence
+            try:
+                if k == 1 and self.recovery.fire("env"):
+                    raise RuntimeError("injected env failure")
+                out = self.env.step(self.logits_np)
+            except Exception as exc:
+                raise EnvFailure(str(exc)) from exc
             if not self.warming_up():
                 self.env_steps += self.env.worlds
-            out = self.env.step(self.logits_np)
             if not (out.acted[rows] == 1).all():
                 raise RuntimeError("the environment refused some logits")
             if len(idx):
@@ -401,6 +430,16 @@ class Trainer:
         """Warm up the value head after loading initial weights."""
         return self.init_ref is not None and self.iteration < self.cfg["ppo"]["critic_warmup_iters"]
 
+    def finite_weights(self):
+        return bool(torch.stack([torch.isfinite(q.detach()).all() for q in self.net.parameters()]).all())
+
+    def skip(self, reason):
+        it = self.iteration + 1
+        self.bad = [i for i in self.bad if i > it - 20] + [it]
+        self.recovery.emit("bad_update", reason=reason, count=len(self.bad))
+        if len(self.bad) > self.cfg["ppo"]["max_bad_updates"]:
+            raise Rollback(reason)
+
     def update(self) -> dict[str, float]:
         b, p = self.buf, self.cfg["ppo"]
         warm = self.warming_up()
@@ -438,8 +477,13 @@ class Trainer:
                 elif self.beta:
                     kl = policy_kl(logits, b.anchor[k, slot], self.temperature).mean()
                     loss = loss + self.beta * kl
-                    stats["anchor_kl"].append(kl.item())
+
                 self.opt.zero_grad(set_to_none=True)
+                if self.recovery.fire("nan"):
+                    loss = loss * float("nan")
+                if not torch.isfinite(loss):
+                    self.skip("loss")
+                    continue
                 loss.backward()
                 if warm:
                     # Value head only: the policy and the shared trunk stay put.
@@ -448,7 +492,14 @@ class Trainer:
                             param.grad = None
                 grad_norm = nn.utils.clip_grad_norm_(
                     [q for q in self.net.parameters() if q.grad is not None], p["max_grad_norm"])
+                if not torch.isfinite(grad_norm):
+                    self.skip("grad_norm")
+                    continue
                 self.opt.step()
+                if not self.finite_weights():
+                    raise Rollback("weights")
+                if self.beta and not warm:
+                    stats["anchor_kl"].append(kl.item())
                 with torch.no_grad():
                     approx_kl = ((ratio - 1) - log_ratio).mean()
                     stats["policy_loss"].append(pg.item())
@@ -463,6 +514,8 @@ class Trainer:
             if stop:
                 break
         out = {key: float(np.mean(v)) for key, v in stats.items()}
+        for key in ("policy_loss", "value_loss", "entropy", "approx_kl", "clip_frac"):
+            out.setdefault(key, 0.)
         out["epochs"] = epoch + 1
         out["critic_warmup"] = float(warm)
         with torch.no_grad():
@@ -497,10 +550,13 @@ class Trainer:
             "temperature": self.temperature,
         }
 
-    def checkpoint(self) -> None:
+    def checkpoint(self, baseline=False) -> None:
         folder = self.run_dir / "checkpoints"
         folder.mkdir(parents=True, exist_ok=True)
         state = {
+            "metrics_size": (self.run_dir / "metrics.jsonl").stat().st_size,
+            "cooldown": self.cooldown,
+            "bad": self.bad,
             "env_steps": self.env_steps,
             "init": self.init_ref,
             "anchor": self.anchor_ref,
@@ -520,25 +576,92 @@ class Trainer:
             "config": self.cfg,
         }
         path = folder / f"it{self.iteration:06d}.pt"
-        torch.save(state, path)
-        tmp = folder / "latest.tmp"
-        torch.save(state, tmp)
-        tmp.replace(folder / "latest.pt")
+        with robust.atomic(path) as stream:
+            torch.save(state, stream)
+        robust.copy(path, folder / "latest.pt")
+        self.last_save = time.monotonic()
+        self.saved_iteration = self.iteration
+        self.cleanup(folder)
+        print(f"  checkpoint: {path.relative_to(self.run_dir)}")
+        if not baseline:
+            if self.cfg["run"]["export"]:
+                self.export_model()
+            if self.cfg["record"]["at_checkpoint"]:
+                self.request_recording("checkpoint")
+
+    @guarded("cleanup")
+    def cleanup(self, folder):
         self.league.committed()
-        msg = f"  checkpoint: {path.relative_to(self.run_dir)}"
-        if self.cfg["run"]["export"]:
-            # The .pt above is the run's progress; a failed export must not end
-            # the run (re-export later with `python -m fps_trainer.export`).
+        pinned = {row["fork_point"] for row in runs.registry().values() if row["parent"] == self.run_id}
+        r = self.cfg["run"]
+        robust.prune(folder, r["keep_checkpoints"], r["keep_every"], pinned)
+
+    @guarded("export")
+    def export_model(self):
+        if self.recovery.fire("export"):
+            raise RuntimeError("injected export failure")
+        net = Policy()
+        net.load_state_dict({k: v.cpu() for k, v in self.net.state_dict().items()})
+        path = export(net, self.run_dir / "export" / self.model_id(), self.spec,
+                      self.model_id(), self.training_info())
+        print(f"  export: {path.relative_to(self.run_dir)}")
+
+    @guarded("snapshot")
+    def snapshot(self):
+        self.league.snapshot(self.iteration, self.net)
+
+    @guarded("elo")
+    def save_elo(self):
+        self.league.folder.mkdir(parents=True, exist_ok=True)
+        robust.write_text(self.league.folder / "elo.json", json.dumps(self.league.elo, indent=2))
+
+    def restore_rng(self, state):
+        self.rng.bit_generator.state = state["rng"]
+        torch.set_rng_state(state["torch_rng"])
+        if self.device.type == "cuda" and state.get("cuda_rng") is not None:
+            torch.cuda.set_rng_state(state["cuda_rng"], self.device)
+
+    def rollback(self, reason):
+        state = torch.load(self.run_dir / "checkpoints/latest.pt", map_location="cpu", weights_only=False)
+        self.net.load_state_dict(state["model"])
+        self.opt.load_state_dict(state["optimizer"])
+        self.opt.zero_grad(set_to_none=True)
+        self.restore_rng(state)
+        self.bad.clear()
+        self.cooldown = self.cfg["ppo"]["rollback_cooldown"]
+        now = time.time()
+        self.rollbacks = robust.recent(self.rollbacks, now) + [now]
+        self.recovery.emit("rollback", reason=reason, checkpoint=state["iteration"],
+                           cooldown=self.cooldown, count=len(self.rollbacks))
+        if len(self.rollbacks) >= 3:
+            raise SystemExit(3)
+
+    def reset_env(self, failure=None):
+        while True:
+            if failure is not None:
+                now = time.monotonic()
+                self.env_errors = robust.recent(self.env_errors, now) + [now]
+                self.recovery.emit("env_failure", error=str(failure), count=len(self.env_errors))
+                if len(self.env_errors) > self.cfg["run"]["env_retries"]:
+                    raise SystemExit(4)
+                self.env_seed = (self.env_seed + 1) % 2**53
+                self.league.active.clear()
+                self.league.queued.clear()
+                self.pending_records.clear()
+                self.visible.fill(0)
+                for tensor in (self.h, self.anchor_h, self.frozen_h, self.carry.valid, self.carry.reward,
+                               self.carry.h0):
+                    tensor.zero_()
             try:
-                net = Policy()
-                net.load_state_dict({k: v.cpu() for k, v in self.net.state_dict().items()})
-                onnx = export(net, self.run_dir / "export" / self.model_id(), self.spec, self.model_id(), self.training_info())
-                msg += f", {onnx.relative_to(self.run_dir)}"
-            except Exception as e:
-                msg += f"\n  WARNING: ONNX export failed, training continues: {e}"
-        print(msg)
-        if self.cfg["record"]["at_checkpoint"]:
-            self.request_recording("checkpoint")
+                if failure is not None:
+                    self.env = ArenaEnv(dict(self.cfg["env"], seed=self.env_seed))
+                out = self.env.reset()
+                break
+            except Exception as exc:
+                failure = str(exc)
+        if self.opponent_actors:
+            self.league.start(self.env, out, self.opponent_actors[0])
+        return out
 
     # -- main loop -----------------------------------------------------------
 
@@ -558,43 +681,81 @@ class Trainer:
             "torch": torch.__version__,
         }
         name = "run.json" if not (self.run_dir / "run.json").exists() else f"run-resume-it{self.iteration:06d}.json"
-        (self.run_dir / name).write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+        robust.write_text(self.run_dir / name, json.dumps(info, indent=2) + "\n")
         print(
             f"run {self.run_dir}\n{self.spec['sim_version']}, {self.env.worlds} worlds, {self.n} learner slots, "
             f"{self.spec['threads']} env threads, device {self.device}, T={self.temperature:g}"
         )
-        out = self.env.reset()
-        if self.opponent_actors:
-            self.league.start(self.env, out, self.opponent_actors[0])
-        metrics = (self.run_dir / "metrics.jsonl").open("a", encoding="utf-8")
-        signal.signal(signal.SIGINT, lambda *_: setattr(self, "stop", True))
+        for sig in {signal.SIGINT, getattr(signal, "SIGBREAK", signal.SIGINT)}:
+            signal.signal(sig, lambda *_: setattr(self, "stop", True))
+        if not self.finite_weights():
+            self.recovery.emit("invalid_initial_weights")
+            raise SystemExit(3)
         total = r["iterations"]
-        try:
+        self.last_save = time.monotonic()
+        self.saved_iteration = self.iteration
+        with (self.run_dir / "metrics.jsonl").open("a", encoding="utf-8") as metrics:
+            if self.resume:
+                if self.metrics_size is None:
+                    # Phase 1 checkpoints predate the metrics offset.
+                    self.metrics_size = 0
+                    with (self.run_dir / "metrics.jsonl").open("rb") as old:
+                        for line in old:
+                            if not line.endswith(b"\n") or json.loads(line)["iteration"] > self.iteration:
+                                break
+                            self.metrics_size += len(line)
+                if metrics.tell() > self.metrics_size:
+                    metrics.truncate(self.metrics_size)
+                    metrics.seek(0, 2)
+            else:
+                self.checkpoint(baseline=True)
+            out = self.reset_env()
             while not self.stop and (total == 0 or self.iteration < total):
+                self.recovery.iteration = self.iteration + 1
+                if self.recovery.fire("crash"):
+                    raise RuntimeError("injected crash")
+                lr = p["lr"]
                 if p["anneal_lr"] and total:
-                    for g in self.opt.param_groups:
-                        g["lr"] = p["lr"] * (1 - self.iteration / total)
+                    lr *= 1 - self.iteration / total
+                if self.cooldown:
+                    lr *= .5
+                for group in self.opt.param_groups:
+                    group["lr"] = lr
                 if self.cfg["record"]["every"] and self.iteration % self.cfg["record"]["every"] == 0:
                     self.request_recording("every")
                 t0 = time.perf_counter()
                 d0 = self.decisions
                 self.net.eval()
-                out = self.collect(out)
+                try:
+                    out = self.collect(out)
+                except EnvFailure as exc:
+                    out = self.reset_env(exc)
+                    continue
                 t1 = time.perf_counter()
                 self.net.train()
-                stats = self.update()
+                try:
+                    stats = self.update()
+                    self.cooldown = max(0, self.cooldown - 1)
+                except Rollback as exc:
+                    self.rollback(str(exc))
+                    stats = dict.fromkeys(("policy_loss", "value_loss", "entropy", "approx_kl",
+                                           "clip_frac", "explained_var", "epochs"), 0.)
+                    stats["rollback"] = True
+                stats["lr"] = lr
                 t2 = time.perf_counter()
                 self.iteration += 1
                 if self.cfg["league"]["enabled"] and self.iteration % self.cfg["league"]["snapshot_every"] == 0:
-                    self.league.snapshot(self.iteration, self.net)
+                    self.snapshot()
                 self.league.select()
                 self.log(metrics, stats, self.decisions - d0, t1 - t0, t2 - t1)
-                if self.iteration % r["checkpoint_every"] == 0:
+                due = (r["checkpoint_every"] and self.iteration % r["checkpoint_every"] == 0
+                       or r["checkpoint_minutes"] and time.monotonic() - self.last_save >= 60 * r["checkpoint_minutes"])
+                if due or self.stop or self.iteration == total:
                     self.checkpoint()
-        finally:
-            if self.iteration % r["checkpoint_every"] != 0:
+                if ("export", self.iteration) in self.recovery.pending:
+                    self.export_model()
+            if self.saved_iteration != self.iteration:
                 self.checkpoint()
-            metrics.close()
             self.save_recordings()
             print("stopped" if self.stop else "done")
 
@@ -602,8 +763,7 @@ class Trainer:
         eps, self.episode_log = self.episode_log, []
         speed = self.ticks / self.spec["tick_rate"] / (t_roll + t_upd)
         if self.cfg["league"]["enabled"]:
-            self.league.folder.mkdir(parents=True, exist_ok=True)
-            (self.league.folder / "elo.json").write_text(json.dumps(self.league.elo, indent=2), encoding="utf8")
+            self.save_elo()
         row: dict[str, Any] = {
             "env_steps": self.env_steps,
             "sim_seconds_per_s": speed,

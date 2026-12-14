@@ -9,6 +9,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from .robust import write_text
+
 RUNS = Path(__file__).resolve().parents[1] / "runs"
 PROGRAMS = ("foundation", "selfplay", "exp", "bc", "misc")
 PARTS = {"optimizer": ("optimizer",), "counters": ("iteration", "decisions", "episodes", "env_steps"),
@@ -159,7 +161,7 @@ def register(run_id, status, config=None, parent=None):
                                       config_path=str(Path(config).resolve()) if config else None,
                                       started_at=now))
     row.update(status=status, updated_at=now, ended_at=None if status == "running" else now)
-    (RUNS / "registry.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows.values()), encoding="utf8")
+    write_text(RUNS / "registry.jsonl", "".join(json.dumps(r) + "\n" for r in rows.values()))
 
 
 def tree(rows):

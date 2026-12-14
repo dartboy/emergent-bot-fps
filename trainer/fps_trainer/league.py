@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from .config import PRESETS
+from .robust import atomic
 from .runs import model_id
 
 
@@ -96,7 +97,8 @@ class League:
 
         self.folder.mkdir(parents=True, exist_ok=True)
         name = model_id(self.run_id, iteration) if self.run_id else str(iteration)
-        torch.save({"model": net.state_dict(), "model_id": name}, self.path(name))
+        with atomic(self.path(name)) as stream:
+            torch.save({"model": net.state_dict(), "model_id": name}, stream)
         self.snapshots.append(name)
         self.elo[name] = self.elo["learner"]
         self.prune()

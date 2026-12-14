@@ -392,3 +392,14 @@ Every one of the 72 matches on each profile had a kill within 60 s. Pool and lea
 | Fork state | Start from weights with fresh RNG and an explicit optional anchor. Keep Adam state, counters (including the fade clock) and league independently. The destination learning rate applies even with inherited Adam state. Resume restores the full checkpoint. |
 | Models | Use `program/run@itN` across manifests, evaluation and league ratings. A stage, when supplied, prefixes `itN` with `stage.`. ONNX filenames use the last component. League files use a hash of the full id so parent and child iterations can coexist. |
 | Historical forks | Pruned league snapshots are still deleted once the next checkpoint commits, so league folders stay bounded on long runs. `--keep league` copies the selected checkpoint's snapshots into the child; from an older checkpoint whose snapshots were pruned it fails with "missing league snapshot" (fork without `league` instead). |
+
+## Trainer v4, Phase 2 (robustness), 2026-12-14
+
+| Topic | Decision |
+| --- | --- |
+| Commit boundary (T9) | Publish numbered checkpoints and then `latest.pt` by same-directory temporary file, fsync and replacement with bounded PermissionError retries. New runs and forks save a baseline without export or recording. Resume trims uncommitted metrics using the checkpoint's byte offset. Only clean exits save progress. |
+| Retention | Check both iteration and elapsed time after each update. Keep 10 recent checkpoints, every 500th iteration and numbered fork points from the registry. Milestones live outside the prune scan. |
+| Numerical recovery | Skip bad minibatches. On the fourth in 20 iterations or non-finite parameters, restore model, Adam and RNG, clear the bad-update window and halve scheduled LR for 50 iterations. Counters and league progress continue. The third rollback within an hour exits 3. |
+| World recovery | Retry the interrupted rollout with a new seed, fresh worlds, assignments, GRU histories and deferred transitions. Keep current weights. Five rebuilds per hour per trainer process, then exit 4. |
+| Side jobs and faults | Four consecutive exceptions disable a job. Recording requests and writes have separate counts. Replay fault and disable events on resume so a crash before the next save cannot repeatedly fire the same injection. |
+| Supervision (T9) | The trainer announces its actual run folder after name allocation. Restart with that folder, using a rolling six-restart hourly budget and 10/30/120/300 s delays. Exit 4 gets one retry per supervisor invocation with a minimum 120 s delay. Stop on 0, 2 and 3. Windows uses a child process group for Ctrl-Break forwarding and a thread-scoped keep-awake request. |

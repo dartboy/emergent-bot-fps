@@ -35,7 +35,12 @@ DEFAULTS: dict[str, Any] = {
         "recent": 16, "top": 4, "weaknesses": 4, "milestone_every": 500,
         "calibration": "",
     },
+    "supervisor": {"max_restarts_per_hour": 6},
     "run": {
+        "checkpoint_minutes": 10,
+        "keep_checkpoints": 10,
+        "keep_every": 500,
+        "env_retries": 5,
         "name": "",
         "program": "misc",
         "seed": 1,
@@ -48,6 +53,8 @@ DEFAULTS: dict[str, Any] = {
         "torch_threads": 4,
     },
     "ppo": {
+        "max_bad_updates": 3,
+        "rollback_cooldown": 50,
         # Decision periods per rollout (20 per second); also the BPTT window.
         "rollout_steps": 128,
         "epochs": 4,
@@ -92,15 +99,18 @@ DEFAULTS: dict[str, Any] = {
 }
 
 # Sections checked key by key (env is checked by Rust).
-_CHECKED = ("run", "ppo", "record", "shaping", "anchor", "league")
+_CHECKED = ("supervisor", "run", "ppo", "record", "shaping", "anchor", "league")
 
 
 def load(path: str | Path | None, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     cfg = copy.deepcopy(DEFAULTS)
     user: dict[str, Any] = {}
     if path is not None:
-        with open(path, "rb") as f:
-            user = tomllib.load(f)
+        try:
+            with open(path, "rb") as f:
+                user = tomllib.load(f)
+        except OSError as exc:
+            raise ValueError(f"cannot read config {path}: {exc}") from exc
     for key, value in user.items():
         if key not in cfg:
             raise ValueError(f"unknown config section [{key}]")
@@ -132,6 +142,16 @@ def load(path: str | Path | None, overrides: dict[str, Any] | None = None) -> di
 def validate(cfg: dict[str, Any]) -> None:
     if cfg["run"].get("program", "misc") not in PROGRAMS or not isinstance(cfg["run"]["name"], str):
         raise ValueError(f"expected string run.name and run.program in {PROGRAMS}")
+    for section in ("run", "ppo", "record", "supervisor"):
+        for key, default in DEFAULTS[section].items():
+            value = cfg[section][key]
+            if key == "checkpoint_minutes" or type(default) is float:
+                if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+                    raise ValueError(f"invalid {section}.{key}")
+            elif type(value) is not type(default) or (type(value) is int and value < 0):
+                raise ValueError(f"invalid {section}.{key}")
+    if not cfg["run"]["torch_threads"] or not cfg["run"]["keep_checkpoints"]:
+        raise ValueError("torch_threads and keep_checkpoints must be positive")
     actors = cfg["env"]["actors"]
     learners = [a for a in actors if a["policy"] == "external"]
     if not learners:

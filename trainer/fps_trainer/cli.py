@@ -2,10 +2,11 @@
 
 import argparse
 import hashlib
+import os
 import sys
 from pathlib import Path
 
-from . import config, runs
+from . import config, robust, runs
 
 
 def arguments(argv):
@@ -63,6 +64,8 @@ def launch(args, trainer):
                 raise ValueError("checkpoint lacks schedule counters, use fork for compatible weights")
             state = saved
             cfg = saved["config"]
+            for section in ("run", "ppo", "supervisor"):
+                cfg[section] = config.DEFAULTS[section] | cfg.get(section, {})
             config.validate(cfg)
             folder = ref.folder
             run_id = ref.id if folder.is_relative_to(runs.RUNS) else folder.name
@@ -105,12 +108,16 @@ def launch(args, trainer):
         del saved
     # Legacy flat runs continue in place without migrating the registry.
     tracked = folder.is_relative_to(runs.RUNS) and "/" in run_id
+    if os.getenv("FPS_SUPERVISED"):
+        print("FPS_RUN " + str(folder.resolve()), flush=True)
     if tracked:
         runs.register(run_id, "running", args.config, parent)
     try:
         instance = trainer(cfg, folder, run_id, state, resume=resume, parent=parent, diff=diff, source=source)
         del state
-        instance.run()
+        args.training = True
+        with robust.awake():
+            instance.run()
     except BaseException:
         if tracked:
             runs.register(run_id, "failed")
@@ -123,6 +130,10 @@ def main(trainer):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     args = arguments(sys.argv[1:])
     try:
+        robust.faults(os.getenv("FPS_FAULT", ""))
         launch(args, trainer)
-    except (ValueError, OSError) as exc:
-        raise SystemExit(f"fps-train: {exc}") from exc
+    except (ValueError, FileNotFoundError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+        if getattr(args, "training", False):
+            raise
+        print(f"fps-train: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc

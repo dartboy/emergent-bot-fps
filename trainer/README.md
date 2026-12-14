@@ -84,6 +84,76 @@ fork point, config path, status and UTC times. Each ignored run folder
 | `checkpoints/` | `it<N>.pt` and `latest.pt` |
 | `export/<model_id>/` | ONNX file and manifest, e.g. `export/misc/base@it6/base@it6.onnx` and its sibling `manifest.json` |
 | `episodes/` | Sample episodes for the game's episode viewer |
+| `events.jsonl` | UTC time, iteration, kind and details for faults, recovery and supervisor actions |
+| `train.log` | Combined child stdout and stderr, appended under supervision |
+
+## Unattended training
+
+Run one trainer at a time from `trainer/`. Use the same options as
+`fps-train` for a new run or fork. Give just the run reference to resume.
+
+```powershell
+uv run fps-supervise new configs/smoke.toml --name supervised --set run.iterations=100
+uv run fps-supervise fork misc/supervised configs/pool.toml --name longer
+uv run fps-supervise misc/longer
+```
+
+To keep a run going when the original terminal or Claude app closes,
+launch a separate minimized PowerShell window on Windows.
+
+```powershell
+Start-Process -WindowStyle Minimized pwsh -ArgumentList '-NoExit','-Command','uv run fps-supervise new configs/pool.toml --name overnight --set run.iterations=0'
+```
+
+Restore that window and press Ctrl-C to stop. The supervisor waits for
+the trainer to finish the iteration and checkpoint. During training,
+Windows gets a thread execution request (`ES_CONTINUOUS | ES_SYSTEM_REQUIRED`)
+to prevent idle sleep. It clears on exit and leaves power settings unchanged.
+
+| Child exit | Supervisor action |
+| --- | --- |
+| 0 | Finished or stopped by user. Stop. |
+| 2 | Bad configuration or usage. Stop and correct the command. |
+| 3 | Non-finite initial weights or third numerical rollback within an hour. Stop. |
+| 4 | Environment rebuild budget exhausted. Retry once per supervision session after at least two minutes. |
+| Other code or signal | Resume from `latest.pt` after 10, 30, 120, then 300 seconds for subsequent retries. |
+
+All retries share `supervisor.max_restarts_per_hour` (6). Exit and restart
+events include the last 50 log lines. If setup fails before the first
+checkpoint exists, there is nothing to resume.
+
+New and forked runs save a recovery checkpoint before the first rollout.
+After that, save every `run.checkpoint_every` iterations (50) or after
+`run.checkpoint_minutes` (10), whichever comes first at an iteration
+boundary. Zero disables that trigger. Keep the newest `run.keep_checkpoints`
+(10), multiples of `run.keep_every` (500, zero disables), registered fork
+points and all milestones. Resume trims metrics beyond the checkpoint
+before replaying lost iterations. The log and event history stay intact.
+
+More than `ppo.max_bad_updates` (3) skipped minibatches in 20 iterations
+or non-finite weights restore the last checkpoint's weights, Adam and RNG.
+The next `ppo.rollback_cooldown` (50) iterations use half the scheduled
+learning rate. Environment failures rebuild worlds and clear recurrent
+state up to `run.env_retries` (5) times per hour. A fourth consecutive
+failure disables the affected side job for the run.
+
+### Fault injection
+
+Use a fresh run name for each rehearsal. This example injects an export
+failure even between checkpoints, an unhandled crash, a single non-finite
+loss and a failed environment step. Each fault is recorded before it fires
+so replaying an iteration after restart skips that fault.
+
+```powershell
+$env:FPS_FAULT = 'crash@it:40,nan@it:60,export@it:20,env@it:80'
+try {
+    uv run fps-supervise new configs/smoke.toml --name recovery --set run.iterations=100 run.checkpoint_every=15
+} finally {
+    Remove-Item Env:FPS_FAULT
+}
+```
+
+Run `python tests/check_robust.py` for the standard-library recovery checks.
 
 ## Config
 
