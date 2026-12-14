@@ -245,6 +245,34 @@ pub struct GeneratorInfo {
 pub const PLAYER_SPAWN: Vec3 = Vec3::new(0.0, 0.05, 14.0);
 
 impl Level {
+    /// Check the spawn layout a generated level must have: an even number
+    /// of candidates (A/B twins at `i`, `i ^ 1`), at least two valid pairs
+    /// with in-range indices, and at least one mirrored pair. Other levels
+    /// pass trivially.
+    pub fn check_spawns(&self) -> Result<(), String> {
+        if self.symmetry.is_none() {
+            return Ok(());
+        }
+        let n = self.spawn_candidates.len();
+        if n < 2 || n % 2 != 0 {
+            return Err(format!("{}: {n} spawn candidates (need an even number >= 2)", self.id));
+        }
+        if self.spawn_pairs.len() < 2 {
+            return Err(format!("{}: {} spawn pairs (need >= 2)", self.id, self.spawn_pairs.len()));
+        }
+        if let Some(&(i, j)) = self
+            .spawn_pairs
+            .iter()
+            .find(|&&(i, j)| i as usize >= n || j as usize >= n)
+        {
+            return Err(format!("{}: spawn pair ({i}, {j}) out of range", self.id));
+        }
+        if !self.spawn_pairs.iter().any(|&(i, j)| i ^ 1 == j) {
+            return Err(format!("{}: no mirrored spawn pair", self.id));
+        }
+        Ok(())
+    }
+
     /// Build the level a map spec names.
     pub fn from_spec(spec: &MapSpec) -> Level {
         match *spec {

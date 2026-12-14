@@ -277,13 +277,14 @@ impl Arena {
                 tuning.set(name, v * f);
             }
         }
-        self.world = World::new(WorldConfig {
+        self.world = World::try_new(WorldConfig {
             seed: self.world_seed,
             tuning,
             map: self.map,
             opponent: ControllerSpec::External,
             ..Default::default()
-        });
+        })
+        .unwrap_or_else(|e| panic!("map seed {map_seed:#x}: {e}"));
         let n = self.world.pawns().len();
         debug_assert_eq!(n, self.config.actors.len());
         self.bots = self

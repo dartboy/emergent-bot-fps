@@ -73,7 +73,15 @@ impl MapGenParams {
     }
 }
 pub fn generate_profile(map_seed: u64, profile: MapProfile) -> GeneratedMap {
-    report_for(map_seed, &MapGenParams::for_profile(profile), profile).map
+    let m = report_for(map_seed, &MapGenParams::for_profile(profile), profile).map;
+    debug_assert!(
+        m.spawn_candidates.len() % 2 == 0
+            && m.spawn_pairs.len() >= 2
+            && m.spawn_pairs.iter().any(|&(i, j)| i ^ 1 == j),
+        "{}: generated spawn layout lacks two pairs or a mirrored pair",
+        m.id
+    );
+    m
 }
 
 /// Height of the outer walls.
@@ -1294,7 +1302,7 @@ fn segment_blocked(boxes: &[Obb], from: Vec3, to: Vec3) -> bool {
 pub fn spawn_los_clear(m: &GeneratedMap, t: &Tuning) -> bool {
     visible(&m.boxes, m.spawns[0].pos, m.spawns[1].pos, t)
 }
-pub(crate) fn visible(boxes: &[Obb], a: Vec3, b: Vec3, t: &Tuning) -> bool {
+pub fn visible(boxes: &[Obb], a: Vec3, b: Vec3, t: &Tuning) -> bool {
     let ea = spawn_eyes(a, b, t);
     let eb = spawn_eyes(b, a, t);
     ea.iter()

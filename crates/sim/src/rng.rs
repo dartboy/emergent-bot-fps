@@ -19,6 +19,9 @@ pub enum StreamKind {
     Policy = 4,
     /// Logits of the random stand-in policy (`bot::policy`), per actor.
     PolicyRandom = 5,
+    /// Spawn and respawn choices on generated maps (`World`), actor 0, keyed
+    /// by tick.
+    Spawn = 6,
 }
 
 #[inline]

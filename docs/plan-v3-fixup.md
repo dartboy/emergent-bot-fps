@@ -40,6 +40,8 @@ Each step ends with a commit on `v3/base`. Sim-affecting fixes (steps 2–4) all
    - otherwise the farthest clear candidate.
    - Test: an opponent standing 3 m and 10 m from the last spawn with line of sight never gets a respawn it can see, when a hidden candidate exists.
 
+**Done 2026-12-14:** `StreamKind::Spawn = 6`; `World::spawn_index` uses it. The throwaway check over 5,000 seeds showed the stream state is identical to A's local derivation, so spawn draws did not change. `Level::check_spawns` (even candidates, ≥ 2 in-range pairs, a mirrored pair) runs in the new `World::try_new`; `World::new` panics with its message, and arena-env names the map seed. `generate_profile` debug-asserts the layout. Hidden-first respawn replaces the 2 m rule; with no living opponent the last spawn is kept. Tests: `respawn_is_hidden_from_a_nearby_opponent`, `level_rejects_bad_spawn_layouts`. `mapgen::visible` is now public for tests.
+
 ### Step 3: Encounter survey and match length (issue 1, D3, D4)
 
 1. Commit the survey as a reusable function in sim test support. Inputs: profile (standard / training), map seeds, world seeds, match seconds. Outputs: maps with any shot, kills, time to first shot.

@@ -204,8 +204,16 @@ pub struct World {
 }
 
 impl World {
+    /// Build a world. Panics if the level's spawn layout is invalid; use
+    /// [`World::try_new`] to get that as an error.
     pub fn new(config: WorldConfig) -> World {
+        World::try_new(config).unwrap_or_else(|e| panic!("invalid level: {e}"))
+    }
+
+    /// Build a world, or report an invalid generated spawn layout.
+    pub fn try_new(config: WorldConfig) -> Result<World, String> {
         let level = Level::from_spec(&config.map);
+        level.check_spawns()?;
         let pickups = level
             .pickup_spawns
             .iter()
@@ -243,7 +251,7 @@ impl World {
                 );
             }
         }
-        w
+        Ok(w)
     }
 
     /// Add a pawn; returns its actor ID (its index in stable order).
@@ -362,13 +370,10 @@ impl World {
         killed
     }
 
-    // Equivalent to Rng::stream(seed, Spawn = 6, 0). Derive the stream
-    // locally until the shared enum gains this discriminant. Key later
-    // draws by tick so snapshots need no extra mutable RNG state.
+    // The `Spawn` stream, keyed by tick so snapshots need no extra mutable
+    // RNG state. Draws are identical to the earlier local derivation.
     fn spawn_index(&self, n: usize) -> usize {
-        let a = Rng::from_state(self.seed).next_u64();
-        let key = a ^ 6u64.wrapping_mul(0xD1B5_4A32_D192_ED03);
-        let state = Rng::from_state(key).next_u64();
+        let state = Rng::stream(self.seed, StreamKind::Spawn, 0).state();
         let draw =
             Rng::from_state(state.wrapping_add(self.tick.wrapping_mul(0x9E37_79B9_7F4A_7C15)))
                 .next_u64();
@@ -415,29 +420,31 @@ impl World {
             (false, true) => 1,
             _ => return,
         };
+        // Hidden-first (DECISIONS, respawn): the mirror of the last spawn if
+        // the living opponent can't see it, else a hidden candidate from the
+        // Spawn stream, else the farthest clear candidate. With no living
+        // opponent the last spawn is kept.
         let other = &self.pawns[1 - index];
+        if other.dead {
+            return;
+        }
         let enemy = other.position();
         let distance = |v: Vec3| (v - enemy).horizontal().length();
         let last = self.pawns[index].spawn_pos;
-        if other.dead || distance(last) >= 2.0 {
-            return;
-        }
         let c = &self.level.spawn_candidates;
-        let hidden = |s: &SpawnPoint| {
-            distance(s.pos) >= 2.0 && !visible(&self.level.boxes, s.pos, enemy, &self.tuning)
-        };
+        let clear = |s: &SpawnPoint| distance(s.pos) > 2.0 * crate::pawn::RADIUS;
+        let hidden =
+            |s: &SpawnPoint| clear(s) && !visible(&self.level.boxes, s.pos, enemy, &self.tuning);
         let mirror = c.iter().position(|s| s.pos == last).map(|i| c[i ^ 1]);
         let chosen = mirror.filter(hidden).unwrap_or_else(|| {
             let options: Vec<_> = c.iter().copied().filter(hidden).collect();
             if !options.is_empty() {
                 return options[self.spawn_index(options.len())];
             }
-            // Maximizing distance also prioritizes points outside 2 m.
-            // The validated pair separation guarantees a clear point.
             *c.iter()
-                .filter(|s| distance(s.pos) > 2.0 * crate::pawn::RADIUS)
+                .filter(|s| clear(s))
                 .max_by(|a, b| distance(a.pos).total_cmp(&distance(b.pos)))
-                .unwrap()
+                .expect("validated spawn layout has a clear candidate")
         });
         self.pawns[index].spawn_pos = chosen.pos;
         self.pawns[index].spawn_yaw = chosen.yaw;
