@@ -33,7 +33,7 @@ pub struct Recording {
     pub hashes: Vec<String>,
 }
 
-fn world_for(seed: u64, tuning: &[(String, f64)], map: MapSpec, opponent: ControllerSpec) -> World {
+pub(crate) fn world_for(seed: u64, tuning: &[(String, f64)], map: MapSpec, opponent: ControllerSpec) -> World {
     let mut t = Tuning::default();
     for (k, v) in tuning {
         t.set(k, *v);
@@ -73,7 +73,7 @@ pub fn map_json(map: MapSpec) -> Value {
     serde_json::from_str(&map.to_json()).unwrap()
 }
 
-fn step(w: &mut World, cmd: &[f32], assist: &[f32; 2]) -> String {
+pub(crate) fn step(w: &mut World, cmd: &[f32], assist: &[f32; 2]) -> String {
     let n = w.pawns().len();
     let mut c = vec![0.0f32; n * INPUT_FLOATS];
     let mut a = vec![0.0f32; n * 2];
@@ -89,16 +89,16 @@ pub fn load(path: &str) -> Result<Recording, String> {
     parse(&v, path)
 }
 
-fn parse(v: &Value, path: &str) -> Result<Recording, String> {
+pub(crate) fn parse(v: &Value, path: &str) -> Result<Recording, String> {
     if v["format"] != "fps-recording-v1" {
         return Err(format!("{path}: not an fps-recording-v1 file"));
     }
     if v["sim_version"] != sim::SIM_VERSION {
-        eprintln!(
-            "warning: recorded with {} but this is {}",
+        return Err(format!(
+            "{path}: recorded with {} but this is {}",
             v["sim_version"],
             sim::SIM_VERSION
-        );
+        ));
     }
     let floats = |x: &Value| -> Vec<f32> {
         x.as_array()
@@ -140,7 +140,7 @@ fn parse(v: &Value, path: &str) -> Result<Recording, String> {
     };
     let mut bots = Vec::new();
     for b in v["bots"].as_array().map(Vec::as_slice).unwrap_or_default() {
-        let actor = b["actor"].as_u64().ok_or(format!("{path}: bot without actor"))? as u32;
+        let actor = b["actor"].as_u64().and_then(|a| u32::try_from(a).ok()).ok_or(format!("{path}: invalid bot actor"))?;
         let policy = b["policy"]
             .as_str()
             .and_then(sim::bot::PolicySource::from_name)
@@ -149,8 +149,8 @@ fn parse(v: &Value, path: &str) -> Result<Recording, String> {
             .as_object()
             .into_iter()
             .flatten()
-            .filter_map(|(key, value)| Some((key.clone(), value.as_f64()?)))
-            .collect();
+            .map(|(key, value)| Ok((key.clone(), value.as_f64().ok_or("invalid knob")?)))
+            .collect::<Result<Vec<_>, String>>()?;
         bots.push(RecordedBot {
             actor,
             knobs,
@@ -221,7 +221,16 @@ pub fn add_vision(v: &mut Value) -> usize {
 /// Rerun a recording; Ok(ticks) when every tick's hash matches.
 pub fn verify(path: &str) -> Result<usize, String> {
     let r = load(path)?;
+    verify_ticks(&r, path, |_| {})?;
+    Ok(r.commands.len())
+}
+
+pub(crate) fn verify_ticks(r: &Recording, path: &str, mut after: impl FnMut(&World)) -> Result<(), String> {
     let mut w = world_for(r.seed, &r.tuning, r.map, r.opponent);
+    if r.assist.len() != r.commands.len() || r.hashes.len() != r.commands.len()
+        || r.commands.iter().any(|c| c.len() > w.pawns().len() * INPUT_FLOATS) {
+        return Err(format!("{path}: invalid recording lengths"));
+    }
     // The level id carries the generator version: a recording made with
     // another generator must not replay on a different map.
     if let Some(id) = &r.level_id {
@@ -237,6 +246,12 @@ pub fn verify(path: &str) -> Result<usize, String> {
     // parity of the bot code itself).
     let mut bots = Vec::new();
     for spec in &r.bots {
+        if spec.actor as usize >= w.pawns().len() || spec.config.reaction_delay > u64::MAX / 2 {
+            return Err(format!("{path}: invalid bot configuration"));
+        }
+        if spec.config.policy == sim::bot::PolicySource::External {
+            continue;
+        }
         let mut bot = sim::bot::Bot::new(r.seed, spec.actor, spec.config);
         if let Some(knobs) = bot.scripted_knobs() {
             bot.set_scripted_knobs(knobs.with_overrides(&spec.knobs)?);
@@ -246,7 +261,7 @@ pub fn verify(path: &str) -> Result<usize, String> {
     for (i, (c, a)) in r.commands.iter().zip(&r.assist).enumerate() {
         for b in bots.iter_mut() {
             b.capture(&w);
-            let want = &c[b.actor as usize * INPUT_FLOATS..(b.actor as usize + 1) * INPUT_FLOATS];
+            let want = c.get(b.actor as usize * INPUT_FLOATS..(b.actor as usize + 1) * INPUT_FLOATS).ok_or("missing bot command")?;
             let got = b.command(w.tick());
             if got[..] != *want {
                 return Err(format!(
@@ -257,6 +272,7 @@ pub fn verify(path: &str) -> Result<usize, String> {
             }
         }
         let h = step(&mut w, c, a);
+        after(&w);
         for b in bots.iter_mut() {
             b.after_step(&w);
         }
@@ -268,7 +284,7 @@ pub fn verify(path: &str) -> Result<usize, String> {
             ));
         }
     }
-    Ok(r.commands.len())
+    Ok(())
 }
 
 /// Level boxes packed as the browser adapter packs them (f32: id, kind,
@@ -639,7 +655,14 @@ mod tests {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/parity/");
         assert_eq!(verify(&format!("{dir}wasm_parity_v1.json")), Ok(3600));
         // Recorded in the browser (WASM, real frame timing and look preview).
-        assert_eq!(verify(&format!("{dir}browser_session_v1.json")), Ok(237));
+        let browser = format!("{dir}browser_session_v1.json");
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(&browser).unwrap()).unwrap();
+        if file["sim_version"] == "sim-0.4.0" {
+            let reason = verify(&browser).unwrap_err();
+            assert!(reason.contains("sim-0.4.0") && reason.contains(sim::SIM_VERSION));
+        } else {
+            assert_eq!(verify(&browser), Ok(237));
+        }
         // Generated maps, one per symmetry.
         assert_eq!(verify(&format!("{dir}gen_rotate_v1.json")), Ok(1800));
         assert_eq!(verify(&format!("{dir}gen_mirror_v1.json")), Ok(1800));
