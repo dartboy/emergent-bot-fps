@@ -413,3 +413,32 @@ Every one of the 72 matches on each profile had a kill within 60 s. Pool and lea
 | Time budget | Count monotonic time in the training loop. Resume from the last published elapsed time, excluding downtime. Forks start at zero hours. Check both limits between iterations and checkpoint on clean exit. |
 | Status (T11) | Replace `status.json` atomically each iteration and on state changes. Keep ten events without embedded log tails. Full exit and restart details stay in `events.jsonl`. The supervisor publishes its PID during backoff. |
 | Progress queries | Rank registered folders by the newer of registry update and status modification time. Check a running PID immediately and warn independently after five minutes without an update. |
+
+## Trainer v4, Phase 4 (scenarios, `sim-0.7.0`, observation format v5), 2026-12-14
+
+| Topic | Decision |
+| --- | --- |
+| Episodes (T4, T8) | Draw in config order by relative weight using a separate episode salt (5) with the existing root seed, world index and episode number. A new distribution replaces all weights at the next episode per world. Omitted IDs get zero. Absent scenarios run the original match. The TOML and defaults are in `trainer/README.md`. |
+| Actors (D9) | Keep two slots and the assignment queue through every reset. Move, navigate and explore use one pawn. Dummy uses a sim controller. Neither case requests slot 1 decisions. Bot uses a scripted opponent at temperature zero. Only matches use and rate queued opponents. |
+| Maps and placement | Square rooms have a centre spawn and seeded 1 m and 3.5 m cover. Generated drills use the training profile. Shuffle reachable standing floor nodes within the horizontal range, bearing and minimum directed path length. Far selects the longest path. Visible requires a sensor pixel. Hidden needs obstructed sight lines and no pixel. When constraints cannot fit, retain a reachable target and flag `placement_miss`. Dummies respawn at their initial position. |
+| Bot variants | Passive clamps fire off after sampling. Weak caps each look axis at six bins from neutral (9% of max turn rate), gain 0.23, 9° aim noise and a 12° fire cone. This spreads the bot's aim while preserving the learner's tuning. Both use only ordinary policy inputs. |
+| Beacon (T5) | A 0.5 × 3 × 0.5 m non-solid sensor box has normal depth testing, flow, INTERACTABLE and B.a OBJECTIVE (bit 1). Channel 7 reads 0 empty, 1 ammo, 2 objective. Match input values are unchanged. Policy contract 2 stays at [B,10,96,96]. Rejected a plane C presence spot because the reserved channels are absent from the tensor and adding one would require policy contract 3 and break checkpoints. v5 accepts v4 model weights and manifests. Recordings still require an exact sim version. |
+| Reward (T3) | Patch weights by scenario over the live global schedule. Only goal drills pay `goal_reached` within 1 m horizontally plus `goal_approach` times previous minus current path distance. Use directed unit edges on the generator's 0.5 m grid, with its ramp, jump, crouch and drop rules. Reverse flood once per target. Project airborne positions onto the grid and retain the previous finite distance if disconnected. Close the old potential before replacing a goal. Distances never enter observations. |
+| Reporting | Success is learner completion of the goal or kill count, exploration timeout or a match win. Report first goal and first hit in seconds, null when absent. Movement is horizontal above 0.1 m/s, crouch at half blend, shares over all elapsed ticks. Engagement distance averages 3D pawn separation over ticks with a visible opponent in the last capture. Empty accuracy and engagement means use zero. Numeric means in the trainer skip nulls and group by scenario ID. |
+| Replay | Store the ID, resolved setup, actual actor count and commands. Rebuild the base map and apply setup on load and rewind. Recreate the six drill and match fixtures with `replay gen-fixture --scenario KIND`. Regenerate native fixtures with the original seeds and lengths, rehash the original browser inputs. All six pre-existing fixtures retained commands, assists, hashes and available vision digests. |
+
+### Scenario throughput
+
+`cargo run --release -p arena-env --example scenarios` on this workstation, 96 worlds,
+24 Rayon threads, five warm-up periods then 100 timed periods. Count accepted
+slot 0 decisions with zero logits. Includes sim, sensor and output buffers.
+Excludes initial world creation, Python, neural inference and PPO.
+
+| Kind | Learner decisions/s |
+| --- | ---: |
+| move_goal | 11,143 |
+| navigate_goal | 7,643 |
+| explore | 8,315 |
+| dummy | 11,656 |
+| bot | 3,118 |
+| match | 3,391 |

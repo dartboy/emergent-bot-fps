@@ -1,4 +1,4 @@
-//! Bot vision sensor, observation format v4 (rebuild.md): a 96 x 96
+//! Bot vision sensor, observation format v5 (rebuild.md): a 96 x 96
 //! perspective view from an actor's eye, written as three RGBA8 planes into
 //! reusable storage. CPU raycast against the same level boxes and pawn
 //! hitboxes that shots use, so it needs no GPU and native and wasm32 builds
@@ -9,6 +9,7 @@
 //! y down, pixels / 32), flag bits, object-class bits.
 //! Plane C: opponent body spot, opponent head spot, two reserved zero bytes.
 //!
+//! v5: B.a bit 1 = objective, sensor-only like pickups.
 //! v4 (vs v3): plane C, and the vertical FOV follows the observer's ADS blend
 //! from 90 to 30 degrees; flow reprojects with each observation's own FOV.
 //! v3: flag bit 7 (climbable). v2: object-class bits in B.a (bit 0 = ammo
@@ -30,7 +31,7 @@ pub const SENSOR_ADS_VFOV_DEG: f64 = 30.0;
 pub const SENSOR_FAR: f64 = 200.0;
 pub const SENSOR_NEAR: f64 = 0.04;
 /// Observation format version written by this sensor.
-pub const OBSERVATION_FORMAT: u32 = 4;
+pub const OBSERVATION_FORMAT: u32 = 5;
 /// Bytes in one RGBA8 plane.
 pub const PLANE_BYTES: usize = SENSOR_SIZE * SENSOR_SIZE * 4;
 /// Planes per observation (A, B, C).
@@ -82,6 +83,42 @@ impl SensorCamera {
             pitch: p.pitch,
             vfov_deg: sensor_vfov_deg(p.weapon.ads_amount),
         }
+    }
+
+    /// Test a placement with the same centre rays and depth ordering as
+    /// observe(), restricted to the projected bounds of the candidate.
+    pub(crate) fn sees_beacon(&self, world: &World, b: &crate::level::Obb) -> bool {
+        let mut lo = [SENSOR_SIZE; 2];
+        let mut hi = [0; 2];
+        for i in 0..8 {
+            let sign = |bit| if i & (1 << bit) == 0 { -1. } else { 1. };
+            let corner =
+                b.center + Vec3::new(sign(0) * b.half.x, sign(1) * b.half.y, sign(2) * b.half.z);
+            let Some((x, y)) = self.project(corner) else {
+                // Crossing the near plane can expand the bounds to the whole image.
+                lo = [0; 2];
+                hi = [SENSOR_SIZE; 2];
+                break;
+            };
+            for (k, v) in [x, y].into_iter().enumerate() {
+                lo[k] = lo[k].min(v.floor() as usize);
+                hi[k] = hi[k].max((v.ceil() as usize).min(SENSOR_SIZE));
+            }
+        }
+        let th = self.th();
+        for j in lo[1]..hi[1] {
+            for i in lo[0]..hi[0] {
+                let dir = self.ray(i, j, th);
+                if let Some(h) = crate::geom::ray_obb(self.eye, dir, SENSOR_FAR, b) {
+                    if world.line_of_sight(self.eye, self.eye + dir * h.t)
+                        && world.raycast_pickups(self.eye, dir, h.t).is_none()
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// tan(vfov / 2).
@@ -219,7 +256,22 @@ impl VisionSensor {
                 let hit = world.raycast_from(&origin, dir, SENSOR_FAR, Some(actor as usize));
                 let far = hit.map_or(SENSOR_FAR, |h| h.t);
                 // Pickups are sensor-only: nearer than the scene hit wins.
-                if let Some((t, n, k)) = world.raycast_pickups(cam.eye, dir, far) {
+                let pickup = world.raycast_pickups(cam.eye, dir, far).map(|(t, n, k)| {
+                    (
+                        t,
+                        n,
+                        match world.pickups()[k].kind {
+                            PickupKind::Ammo => object_class::AMMO,
+                        },
+                    )
+                });
+                let goal = world.beacon().and_then(|b| {
+                    crate::geom::ray_obb(cam.eye, dir, pickup.map_or(far, |p| p.0), b)
+                });
+                if let Some((t, n, class)) = goal
+                    .map(|h| (h.t, h.normal, object_class::OBJECTIVE))
+                    .or(pickup)
+                {
                     let p = cam.eye + dir * t;
                     out_a[o] = encode_proximity(t);
                     out_a[o + 1] = encode_signed(n.dot(right));
@@ -234,9 +286,7 @@ impl VisionSensor {
                     out_b[o] = encode_signed(fx / FLOW_SCALE);
                     out_b[o + 1] = encode_signed(fy / FLOW_SCALE);
                     out_b[o + 2] = flags::INTERACTABLE;
-                    out_b[o + 3] = match world.pickups()[k].kind {
-                        PickupKind::Ammo => object_class::AMMO,
-                    };
+                    out_b[o + 3] = class;
                     continue;
                 }
                 let Some(hit) = hit else {

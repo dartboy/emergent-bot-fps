@@ -17,6 +17,7 @@ pub struct RecordedBot {
 }
 
 pub struct Recording {
+    pub setup: sim::scenario::Setup,
     pub meta: Option<Value>,
     pub seed: u64,
     pub map: MapSpec,
@@ -105,6 +106,7 @@ pub fn rehash(path: &str, out: &str) -> Result<usize, String> {
     v["sim_version"] = Value::from(sim::SIM_VERSION);
     let r = parse(&v, path)?;
     let mut w = world_for(r.seed, &r.tuning, r.map, r.opponent);
+    w.configure_scenario(&r.setup)?;
     let mut hashes = Vec::with_capacity(r.commands.len());
     for (cmd, assist) in r.commands.iter().zip(&r.assist) {
         hashes.push(Value::from(step(&mut w, cmd, assist)));
@@ -198,6 +200,12 @@ pub(crate) fn parse(v: &Value, path: &str) -> Result<Recording, String> {
         });
     }
     Ok(Recording {
+        setup: v
+            .get("scenario_setup")
+            .map(|x| serde_json::from_value(x.clone()))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default(),
         meta: v.get("meta").cloned(),
         bots,
         opponent,
@@ -233,6 +241,7 @@ pub fn add_vision(v: &mut Value) -> usize {
     use sim::vision::{VisionSensor, OBSERVATION_FORMAT, PLANE_BYTES};
     let r = parse(v, "generated").expect("own fixture parses");
     let mut w = world_for(r.seed, &r.tuning, r.map, r.opponent);
+    w.configure_scenario(&r.setup).expect("fixture setup");
     let mut sensor = VisionSensor::new();
     let mut digests = Vec::new();
     let mut spotted = 0;
@@ -267,6 +276,7 @@ pub(crate) fn verify_ticks(
     mut after: impl FnMut(&World),
 ) -> Result<(), String> {
     let mut w = world_for(r.seed, &r.tuning, r.map, r.opponent);
+    w.configure_scenario(&r.setup)?;
     if r.assist.len() != r.commands.len()
         || r.hashes.len() != r.commands.len()
         || r.commands
@@ -757,6 +767,16 @@ mod tests {
     #[test]
     fn checked_in_fixtures_replay_natively() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/parity/");
+        for kind in [
+            "move_goal",
+            "navigate_goal",
+            "explore",
+            "dummy",
+            "bot",
+            "match",
+        ] {
+            verify(&format!("{dir}scenario_{kind}_v1.json")).unwrap();
+        }
         assert_eq!(verify(&format!("{dir}wasm_parity_v1.json")), Ok(3600));
         // Recorded in the browser (WASM, real frame timing and look preview).
         let browser = format!("{dir}browser_session_v1.json");

@@ -180,6 +180,11 @@ class League:
             self.active[w] = self.queued.pop(w)
         if self.active[w][0] != out.assignment_id[w]:
             raise RuntimeError("queued assignment did not become active")
+        # Assignment ids still rotate on auto-reset. Only a match actually
+        # used the queued policy, so drills must never give it an Elo result.
+        if episode.get("scenario_kind", "match") != "match":
+            self.queue(env, w, actor)
+            return None
         score = .5 if episode["winner"] == -1 else float(episode["winner"] != actor)
         rate(self.elo, "learner", name, score, self.fixed)
         record = self.games.setdefault(name, [0., 0])

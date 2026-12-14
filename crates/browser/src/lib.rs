@@ -326,6 +326,22 @@ impl Sim {
         Ok(Sim::build(seed, tuning_json, spec, op))
     }
 
+    /// Apply a training recording's setup before the first tick.
+    pub fn configure_scenario(&mut self, json: &str) -> Result<(), JsError> {
+        let setup = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
+        self.world
+            .configure_scenario(&setup)
+            .map_err(|e| JsError::new(&e))?;
+        self.pack_boxes();
+        self.pack();
+        Ok(())
+    }
+    pub fn beacon_center(&self) -> Vec<f32> {
+        self.world
+            .beacon()
+            .map_or_else(Vec::new, |b| b.center.to_array().map(|x| x as f32).to_vec())
+    }
+
     /// The world's level (JSON): `level_id`, `map` (the spec, as `with_map`
     /// takes it), `symmetry` and generator diagnostics (null on the arena).
     pub fn level_info(&self) -> String {
@@ -544,7 +560,7 @@ impl Sim {
             b.first_of_life(),
         ))
     }
-    /// Observation planes (format v4) of the bot's latest capture.
+    /// Observation planes (format v5) of the bot's latest capture.
     pub fn bot_planes_ptr(&self, actor: u32) -> Result<*const u8, JsError> {
         Ok(self.bot_ref(actor)?.planes().as_ptr())
     }
@@ -606,7 +622,7 @@ impl Sim {
         self.pickups.len()
     }
 
-    // ---- vision sensor (observation format v4; read-only on the world)
+    // ---- vision sensor (observation format v5; read-only on the world)
     /// Render one 96x96 observation from `actor`'s eye into the sensor
     /// buffer: plane A (proximity, normal), plane B (flow, flags, object
     /// class), plane C (opponent body and head spots).

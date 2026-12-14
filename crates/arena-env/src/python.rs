@@ -224,6 +224,19 @@ impl NativeEnv {
             .collect()
     }
 
+    fn set_scenario_weights(
+        &mut self,
+        weights: std::collections::BTreeMap<String, f64>,
+    ) -> PyResult<()> {
+        self.env.set_scenario_weights(weights).map_err(err)
+    }
+    fn active_scenarios(&self) -> Vec<String> {
+        self.env
+            .arenas()
+            .iter()
+            .map(|a| a.scenario_id().to_owned())
+            .collect()
+    }
     fn set_reward_weights(&mut self, patch: &str) -> PyResult<()> {
         self.env
             .set_reward_weights(serde_json::from_str(patch).map_err(err)?)

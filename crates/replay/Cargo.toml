@@ -6,5 +6,6 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+arena-env = { path = "../arena-env" }
 sim = { path = "../sim" }
 serde_json = { version = "1", features = ["float_roundtrip"] }

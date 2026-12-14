@@ -7,4 +7,5 @@ license.workspace = true
 
 [dependencies]
 # Pure-Rust transcendental functions so native and wasm32 builds produce identical bits.
+serde = { version = "1", features = ["derive"] }
 libm = "0.2"

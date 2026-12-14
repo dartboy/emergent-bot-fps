@@ -64,6 +64,15 @@ def check():
     assert league.pinned() == {"50"} and league.p("25") == .25
     assert league.elo["25"] > 1000 and league.p("50") == .5
 
+    # A drill rotates assignments but contributes no game or Elo update.
+    before = json.dumps([league.games, league.elo])
+    drill = dict(env.complete(0, -1), scenario_kind="explore")
+    env.out.valid[1] = 0
+    assert league.finish(env, env.out, drill, 1) is None
+    assert json.dumps([league.games, league.elo]) == before
+    assert all(1 not in rows for rows in league.batches(env.out).values())
+    assert 0 in env.next
+
     saved = json.loads(json.dumps(dict(env_steps=15_000_000, league=league.state)))
     restored = League(cfg, None, np.random.default_rng(11), saved["league"])
     assert restored.games == league.games and restored.elo == league.elo and not restored.pinned()

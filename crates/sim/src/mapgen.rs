@@ -1523,6 +1523,7 @@ const LIFT: f64 = 0.06;
 
 /// Walkability over 0.5 m cells: each cell holds one node per standable
 /// surface height (floor, box tops, ramp surfaces) where a crouched pawn fits.
+#[derive(Clone, Debug)]
 pub struct WalkGrid {
     pub cell: f64,
     pub x0: f64,
@@ -1695,9 +1696,17 @@ impl WalkGrid {
     }
 
     fn flood(&self, start: usize, p: &MapGenParams, reverse: bool) -> Vec<bool> {
-        let mut seen = vec![false; self.heights.len()];
+        self.distances(start, p, reverse)
+            .into_iter()
+            .map(|d| d != u32::MAX)
+            .collect()
+    }
+
+    /// Directed shortest paths in cell steps. Reverse gives distance *to* start.
+    pub fn distances(&self, start: usize, p: &MapGenParams, reverse: bool) -> Vec<u32> {
+        let mut seen = vec![u32::MAX; self.heights.len()];
         let mut queue = std::collections::VecDeque::new();
-        seen[start] = true;
+        seen[start] = 0;
         queue.push_back(start);
         while let Some(a) = queue.pop_front() {
             let c = self.node_cell[a] as usize;
@@ -1717,7 +1726,7 @@ impl WalkGrid {
             }
             for nc in nbrs.into_iter().filter(|&n| n != usize::MAX) {
                 for b in self.start[nc] as usize..self.start[nc + 1] as usize {
-                    if seen[b] {
+                    if seen[b] != u32::MAX {
                         continue;
                     }
                     let (src, dst) = if reverse { (b, a) } else { (a, b) };
@@ -1736,13 +1745,13 @@ impl WalkGrid {
                         {
                             continue;
                         }
-                        seen[b] = true;
+                        seen[b] = seen[a] + 1;
                         queue.push_back(b);
                         continue;
                     }
                     let jump = !self.crouch_only[a] && !self.crouch_only[b];
                     if rise <= p.walk_rise || (jump && rise <= p.jump_reach) {
-                        seen[b] = true;
+                        seen[b] = seen[a] + 1;
                         queue.push_back(b);
                     }
                 }

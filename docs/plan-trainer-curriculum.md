@@ -159,6 +159,8 @@ This is the largest phase. It is sim-affecting, so it bumps `SIM_VERSION` and re
 
 **Done when:** all tests and parity are green after the version bump, each scenario kind has been watched in the viewer once (Claude in the browser pane, user spot-check), and the benchmark table is recorded.
 
+**Done 2026-12-14** (Codex, Claude review). `sim-0.7.0`, observation format v5, policy contract 2 unchanged; six new scenario fixtures plus regenerated ones. Green: `cargo test --workspace --release`, `npm run parity` (12 fixtures), `client-v3.mjs`, `tsc`, trainer `check_*.py` on rebuilt bindings. Probed: beacon in channel 7 at spawn in 16/16 worlds when `visible`, 0/16 when `hidden`; the dummy shows in the opponent channels. A 30-iteration training smoke on a six-kind mix logged `by_scenario`. Every kind was replayed in the viewer (ticks match), with the beacon and the strafing dummy seen in the browser pane. Still open: user spot-check in the viewer. Notes for Phase 5: `explore` always reports `success = 1`, and the viewer labels a `weak`/`passive` bot by its base preset (`scripted:classic`).
+
 ---
 
 ## Phase 5: Curriculum engine (Python)

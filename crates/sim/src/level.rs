@@ -29,6 +29,7 @@ pub mod flags {
 /// Object-class bits (observation format v2, plane B alpha). Zero for
 /// everything that is not a pickup.
 pub mod object_class {
+    pub const OBJECTIVE: u8 = 1 << 1;
     pub const AMMO: u8 = 1 << 0;
 }
 
@@ -88,6 +89,7 @@ pub enum ScriptMode {
     Strafe = 1,
     StrafeCrouch = 2,
     StrafeJump = 3,
+    Random = 4,
 }
 
 /// One of the two spawns of a generated map.

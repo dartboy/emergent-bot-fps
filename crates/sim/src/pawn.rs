@@ -96,7 +96,11 @@ impl Scripted {
         let period = self.period;
         if self.t >= period {
             self.t = 0.0;
-            self.dir = -self.dir;
+            self.dir = if self.mode == ScriptMode::Random {
+                self.rng.randf_range(-1., 1.)
+            } else {
+                -self.dir
+            };
             self.period = self.strafe_period * self.rng.randf_range(0.75, 1.25);
         }
         let speed_scale = clamp(
@@ -106,6 +110,16 @@ impl Scripted {
         );
         s.move_x = self.dir * speed_scale;
         match self.mode {
+            ScriptMode::Random => {
+                s.move_y = (1. - self.dir.abs())
+                    * speed_scale
+                    * if self.period > self.strafe_period {
+                        1.
+                    } else {
+                        -1.
+                    };
+                s.jump = on_floor && self.t < 0.05 && self.dir > 0.;
+            }
             ScriptMode::StrafeCrouch => s.crouch = self.t > period * 0.5,
             ScriptMode::StrafeJump => s.jump = self.t < 0.05 && on_floor,
             _ => {}

@@ -24,6 +24,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 name = "browser"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "sim",
  "wasm-bindgen",
 ]
@@ -295,6 +296,7 @@ dependencies = [
 name = "replay"
 version = "0.1.0"
 dependencies = [
+ "arena-env",
  "serde_json",
  "sim",
 ]
@@ -359,6 +361,7 @@ name = "sim"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "serde",
 ]
 
 [[package]]

@@ -768,7 +768,7 @@ async function main() {
     else host.sim.assist_reset();
     // Bot vision debug view at 20 Hz: the real sensor from the player's eye,
     // or the bot's own latest observation. The sensor FOV follows the ADS
-    // blend, 90° to 30° (observation format v4).
+    // blend, 90° to 30° (observation format v5).
     const fovOf = (a: number) => 90 - 60 * host.pawns()[a * host.stride + P.ads_amount];
     if (settings.show_bot_vision && host.sim.tick() % 3 === 0) {
       if (settings.bot_vision_from_bot && botActive) {
@@ -938,6 +938,13 @@ async function main() {
       const visor = add(feet, applyBasis(basis, [0, h - 0.3, -0.33]));
       compose(tmp, basis[0], basis[1], basis[2], [0.42, 0.12, 0.16], visor);
       renderer.draw(renderer.cube, tmp, [0.12, 0.14, 0.18]);
+    }
+    if (viewer) {
+      const goal = host.sim.beacon_center();
+      if (goal.length === 3) {
+        compose(tmp, [1, 0, 0], [0, 1, 0], [0, 0, 1], [0.5, 3, 0.5], [goal[0], goal[1], goal[2]]);
+        renderer.draw(renderer.cube, tmp, [0.1, 0.95, 0.95]);
+      }
     }
     // Pickups: an olive ammo crate with a yellow band, while active.
     {

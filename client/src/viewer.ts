@@ -23,6 +23,8 @@ export interface EpisodeFile {
   policy_contract?: number;
   level_id: string;
   map?: MapSpec;
+  scenario?: string;
+  scenario_setup?: { kind: string; params: Record<string, unknown> };
   seed: number;
   actors: number;
   tuning: Record<string, number>;
@@ -156,6 +158,7 @@ export class EpisodeViewer {
     const bot = this.rec.bots?.find((x) => x.actor === a);
     if (ag?.policy === "external") return this.rec.training ? "learner" : ag.model_id ? `model ${ag.model_id}` : "model";
     if (ag?.policy === "player") return "player";
+    if (ag?.policy === "dummy") return "dummy";
     if (ag) return `${ag.policy}@${ag.temperature}`;
     if (bot) return `${bot.policy}@${bot.temperature}`;
     if (a === 0) return "player";
@@ -166,13 +169,14 @@ export class EpisodeViewer {
     const t = this.rec.training as { run?: string; requested_at_iteration?: number } | undefined;
     const who = Array.from({ length: this.rec.actors }, (_, a) => this.agentName(a)).join(" vs ");
     const run = t?.run ? ` · ${t.run}, iteration ${t.requested_at_iteration ?? "?"}` : "";
-    return `${this.name}${run} · ${who}`;
+    return `${this.name}${this.rec.scenario ? ` · ${this.rec.scenario}` : ""}${run} · ${who}`;
   }
 
   /** Build the recorded world and check it is the recorded level. */
   start() {
     const r = this.rec;
     this.host.reset(BigInt(r.seed), JSON.stringify(r.tuning), r.map ?? ARENA_MAP, r.opponent ?? null);
+    if (r.scenario_setup) this.host.sim.configure_scenario(JSON.stringify(r.scenario_setup));
     const level = this.host.levelInfo().level_id;
     if (level !== r.level_id) throw new Error(`Built level ${level}, the file was recorded on ${r.level_id}`);
     if (this.host.actors !== r.actors) throw new Error(`World has ${this.host.actors} actors, the file ${r.actors}`);

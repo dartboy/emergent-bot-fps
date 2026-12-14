@@ -158,7 +158,7 @@ macro_rules! knobs {
         }
 
         impl ScriptedKnobs {
-            pub fn values(self) -> [(&'static str, f64); 20] {
+            pub fn values(self) -> [(&'static str, f64); 22] {
                 [ $((stringify!($key), f64::from(self.$key)),)* ]
             }
 
@@ -203,7 +203,7 @@ macro_rules! knobs {
                     let v = f64::from(k.$key);
                     let x = if let Some(&(_, lo, hi)) = ranges.iter().find(|r| r.0 == name) {
                         Some(v + amount * (rng.randf_range(lo, hi) - v))
-                    } else if v != 0.0 && !matches!(name, "engage_mode" | "tags_to_hunt") {
+                    } else if v != 0.0 && !matches!(name, "engage_mode" | "tags_to_hunt" | "passive" | "turn_bins") {
                         Some(v * (1.0 + amount * rng.randf_range(-1.0, 1.0)))
                     } else {
                         None
@@ -225,6 +225,8 @@ macro_rules! knobs {
 // Timing in ms. Movement rates are probabilities per eligible decision.
 // engage_mode: fight 0, tag 1, hold 2. The hunt threshold is fixed.
 knobs! {
+    passive: u32 = 0, 0.0..=1.0;
+    turn_bins: u32 = 10, 0.0..=10.0;
     fire_cone_deg: f64 = 1.5, 0.0..=45.0;
     fire_delay_min_ms: u32 = 0, 0.0..=5000.0;
     fire_delay_max_ms: u32 = 0, 0.0..=5000.0;

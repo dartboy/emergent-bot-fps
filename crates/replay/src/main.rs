@@ -20,6 +20,7 @@
 //!       A bot-vs-bot match on a generated map (policies scripted|random,
 //!       temperature T; default scripted@0 vs random@1), every actor's
 //!       command recorded.
+//!   replay gen-fixture --scenario KIND [--out FILE]
 //!   replay gen-fixture --traversal [--out FILE] [--seed S]
 //!       The scripted route through the arena's traversal corner.
 //!   replay mapgen --seed S
@@ -89,6 +90,15 @@ fn main() {
                 }
             }
         }
+        "gen-fixture" if opt("--scenario").is_some() => {
+            let kind = opt("--scenario").unwrap();
+            let mut v = scenario_fixture(&kind);
+            recording::add_vision(&mut v);
+            let out =
+                opt("--out").unwrap_or_else(|| format!("fixtures/parity/scenario_{kind}_v1.json"));
+            std::fs::write(&out, v.to_string()).expect("write fixture");
+            println!("wrote {out}");
+        }
         "gen-fixture" if args.iter().any(|a| a == "--bots") => {
             let out = opt("--out").unwrap_or_else(|| "fixtures/parity/bots_v1.json".into());
             let ticks = opt("--ticks").and_then(|s| s.parse().ok()).unwrap_or(3600);
@@ -155,6 +165,44 @@ fn main() {
         _ => {
             eprintln!("usage: replay [bench|tuning|verify|rehash|extract|gen-fixture|mapgen] ...");
             std::process::exit(2);
+        }
+    }
+}
+
+/// Exercise the same recorder and auto-reset as the Python trainer.
+fn scenario_fixture(kind: &str) -> serde_json::Value {
+    use arena_env::{EnvConfig, OutputBuffers, VecEnv};
+    use serde_json::json;
+    let mut params = json!({"seconds":3.});
+    match kind {
+        "move_goal" => {
+            params = json!({"seconds":3.,"cover_density":0.25,"placement":"visible","distance":[3.,5.],"bearing":[-5.,5.],"goals":2})
+        }
+        "navigate_goal" => params = json!({"seconds":3.,"placement":"hidden","min_path":8.}),
+        "dummy" => params = json!({"seconds":3.,"motion":"random","bearing":[-20.,20.]}),
+        "bot" => params = json!({"seconds":3.,"preset":"weak"}),
+        _ => {}
+    }
+    let cfg = EnvConfig::from_json(
+        &json!({"worlds":1,"seed":7,"match_seconds":3.,
+        "actors":[{"policy":"external","temperature":0.},{"policy":"scripted","temperature":0.}],
+        "scenarios":[{"id":kind,"kind":kind,"params":params}]})
+        .to_string(),
+    )
+    .unwrap();
+    let mut env = VecEnv::new(cfg).unwrap();
+    let mut out = OutputBuffers::new(2);
+    env.reset(out.outputs());
+    env.record_next(0, json!({}));
+    let mut logits = [0.; 2 * sim::bot::LOGITS_SIZE];
+    logits[1] = 1.;
+    logits[14] = 10.;
+    logits[35] = 10.;
+    logits[46..52].fill(-10.);
+    loop {
+        env.step(&logits, out.outputs());
+        if let Some((_, _, s)) = env.take_recordings().pop() {
+            return serde_json::from_str(&s).unwrap();
         }
     }
 }

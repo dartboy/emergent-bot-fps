@@ -17,6 +17,7 @@ pub mod math;
 pub mod pawn;
 pub mod pickup;
 pub mod rng;
+pub use world::scenario;
 pub mod survey;
 pub mod traversal;
 pub mod tuning;
@@ -46,4 +47,5 @@ pub use mapgen::{MapProfile, PairMode, MAPGEN_VERSION};
 /// 0.6.0: generator `gen_v3` (profiles, spawn candidates and pairs),
 /// `Spawn` stream, hidden-first respawn, scripted presets with knobs and
 /// jitter ranges, scripted search memory, Tag round reset keeps senses.
-pub const SIM_VERSION: &str = "sim-0.6.0";
+/// 0.7.0: curriculum rooms, solo worlds, scripted targets and v5 objective geometry.
+pub const SIM_VERSION: &str = "sim-0.7.0";

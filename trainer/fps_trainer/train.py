@@ -67,6 +67,9 @@ def check_contract(saved, spec):
     for key in ("policy_contract", "observation_format", "state_layout", "action_layout",
                 "hidden_size", "state_size", "vision_shape", "logits_size", "decision_every",
                 "look_bins", "log_spread", "tick_rate"):
+        # v5 adds a class only on curriculum maps. All v4 inputs retain their values.
+        if key == "observation_format" and saved.get(key) == 4 and spec[key] == 5:
+            continue
         if saved.get(key) != spec[key]:
             raise ValueError(f"incompatible {key}: checkpoint {saved.get(key)}, env {spec[key]}")
 
@@ -376,6 +379,8 @@ class Trainer:
                 opponent = self.league.finish(self.env, out, e, self.opponent_actors[0])
                 self.frozen_h[2 * e["world"] + 1].zero_()
             for a in self.learner_actors:
+                if e.get("scenario_kind", "match") != "match" and a != 0:
+                    continue
                 opp = [e["policies"][o] for o in range(self.n_actors) if o != a]
                 s = e["actors"][a]
                 slot = e["world"] * self.n_actors + a
@@ -385,6 +390,15 @@ class Trainer:
                 self.visible[slot] = 0
                 self.episode_log.append(
                     {
+                        "scenario": e["scenario"],
+                        "placement_miss": e["placement_miss"],
+                        "success": e["success"] if a == 0 else e["winner"] == a,
+                        "goals_reached": e["goals_reached"],
+                        "time_to_goal": e["time_to_goal"],
+                        "dummy_kills": e["dummy_kills"],
+                        **{k: s[k] for k in ("distance_moved", "moving_share", "sprinting_share",
+                                            "crouching_share", "sliding_share", "jumps",
+                                            "mean_engagement_distance", "time_to_first_hit")},
                         "base_return": s["base_return"],
                         "shaping_return": s["shaping_return"],
                         "duration_s": e["elapsed_ticks"] / self.spec["tick_rate"],
@@ -802,8 +816,19 @@ class Trainer:
         for e in eps:
             by_opp[e["opponent"]].append(e)
         if eps:
-            row["episode"] = {k: float(np.mean([e[k] for e in eps])) for k in eps[0] if k != "opponent"}
-            row["episode"]["count"] = len(eps)
+            def averages(items):
+                result = {"count": len(items)}
+                for key in items[0]:
+                    values = [e[key] for e in items if isinstance(e[key], (int, float))]
+                    if values:
+                        result[key] = float(np.mean(values))
+                return result
+
+            row["episode"] = averages(eps)
+            groups = defaultdict(list)
+            for e in eps:
+                groups[e["scenario"]].append(e)
+            row["by_scenario"] = {name: averages(items) for name, items in groups.items()}
             row["by_opponent"] = {
                 o: {"count": len(v), "kills": float(np.mean([e["kills"] for e in v])), "deaths": float(np.mean([e["deaths"] for e in v]))}
                 for o, v in by_opp.items()

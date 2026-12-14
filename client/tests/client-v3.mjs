@@ -1,4 +1,4 @@
-﻿// Run after npm run wasm. --fragger also checks the optional local export copies.
+// Run after npm run wasm. --fragger also checks the optional local export copies.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { crc32 } from "node:zlib";
@@ -90,12 +90,51 @@ console.log("OK match rules, filters, mixed input, ZIP, 1201 hashes with and wit
     assert.equal(settings.opponent, "scripted:classic");
     assert.equal(JSON.parse(stored).opponent, settings.opponent);
     assert.equal(settings.auto_record, true);
-    const { parseEpisode } = await server.ssrLoadModule("/src/viewer.ts");
+    const { parseEpisode, EpisodeViewer } = await server.ssrLoadModule("/src/viewer.ts");
     assert.deepEqual(parseEpisode(JSON.stringify(rec), layout).map, map);
     assert.throws(() => parseEpisode(JSON.stringify({ ...rec, sim_version: "old" }), layout), /would not replay/);
     console.log("OK settings migration, dev default and viewer version/profile handling");
+    await checkScenarios(server, parseEpisode, EpisodeViewer);
     if (process.argv.includes("--fragger")) await checkModels(server);
   } finally { await server.close(); }
+}
+
+// Run the actual viewer and SimHost with lightweight DOM controls. Unlike
+// parity, this uses recorded commands and exercises backwards seeking.
+async function checkScenarios(server, parse, Viewer) {
+  const wasm = await server.ssrLoadModule("/src/wasm/pkg/sim.js");
+  const { SimHost } = await server.ssrLoadModule("/src/sim.ts");
+  const instance = wasm.initSync({ module: readFileSync(new URL("../src/wasm/pkg/sim_bg.wasm", import.meta.url)) });
+  const host = new SimHost(new wasm.Sim(1n), instance.memory);
+  const element = () => Object.assign(new EventTarget(), { append() {}, remove() {}, classList: { toggle() {} } });
+  globalThis.window = element();
+  globalThis.document = { body: element(), createElement: element, getElementById: element };
+  try {
+    for (const kind of ["move_goal", "navigate_goal", "explore", "dummy", "bot", "match"]) {
+      const file = new URL(`../../fixtures/parity/scenario_${kind}_v1.json`, import.meta.url);
+      const r = parse(readFileSync(file, "utf8"), layout);
+      assert.equal(r.scenario_setup.kind, kind);
+      const viewer = new Viewer(host, r, kind, { rebuilt() {}, ticked() {}, seeked() {} });
+      viewer.start();
+      const start = host.sim.beacon_center();
+      assert.equal(start.length, kind.endsWith("_goal") ? 3 : 0);
+      assert.equal(host.actors, ["move_goal", "navigate_goal", "explore"].includes(kind) ? 1 : 2);
+      viewer.setActor(1);
+      assert.equal(viewer.actor, host.actors - 1);
+      while (viewer.playing) viewer.advance(1);
+      assert.equal(viewer.diverged, null, kind);
+      if (kind === "move_goal") assert.equal(host.sim.beacon_center().length, 0);
+      viewer.seek(0);
+      viewer.advance(0);
+      assert.deepEqual(host.sim.beacon_center(), start);
+      viewer.destroy();
+    }
+    console.log("OK viewer playback, actor selection, beacon and rewind for all six scenarios");
+  } finally {
+    host.sim.free();
+    delete globalThis.window;
+    delete globalThis.document;
+  }
 }
 
 async function checkModels(server) {

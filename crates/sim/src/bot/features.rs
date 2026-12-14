@@ -1,5 +1,5 @@
 //! The bot's state vector (state layout v1) and decoded vision tensor
-//! (observation format v4 → `[10, 96, 96]`), as rebuild.md specifies.
+//! (observation format v5 → `[10, 96, 96]`), as rebuild.md specifies.
 //!
 //! Each feature is `clip(raw / divisor, lo, hi)`; non-finite values become 0.
 //! `STATE_FEATURES` is the single source of names, units, divisors and clips:
@@ -227,7 +227,7 @@ pub fn build_state(
     }
 }
 
-/// Decode observation format v4 planes into the `[10, 96, 96]` vision
+/// Decode observation format v5 planes into the `[10, 96, 96]` vision
 /// tensor (channel-major, rows from the top).
 pub fn decode_vision(planes: &[u8], out: &mut [f32]) {
     assert!(planes.len() >= 3 * PLANE_BYTES && out.len() >= VISION_SIZE);
@@ -244,7 +244,9 @@ pub fn decode_vision(planes: &[u8], out: &mut [f32]) {
         out[4 * n + k] = signed(bp[o]);
         out[5 * n + k] = signed(bp[o + 1]);
         out[6 * n + k] = (bp[o + 2] & crate::level::flags::OPPONENT != 0) as u8 as f32;
-        out[7 * n + k] = (bp[o + 3] & crate::level::object_class::AMMO != 0) as u8 as f32;
+        out[7 * n + k] = (bp[o + 3]
+            & (crate::level::object_class::AMMO | crate::level::object_class::OBJECTIVE))
+            as f32;
         out[8 * n + k] = c[o] as f32 / 255.0;
         out[9 * n + k] = c[o + 1] as f32 / 255.0;
     }

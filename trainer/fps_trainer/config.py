@@ -155,6 +155,11 @@ def validate(cfg: dict[str, Any]) -> None:
     if not cfg["run"]["torch_threads"] or not cfg["run"]["keep_checkpoints"]:
         raise ValueError("torch_threads and keep_checkpoints must be positive")
     actors = cfg["env"]["actors"]
+    scenarios = cfg["env"].get("scenarios", [])
+    if not isinstance(scenarios, list) or any(not isinstance(s, dict) or "kind" not in s for s in scenarios):
+        raise ValueError("env.scenarios must be a list of scenario tables with a kind")
+    if any(s["kind"] != "match" for s in scenarios) and (not actors or actors[0]["policy"] != "external"):
+        raise ValueError("curriculum drills require an external learner in slot 0")
     learners = [a for a in actors if a["policy"] == "external"]
     if not learners:
         raise ValueError("env.actors needs at least one external (learning) actor")

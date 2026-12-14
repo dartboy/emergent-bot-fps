@@ -57,6 +57,7 @@ for (const file of files) {
   const sim = rec.opponent
     ? Sim.with_opponent(BigInt(rec.seed), JSON.stringify(rec.tuning), map, rec.opponent)
     : Sim.with_map(BigInt(rec.seed), JSON.stringify(rec.tuning), map);
+  if (rec.scenario_setup) sim.configure_scenario(JSON.stringify(rec.scenario_setup));
   const level = JSON.parse(sim.level_info()).level_id;
   if (rec.level_id && rec.level_id !== level) {
     failed++;

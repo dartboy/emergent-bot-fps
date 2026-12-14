@@ -143,6 +143,8 @@ pub fn feel_params() -> Vec<String> {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct RewardWeights {
+    pub goal_reached: f64,
+    pub goal_approach: f64,
     pub no_target_shot: f64,
     pub explore: f64,
     pub win: f64,
@@ -179,7 +181,72 @@ impl RewardWeights {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub struct Scenario {
+    pub id: String,
+    pub kind: sim::scenario::Kind,
+    #[serde(default = "one")]
+    pub weight: f64,
+    #[serde(default)]
+    pub params: sim::scenario::Params,
+    #[serde(default)]
+    pub reward: std::collections::BTreeMap<String, f64>,
+}
+
+impl Scenario {
+    pub fn setup(&self) -> sim::scenario::Setup {
+        sim::scenario::Setup {
+            kind: self.kind,
+            params: self.params.clone(),
+        }
+    }
+    pub fn bot(&self) -> ActorSpec {
+        let mut knobs = self.params.knobs.clone();
+        let preset = match self.params.preset.as_str() {
+            "passive" => {
+                knobs.insert("passive".into(), 1.);
+                "classic"
+            }
+            "weak" => {
+                knobs.entry("turn_bins".into()).or_insert(6.);
+                knobs.entry("aim_gain".into()).or_insert(0.23);
+                knobs.entry("aim_noise_deg".into()).or_insert(9.);
+                knobs.entry("fire_cone_deg".into()).or_insert(12.);
+                "classic"
+            }
+            s => s.strip_prefix("scripted:").unwrap_or(s),
+        };
+        ActorSpec {
+            policy: format!("scripted:{preset}"),
+            knobs: Some(knobs),
+            temperature: 0.,
+            jitter: 0.,
+        }
+    }
+    pub fn weights(&self, base: &RewardWeights) -> Result<RewardWeights, String> {
+        let mut v = serde_json::to_value(base).map_err(|e| e.to_string())?;
+        for (k, x) in &self.reward {
+            v[k] = (*x).into();
+        }
+        let mut w: RewardWeights = serde_json::from_value(v).map_err(|e| e.to_string())?;
+        if w.win < 0. {
+            return Err("reward.win must be nonnegative".into());
+        }
+        if !matches!(
+            self.kind,
+            sim::scenario::Kind::MoveGoal | sim::scenario::Kind::NavigateGoal
+        ) {
+            w.goal_approach = 0.;
+            w.goal_reached = 0.;
+        }
+        Ok(w)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct EnvConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenarios: Vec<Scenario>,
     #[serde(default)]
     pub kill_limit: u32,
     #[serde(default = "default_cell")]
@@ -224,6 +291,31 @@ impl EnvConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        let mut ids = std::collections::HashSet::new();
+        for s in &self.scenarios {
+            if s.id.trim().is_empty()
+                || !ids.insert(&s.id)
+                || !s.weight.is_finite()
+                || s.weight < 0.
+            {
+                return Err(
+                    "scenarios require unique nonempty ids and finite nonnegative weights".into(),
+                );
+            }
+            s.params
+                .validate()
+                .map_err(|e| format!("scenario {}: {e}", s.id))?;
+            if s.kind == sim::scenario::Kind::Bot {
+                s.bot()
+                    .scripted()
+                    .map_err(|e| format!("scenario {}: {e}", s.id))?;
+            }
+            s.weights(&self.reward)
+                .map_err(|e| format!("scenario {}: {e}", s.id))?;
+        }
+        if !self.scenarios.is_empty() && !self.scenarios.iter().any(|s| s.weight > 0.) {
+            return Err("scenario weights must have positive sum".into());
+        }
         sim::MapProfile::from_name(&self.map.profile).ok_or("invalid map.profile")?;
         sim::PairMode::from_name(&self.map.pair_mode).ok_or("invalid map.pair_mode")?;
         let weights = self.map.size_weights;

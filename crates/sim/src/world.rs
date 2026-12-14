@@ -4,6 +4,8 @@
 use crate::collide::{PawnCollider, Scene};
 use crate::geom::{ray_capsule, ray_obb, ray_sphere};
 use crate::input::{InputState, INPUT_FLOATS};
+#[path = "scenario.rs"]
+pub mod scenario;
 use crate::level::{Level, MapSpec, ScriptMode, SpawnPoint};
 use crate::mapgen::{visible, PairMode};
 use crate::math::{cos, deg_to_rad, exp, lerp, move_toward, sin, tan, Vec3, TAU};
@@ -127,12 +129,14 @@ impl ControllerSpec {
             ControllerSpec::Scripted(ScriptMode::Strafe) => "strafe",
             ControllerSpec::Scripted(ScriptMode::StrafeCrouch) => "strafe_crouch",
             ControllerSpec::Scripted(ScriptMode::StrafeJump) => "strafe_jump",
+            ControllerSpec::Scripted(ScriptMode::Random) => "random_dummy",
         }
     }
 
     pub fn from_name(name: &str) -> Option<ControllerSpec> {
         Some(match name {
             "external" => ControllerSpec::External,
+            "random_dummy" => ControllerSpec::Scripted(ScriptMode::Random),
             "static" => ControllerSpec::Scripted(ScriptMode::Static),
             "strafe" => ControllerSpec::Scripted(ScriptMode::Strafe),
             "strafe_crouch" => ControllerSpec::Scripted(ScriptMode::StrafeCrouch),
@@ -200,6 +204,8 @@ pub struct World {
     applied: Vec<InputState>,
     /// When set, every actor (scripted ones included) takes the external command.
     replay_override: bool,
+    task: Option<scenario::Task>,
+    beacon: Option<crate::level::Obb>,
     scratch: Vec<PawnCollider>,
 }
 
@@ -232,6 +238,8 @@ impl World {
             events: Vec::new(),
             applied: Vec::new(),
             replay_override: false,
+            task: None,
+            beacon: None,
             scratch: Vec::new(),
         };
         if config.populate {
@@ -403,7 +411,7 @@ impl World {
     }
 
     fn prepare_respawns(&mut self, manual: bool) {
-        if self.level.symmetry.is_none() || self.pawns.len() != 2 {
+        if self.task.is_some() || self.level.symmetry.is_none() || self.pawns.len() != 2 {
             return;
         }
         let due = |p: &Pawn| p.dead && (manual || p.respawn_tick.is_some_and(|t| t <= self.tick));
@@ -552,6 +560,10 @@ impl World {
             self.footstep_process(i, tick);
         }
 
+        if let Some(mut task) = self.task.take() {
+            task.advance(self);
+            self.task = Some(task);
+        }
         self.tick += 1;
         tick
     }
@@ -969,6 +981,12 @@ impl World {
             h.f(c.value);
         }
         h.bytes(self.level.id.as_bytes());
+        if let Some(task) = &self.task {
+            task.hash(&mut h);
+            if let Some(b) = self.beacon() {
+                h.v(b.center);
+            }
+        }
         h.u(self.level.boxes.len() as u64);
         h.u(self.pawns.len() as u64);
         for p in &self.pawns {

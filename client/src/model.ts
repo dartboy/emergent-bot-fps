@@ -54,6 +54,8 @@ export function checkManifest(m: Manifest, layout: Layout): string[] {
   };
   for (const [k, v] of Object.entries(want)) {
     const got = m.contracts?.[k as keyof Manifest["contracts"]];
+    // v5 adds objectives only on curriculum maps. Normal match inputs are unchanged.
+    if (k === "observation_format" && got === 4 && v === 5) continue;
     if (got !== v) bad.push(`${k} ${got}, the game has ${v}`);
   }
   for (const [name, shape] of Object.entries(TENSORS)) {

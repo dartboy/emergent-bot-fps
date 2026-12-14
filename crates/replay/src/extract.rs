@@ -302,6 +302,9 @@ fn write_match(
     let mut actions = array(opts, id, "actions", "<f4", &format!("{n},10"))?;
     let mut flags = array(opts, id, "flags", "<u8", &format!("{n},4"))?;
     let mut world = recording::world_for(r.seed, &r.tuning, r.map, r.opponent);
+    world
+        .configure_scenario(&r.setup)
+        .map_err(io::Error::other)?;
     let mut sensor = Bot::new(
         r.seed,
         0,

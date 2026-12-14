@@ -247,8 +247,15 @@ impl Bot {
             return false;
         };
         // Even a negative logit can sample true at nonzero temperature.
-        if self.scripted_knobs().is_some_and(|k| k.engage_mode == TAG) && !self.brain.hunter() {
-            action.buttons[0] = false;
+        if let Some(k) = self.scripted_knobs() {
+            if k.passive != 0 || (k.engage_mode == TAG && !self.brain.hunter()) {
+                action.buttons[0] = false;
+            }
+            let center = super::action::LOOK_ZERO_BIN as u8;
+            let limit = k.turn_bins.min(center as u32) as u8;
+            for bin in &mut action.look_bins {
+                *bin = (*bin).clamp(center - limit, center + limit);
+            }
         }
         let command = action.command();
         self.last_action = Some(action);
@@ -307,7 +314,7 @@ impl Bot {
         self.senses.tick(world, self.actor);
     }
 
-    /// Raw observation planes (format v4) of the latest capture.
+    /// Raw observation planes (format v5) of the latest capture.
     pub fn planes(&self) -> &[u8] {
         self.sensor.planes()
     }

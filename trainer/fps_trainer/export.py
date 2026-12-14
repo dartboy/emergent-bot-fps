@@ -34,7 +34,7 @@ VISION_CHANNELS = [
     {"index": 4, "name": "flow_right", "source": "B.r", "decode": "(byte - 128) / 127"},
     {"index": 5, "name": "flow_down", "source": "B.g", "decode": "(byte - 128) / 127"},
     {"index": 6, "name": "opponent_mask", "source": "B.b bit 0", "decode": "0 or 1"},
-    {"index": 7, "name": "ammo_pickup_mask", "source": "B.a bit 0", "decode": "0 or 1"},
+    {"index": 7, "name": "object_class", "source": "B.a bits 0-1", "decode": "0 empty, 1 ammo, 2 objective"},
     {"index": 8, "name": "body_spot", "source": "C.r", "decode": "byte / 255"},
     {"index": 9, "name": "head_spot", "source": "C.g", "decode": "byte / 255"},
 ]

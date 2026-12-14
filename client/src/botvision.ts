@@ -1,4 +1,4 @@
-// Developer view of the bot vision sensor (observation format v4), rendered
+// Developer view of the bot vision sensor (observation format v5), rendered
 // from the player's eye by the Rust sensor at 20 Hz. Five tiles at 2x with
 // sharp pixels: proximity, normals, motion, flags and presence spots.
 

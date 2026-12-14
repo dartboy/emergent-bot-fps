@@ -194,9 +194,104 @@ Run `python tests/check_robust.py` for the standard-library recovery checks.
 
 A TOML file merged over the defaults in `fps_trainer/config.py`:
 `[run]`, `[log]`, `[supervisor]`, `[ppo]`, `[record]`, `[env]` (passed to arena-env: worlds, match
-length, actors, map, tuning, jitter, reward weights) and `[[opponents]]`
+length, actors, map, tuning, jitter, reward weights, scenarios) and `[[opponents]]`
 (the pool the non-learning actor draws from after each match). Unknown keys
 are refused.
+
+### Scenario mixes
+
+Leaving `env.scenarios` out runs normal matches. To mix drills and matches, add
+these arrays of tables to a run TOML. The first actor must be the external
+learner. The second keeps its usual match policy.
+
+```toml
+[[env.scenarios]]
+id = "move_visible"
+kind = "move_goal"
+weight = 4
+params = { seconds = 15, room_size = 36, goals = 2, distance = [5, 15], bearing = [-35, 35], placement = "visible" }
+reward = { goal_reached = 1.0, goal_approach = 0.02 }
+
+[[env.scenarios]]
+id = "around_cover"
+kind = "navigate_goal"
+weight = 2
+params = { seconds = 30, size_weights = [1, 1, 0], placement = "hidden", min_path = 8 }
+reward = { goal_reached = 1.0, goal_approach = 0.02, explore = 0.002 }
+
+[[env.scenarios]]
+id = "survey"
+kind = "explore"
+weight = 1
+params = { seconds = 20 }
+reward = { explore = 0.01 }
+
+[[env.scenarios]]
+id = "track"
+kind = "dummy"
+weight = 1
+params = { seconds = 20, room_size = 56, motion = "strafe", health = 80, respawn = 1, kills = 3, distance = [5, 25], bearing = [-180, 180] }
+reward = { damage_dealt = 0.01, kill = 1.0 }
+
+[[env.scenarios]]
+id = "engage"
+kind = "bot"
+weight = 1
+params = { seconds = 30, preset = "weak", kills = 1, knobs = { aim_noise_deg = 8.0 } }
+
+[[env.scenarios]]
+id = "game"
+kind = "match"
+weight = 0
+```
+
+Each world draws independently at episode start. IDs must be unique. Weights
+default to 1, must be finite and nonnegative, and need a positive total.
+`env.set_scenario_weights({"survey": 1, "game": 3})` replaces the mix at
+each world's next auto-reset. Omitted IDs get zero. Episode zero is already
+drawn during construction. `env.active_scenarios()` gives the current IDs in
+world order. `take_episodes()` gives the completed IDs, including when the
+same step starts a different scenario.
+
+| Kind | Parameters and termination |
+| --- | --- |
+| `move_goal` | Square room, `room_size` 8–100 m (default 40), `cover_density` 0–1 (default 0). Spawn at the centre. Reach `goals` beacons within 1 m horizontally. |
+| `navigate_goal` | Generated training map. Same goal count. `min_path` in metres. `placement` can be `any` (default), `visible` in the sensor, `hidden` behind geometry or `far` at maximum eligible path distance. |
+| `explore` | Generated training map. Runs until timeout. Set `reward.explore` to pay for new cells. |
+| `dummy` | `map` is `room` (default) or `generated`. Motion is `static` (default), `strafe`, `jump` (jumping strafe) or `random`. Health defaults to 100 (1–1000), respawn delay to 1 s (0–10, subject to sim minimum). Respawns at its starting point. End at `kills`. |
+| `bot` | Generated training map. Either actor reaching `kills` ends play. Choose any scripted `preset` (default `classic`), `passive` or `weak`. Numeric `knobs` override defaults. Passive always suppresses fire. |
+| `match` | Uses the normal map, opponent pool, assignments, `env.match_seconds` and `env.kill_limit`. Only matches count for league ratings. |
+
+Drills time out at `params.seconds` (default 30). Counts default to 1.
+Generated drills inherit map size weights unless `params.size_weights`
+overrides them in small, medium, large order. A fixed map seed bypasses band
+sampling. Room goals and dummies accept `distance` in metres (lower bound
+above 1) and `bearing` in degrees relative to the learner, positive right.
+Default placement considers all bearings and distances from 2 m. A target
+must be on reachable standing floor. Check `placement_miss` for constraints
+that did not fit, especially narrow ranges or dense cover.
+
+Scenario rewards patch the run weights by key. Explicit entries take
+precedence over live shaping schedules. Omit fixed shaping overrides in
+full play to keep the normal fades. Only goal drills pay `goal_reached`
+per beacon and `goal_approach` per metre of signed path progress. Both
+default to zero. No task state, path information or scenario ID goes into
+the policy.
+
+The two rollout slots stay fixed. Solo drills have only one pawn. Slot 1
+has no decisions in solo and dummy drills. Check `valid` before inference.
+Finished episodes report `scenario`, `scenario_kind`, `success`,
+`goals_reached`, `dummy_kills`, `time_to_goal` and `time_to_first_hit`.
+Times are seconds to the first event or null. Success means reaching the
+target count, completing exploration or winning the match. Each actor has
+combat stats, `distance_moved`, `moving_share`, `sprinting_share`,
+`crouching_share`, `sliding_share`, `jumps`, `visible_seconds` and
+`mean_engagement_distance`. See `by_scenario` in `metrics.jsonl` for
+numeric means over completed learner episodes. Missing event times are
+excluded. Recordings open in the client viewer like regular matches.
+
+Benchmark from the repository root with
+`cargo run --release -p arena-env --example scenarios`.
 
 ## Arena v3 workflow
 

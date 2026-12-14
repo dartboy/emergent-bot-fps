@@ -61,9 +61,27 @@ class ActorStats(TypedDict):
     pickups: int
     alive_ticks: int
     decisions: int
+    accuracy: float
+    distance_moved: float
+    moving_share: float
+    sprinting_share: float
+    crouching_share: float
+    sliding_share: float
+    jumps: int
+    visible_seconds: float
+    mean_engagement_distance: float
+    time_to_first_hit: float | None
 
 
 class Episode(TypedDict):
+    scenario: str
+    scenario_kind: str
+    success: bool
+    goals_reached: int
+    time_to_goal: float | None
+    time_to_first_hit: float | None
+    dummy_kills: int
+    placement_miss: bool
     world: int
     episode: int
     episode_id: int
@@ -146,6 +164,15 @@ class ArenaEnv:
         self._out.assignment_ids[:] = [a for _, a in ids]
         self._out.assignment_id[:] = self._out.assignment_ids[:, 1]
         return self._out
+
+    def set_scenario_weights(self, weights: dict[str, float]) -> None:
+        """Replace the next-episode distribution. Omitted IDs receive zero."""
+        self._env.set_scenario_weights(weights)
+        self.spec = json.loads(self._env.spec_json())
+
+    def active_scenarios(self) -> list[str]:
+        """Scenario id per world for the current observation."""
+        return self._env.active_scenarios()
 
     def set_reward_weights(self, weights: dict[str, float]) -> None:
         """Patch only the supplied reward terms for the next decision."""

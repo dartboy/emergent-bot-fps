@@ -122,7 +122,8 @@ def decode(planes):
     import torch
 
     v = torch.cat((a, b, c[..., :2]), -1).permute(0, 3, 1, 2).contiguous()
-    v[:, 6:8] &= 1
+    v[:, 6] &= 1
+    v[:, 7] &= 3
     v = v.float()
     v[:, 0] /= 255
     v[:, 1:6].sub_(128).div_(127)

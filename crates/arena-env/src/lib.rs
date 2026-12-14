@@ -1,7 +1,7 @@
 //! Headless, batched training environment (docs/archive/bot-plan.md, "The training
 //! program"; contract in rebuild.md, "Training environment").
 //!
-//! A [`VecEnv`] runs `worlds` independent 1v1 matches side by side on a
+//! A [`VecEnv`] runs `worlds` independent episodes side by side on a
 //! thread pool. Every world has the same actor slots ([`EnvConfig::actors`]);
 //! slot `s = world × actors + actor`. One [`VecEnv::step`] is one decision
 //! period (three ticks, 20 Hz):
@@ -27,7 +27,7 @@ pub mod config;
 mod python;
 
 pub use arena::{ActorStats, Arena, EpisodeSummary, SlotOut, DIAG_SIZE};
-pub use config::{ActorSpec, EnvConfig, JitterConfig, MapConfig, RewardWeights};
+pub use config::{ActorSpec, EnvConfig, JitterConfig, MapConfig, RewardWeights, Scenario};
 
 use rayon::prelude::*;
 use sim::bot::action::BUTTON_COUNT;
@@ -321,6 +321,31 @@ impl VecEnv {
         }
         spec.scripted()?;
         self.arenas[world].queue(actor, spec, assignment_id);
+        Ok(())
+    }
+
+    /// Replace the distribution for future episodes. Omitted ids have zero
+    /// weight. Validate before updating any world, including queued policies.
+    pub fn set_scenario_weights(
+        &mut self,
+        weights: std::collections::BTreeMap<String, f64>,
+    ) -> Result<(), String> {
+        let mut next = self.config.clone();
+        if weights
+            .keys()
+            .any(|id| !next.scenarios.iter().any(|s| s.id == *id))
+            || next.scenarios.is_empty()
+        {
+            return Err("unknown or unconfigured scenario".into());
+        }
+        for s in &mut next.scenarios {
+            s.weight = weights.get(&s.id).copied().unwrap_or(0.);
+        }
+        next.validate()?;
+        self.config = next;
+        for arena in &mut self.arenas {
+            arena.set_scenarios(&self.config.scenarios);
+        }
         Ok(())
     }
 
