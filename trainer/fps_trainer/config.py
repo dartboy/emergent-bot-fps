@@ -23,10 +23,12 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from . import curriculum
 from .runs import PROGRAMS
 
 PRESETS = ("classic", "hesitant", "overcorrector", "tagger", "camper", "parkour")
 DEFAULTS: dict[str, Any] = {
+    "curriculum": {"file": ""},
     "shaping": {"no_target_shot": 0.0, "explore": 0.0, "fade_steps": 50_000_000},
     "anchor": {"beta": 0.5, "fade_steps": 30_000_000},
     "league": {
@@ -101,7 +103,7 @@ DEFAULTS: dict[str, Any] = {
 }
 
 # Sections checked key by key (env is checked by Rust).
-_CHECKED = ("supervisor", "log", "run", "ppo", "record", "shaping", "anchor", "league")
+_CHECKED = ("curriculum", "supervisor", "log", "run", "ppo", "record", "shaping", "anchor", "league")
 
 
 def load(path: str | Path | None, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -137,6 +139,15 @@ def load(path: str | Path | None, overrides: dict[str, Any] | None = None) -> di
             if not isinstance(target, dict):
                 raise ValueError(f"expected table in {dotted}")
         target[k] = value
+    file = cfg.pop("curriculum")["file"]
+    if file or "curriculum" in user or "curriculum.file" in (overrides or {}):
+        if not isinstance(file, str) or not file:
+            raise ValueError("expected curriculum.file")
+        if "scenarios" in cfg["env"]:
+            raise ValueError("cannot combine curriculum and env.scenarios")
+        plan = curriculum.load((Path(path).parent if path else Path.cwd()) / file)
+        cfg["curriculum"] = plan
+        cfg["env"]["scenarios"] = curriculum.Curriculum(plan).scenarios()
     validate(cfg)
     return cfg
 
@@ -160,6 +171,12 @@ def validate(cfg: dict[str, Any]) -> None:
         raise ValueError("env.scenarios must be a list of scenario tables with a kind")
     if any(s["kind"] != "match" for s in scenarios) and (not actors or actors[0]["policy"] != "external"):
         raise ValueError("curriculum drills require an external learner in slot 0")
+    if cfg["run"]["program"] == "selfplay" and any(s["kind"] != "match" for s in scenarios):
+        raise ValueError("selfplay requires match scenarios")
+    if any(s["kind"] == "match" and s.get("reward") for s in scenarios):
+        raise ValueError("match inherits the run reward")
+    if any(cfg["env"].get("reward", {}).get(k) for k in ("goal_reached", "goal_approach")):
+        raise ValueError("goal rewards belong in drill overrides")
     learners = [a for a in actors if a["policy"] == "external"]
     if not learners:
         raise ValueError("env.actors needs at least one external (learning) actor")

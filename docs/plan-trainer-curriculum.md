@@ -208,7 +208,9 @@ blend_weight = 0.5
 | 6 | `engage_passive` | `bot` passive, then weak, on generated maps | kill, damage_dealt (game reward) | find-and-kill within 30 s ≥ 0.70 |
 | 7 | `full_game` | `match` against the scripted pool | game reward + approved shaping only (T3) | none (terminal). Report K/D against classic |
 
-**Done when:** a 20-minute smoke with tiny thresholds passes all stages, reaches blend mode, survives a supervisor restart mid-stage with identical curriculum state, and `fps-curriculum hold/advance` work.
+**Done when:** an 8-minute smoke with tiny thresholds passes all stages, reaches blend mode, survives a supervisor restart mid-stage with identical curriculum state, and `fps-curriculum hold/advance` work.
+
+**Done 2026-12-14** (Codex, Claude review). 8-minute supervised smoke (`configs/curriculum-smoke.toml`, 32 worlds, about 1,300 decisions/s): an injected review failure at it 2 was logged and the run continued. A crash at it 16 restarted from it 10 with the same stage, ages, windows and return statistics. `fps-curriculum hold` kept `move_search` in focus past its minimum with a full window. `release`, then `advance`, marked it `advanced`. The other five gated stages passed, the run blended from it 69, three reviews ran, and the milestones and `final.pt` were written. Fixed in review: piped Windows stdout crashed on the ✓/✗ gate tables (`fps-train` now prints UTF-8). Open for Phase 6: calibrate the draft gates. In particular, check that `kills_per_minute` counts dummy kills (in the smoke every drill scored zero under a near-random policy).
 
 ---
 

@@ -62,21 +62,24 @@ def table(rows):
         return short(f"{name:24.24}{fields}  {gate}".rstrip())
 
     columns = ("episodes", "reward", "change", "kills", "deaths", "accuracy")
-    lines = [line("scenario", columns, "gate" if any(r.get("gate") for r in rows) else "")]
+    lines = [line("scenario", columns, "gate" if any(r.get("gate") or r.get("gates") for r in rows) else "")]
     for row in rows:
         values = (0, "-", "-", "-", "-", "-")
         if row["count"]:
             trend = row.get("change")
             values = (row["count"], f"{row['reward']:+.2f}", "-" if trend is None else f"{trend:+.2f}",
                       f"{row['kills']:.2f}", f"{row['deaths']:.2f}", f"{row['accuracy']:.1%}")
-        gate = ""
-        if g := row.get("gate"):
+        gates = row.get("gates", []) or ([row["gate"]] if row.get("gate") else [])
+        if not gates:
+            lines.append(line(row["scenario"], values))
+        for i, g in enumerate(gates):
             value, target = g["value"], g["threshold"]
             lower = g.get("lower_is_better", False)
-            passed = value <= target if lower else value >= target
-            gate = (f"{g['metric']:.22} {value:.3g} {'<=' if lower else '>='} {target:.3g} "
+            passed = value is not None and (value <= target if lower else value >= target)
+            display = "-" if value is None else f"{value:.3g}"
+            gate = (f"{g['metric']:.22} {display} {'<=' if lower else '>='} {target:.3g} "
                     f"{'✓' if passed else '✗'}")
-        lines.append(line(row["scenario"], values, gate))
+            lines.append(line("", ("",) * 6, gate) if i else line(row["scenario"], values, gate))
     return "\n".join(lines)
 
 
@@ -88,7 +91,7 @@ class Console:
         self.count = 0
         self.sums = dict.fromkeys(("reward", "kills", "deaths", "accuracy"), 0.)
 
-    def log(self, row):
+    def log(self, row, scenarios=None):
         it = row["iteration"]
         if self.every and it % self.every == 0:
             line = (f"it {it:6}  {row['decisions'] / 1e6:.2f}M  {row['decisions_per_s']:.0f} dec/s  "
@@ -101,6 +104,10 @@ class Console:
                 line += f"  {e['count']} eps R {e['reward']:+.2f}"
             print(short(line), flush=True)
         if not self.period:
+            return
+        if scenarios is not None:
+            if it % self.period == 0:
+                print(table(scenarios()), flush=True)
             return
         if e := row.get("episode"):
             self.count += e["count"]

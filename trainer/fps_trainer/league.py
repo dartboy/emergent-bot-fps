@@ -92,11 +92,11 @@ class League:
     def path(self, name):
         return self.folder / snapshot_file(name)
 
-    def snapshot(self, iteration, net):
+    def snapshot(self, iteration, net, stage=None):
         import torch
 
         self.folder.mkdir(parents=True, exist_ok=True)
-        name = model_id(self.run_id, iteration) if self.run_id else str(iteration)
+        name = model_id(self.run_id, iteration, stage) if self.run_id else str(iteration)
         with atomic(self.path(name)) as stream:
             torch.save({"model": net.state_dict(), "model_id": name}, stream)
         self.snapshots.append(name)

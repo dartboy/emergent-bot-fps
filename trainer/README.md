@@ -96,6 +96,137 @@ fork point, config path, status and UTC times. Each ignored run folder
 | `train.log` | Console output and warnings, appended by the trainer or its supervisor |
 | `status.json` | Atomic snapshot of run, PID, state, iteration, throughput, elapsed time, remaining budgets, last checkpoint and ten recent events. Stage, gates and review are empty until curriculum training. |
 
+## Curriculum
+
+Start the 32-world smoke from `trainer/`. It runs for about 8 minutes.
+The six gates accept zero success after 16 eligible episodes and 10
+iterations per stage. Look for six `stage_passed` events, then
+`stage=full_game` and `blend=true` in `status.json`. The smoke tests
+progression only. Use the foundation gates to measure skill.
+
+```powershell
+uv run fps-supervise new configs/curriculum-smoke.toml --name rehearsal
+uv run fps-status foundation/rehearsal
+```
+
+For a restart rehearsal, set `$env:FPS_FAULT = 'crash@it:16'` before
+launching and clear it afterwards. Compare the restored stage, age,
+windows and hold with the last checkpoint. `review@it:2` triggers a
+guarded review failure even before the first scheduled review.
+
+### Definitions and gates
+
+In a run config next to `configs/curriculum-smoke.toml`, use
+
+```toml
+[curriculum]
+file = "curricula/foundation.toml"
+```
+
+The path is relative to the run config. Omit `env.scenarios`. The trainer
+builds the union of referenced scenarios, including zero weights for
+locked drills, and saves the resolved plan. Resume reads the checkpoint
+even if the source TOML changes. The run config supplies the match pool,
+game rewards and shaping schedule. Use a scripted pool with classic for
+foundation. `metrics.jsonl` records classic match kills, deaths and K/D
+(null with zero deaths) when those matches finish.
+
+See [foundation.toml](configs/curricula/foundation.toml) for the seven
+stages. Each `[scenarios.<id>]` holds `kind` and optional `params` and
+`reward` as in Scenario mixes. Only drills may override rewards. A
+`match` inherits the run's game reward and the scheduled explore and
+no-target-shot terms. Self-play runs allow matches only.
+
+Each ordered `[[stage]]` has a unique `id`, positive relative weights in
+`scenarios`, and a positive `blend_weight` (default 1). End with one
+ungated stage. Earlier stages need `max_iters`, optional `min_iters`
+(default 0), and a gate such as
+
+```toml
+gate = { window = 512, metric = "success", min = 0.85 }
+```
+
+For a conjunction use a table under the stage.
+
+```toml
+[stage.gate]
+window = 512
+scenarios = ["hidden"]
+conditions = [
+  { metric = "success", min = 0.70 },
+  { metric = "time_to_goal", aggregation = "median", max = 25 },
+]
+```
+
+Each condition takes one inclusive `min` or `max`. Aggregations are
+`mean` (default), `median` and `rate` (fraction of nonzero values).
+See `METRICS` in [curriculum.py](fps_trainer/curriculum.py). Times are in
+seconds. `kills_per_minute` is computed per episode before aggregation.
+The gate counts the last `window` eligible slot 0 completions while in
+focus, including episodes that started under an earlier mix. The default
+subset excludes exploration, which always succeeds. Nulls count toward
+window length and drop out of each calculation. An empty measurement
+fails. All conditions must pass with a full window. The summary table
+uses each scenario's latest logging interval. Check `status.json` for
+the rolling focus metrics and the most recent review table.
+
+At or after `min_iters`, passing saves `milestones/<stage>.pt` and
+unlocks the next stage. Passing wins a tie at `max_iters`. Otherwise
+the stage becomes `timed_out` at that limit and advancement continues.
+The model ID names the stage that trained the update, for example
+`foundation/rehearsal@move.it10`. The checkpoint also contains the
+next focus. Clean exit or Ctrl-C writes `milestones/final.pt`.
+
+### Mixing and review
+
+In the plan's `[curriculum]`, `focus_share` defaults to 0.7. The first
+stage starts with the whole mix. Later, all other unlocked stages split
+the remainder by `blend_weight`. Each stage divides its share by its
+own scenario weights. Shared IDs add together. New weights take effect
+at each world's next reset. Unlocking the last stage starts blend mode
+immediately (`blend_after_unlock = true`). All unlocked stages then
+share by weight until the run stops.
+
+Every `review_minutes` (30 by default), frozen inference at learner
+temperature 1 evaluates `review_episodes` (64) per unlocked gated stage
+on its gate subset. That sample replaces the training window for the
+review only. Each stage reuses a small, separately seeded environment.
+Its episode stream advances between reviews and restarts on process
+restart. Partial episodes from previous reviews are excluded. A passed
+stage that fails becomes `regressed` until a passing review. Both
+`timed_out` and `regressed` multiply the blend weight by `regress_boost`
+(default 2). Timeouts keep their boost.
+
+### Live controls
+
+Run one command at a time in a second terminal.
+
+```powershell
+uv run fps-curriculum hold foundation/rehearsal
+uv run fps-curriculum release foundation/rehearsal
+uv run fps-curriculum advance foundation/rehearsal
+uv run fps-curriculum hold foundation/rehearsal move
+```
+
+The command atomically replaces `control.json`. Wait for its UUID in
+`status.json` (`last_control`) or the control event before sending
+another. The trainer checks after each iteration and checkpoints the
+result. Hold keeps accumulating focus iterations and samples while
+suspending automatic transitions. A named hold temporarily focuses an
+unlocked stage, including during blend. Locked targets are rejected.
+Release returns to the furthest unlocked stage or blend. Advance clears
+a hold and marks the current frontier `advanced` without a milestone.
+From an earlier held stage it simply returns to the frontier.
+
+All forks start fresh curriculum state and return statistics, including
+with `--keep counters`. Resume restores both. With explicit scenarios,
+PPO divides each valid advantage by that scenario's running population
+standard deviation of returns before global centering and scaling.
+The critic still learns raw returns. Ordinary runs keep the original
+global normalization.
+
+Run `python tests/check_curriculum.py` for the standard-library checks.
+
 ## Asking Claude for progress
 
 From `trainer/`, start a supervised run with a fresh name.
@@ -272,8 +403,8 @@ must be on reachable standing floor. Check `placement_miss` for constraints
 that did not fit, especially narrow ranges or dense cover.
 
 Scenario rewards patch the run weights by key. Explicit entries take
-precedence over live shaping schedules. Omit fixed shaping overrides in
-full play to keep the normal fades. Only goal drills pay `goal_reached`
+precedence over live shaping schedules. Full play inherits the
+normal fades and disallows scenario overrides. Only goal drills pay `goal_reached`
 per beacon and `goal_approach` per metre of signed path progress. Both
 default to zero. No task state, path information or scenario ID goes into
 the policy.

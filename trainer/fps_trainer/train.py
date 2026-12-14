@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import signal
+import sys
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -38,7 +39,7 @@ from torch import nn
 
 from arena_env import ArenaEnv
 
-from . import console, robust, runs, status
+from . import console, curriculum, robust, runs, status
 from .robust import guarded
 from .league import League, learner_slots, schedule, settle
 from .model import MOVE_MEAN, MOVE_SPREAD, LOOK_X, LOOK_Y, BUTTONS, LOG_SPREAD_MIN, LOG_SPREAD_MAX
@@ -121,6 +122,10 @@ class Rollback(Exception):
 
 
 class Trainer:
+    curriculum = None
+    return_stats = None
+    stage = None
+
     def __init__(self, cfg: dict[str, Any], run_dir: Path, run_id, state, *, resume=False,
                  parent=None, diff=None, source=None):
         self.cfg = cfg
@@ -153,8 +158,14 @@ class Trainer:
         self.rollbacks = self.recovery.rollbacks
         self.env_errors = []
         self.env_seed = r["seed"] if start == 0 else (r["seed"] * 1_000_003 + start) % 2**53
-        env_cfg = dict(cfg["env"], seed=self.env_seed)
-        self.env = ArenaEnv(env_cfg)
+        if cfg.get("curriculum"):
+            self.curriculum = curriculum.Curriculum(cfg["curriculum"], state.get("curriculum"))
+            self.review_envs = {}
+            self.interval = defaultdict(list)
+            self.previous_rewards = {}
+            self.stage = state.get("model_stage", self.curriculum.focus)
+        self.return_stats = state.get("return_stats", {})
+        self.env = self.make_env()
         self.spec = self.env.spec
         actors = self.spec["config"]["actors"]
         self.n_actors = len(actors)
@@ -204,6 +215,9 @@ class Trainer:
         # Row zero is reserved for a previous rollout's unsettled decision.
         self.buf = Rollout(p["rollout_steps"] + 1, self.n, self.device)
         self.carry = Rollout(1, self.n, self.device)
+        if cfg["env"].get("scenarios"):
+            for buf in (self.buf, self.carry):
+                buf.scenarios = np.empty(tuple(buf.valid.shape), dtype=object)
         self.anchor_h = torch.zeros(self.n, HIDDEN_SIZE, device=self.device)
         self.frozen_h = torch.zeros(self.env.slots, HIDDEN_SIZE, device=self.device)
         self.h = torch.zeros(self.n, HIDDEN_SIZE, device=self.device)
@@ -212,6 +226,12 @@ class Trainer:
         self.next_record_world = 0
         self.episode_log: list[dict[str, Any]] = []
         self.stop = False
+
+    def make_env(self):
+        cfg = dict(self.cfg["env"], seed=self.env_seed)
+        if self.curriculum:
+            cfg["scenarios"] = self.curriculum.scenarios()
+        return ArenaEnv(cfg)
 
     # -- opponents and recordings ------------------------------------------
 
@@ -264,6 +284,9 @@ class Trainer:
         fields = ("vision", "state", "first", "move", "look", "buttons", "logp", "value", "anchor")
         for key in fields:
             getattr(b, key)[0].copy_(getattr(carry, key)[0])
+        mixed = bool(self.cfg["env"].get("scenarios"))
+        if mixed:
+            b.scenarios[0] = carry.scenarios[0]
         b.valid[0].copy_(carry.valid[0])
         b.h0.copy_(torch.where(b.valid[0, :, None], carry.h0, self.h))
         pending = np.where(b.valid[0].cpu().numpy(), 0, -1)
@@ -306,6 +329,9 @@ class Trainer:
             try:
                 if k == 1 and self.recovery.fire("env"):
                     raise RuntimeError("injected env failure")
+                if mixed:
+                    # step can auto-reset, so label the observation before answering it.
+                    b.scenarios[k] = np.repeat(self.env.active_scenarios(), len(self.learner_actors))
                 out = self.env.step(self.logits_np)
             except Exception as exc:
                 raise EnvFailure(str(exc)) from exc
@@ -337,6 +363,9 @@ class Trainer:
         row = torch.as_tensor(pending[pending >= 0], device=dev)
         for key in (*fields, "reward"):
             getattr(carry, key)[0, col] = getattr(b, key)[row, col]
+        if mixed:
+            open_cols = cols[pending >= 0]
+            carry.scenarios[0, open_cols] = b.scenarios[pending[open_cols], open_cols]
         carry.valid[0, col] = True
         b.valid[row, col] = False
         first = torch.from_numpy(out.first[self.slots].astype(bool)).to(dev)
@@ -372,6 +401,11 @@ class Trainer:
     def on_episodes(self, out, seen_rows) -> None:
         for e in self.env.take_episodes():
             self.episodes += 1
+            if self.curriculum:
+                info = curriculum.episode_info(e, self.spec["tick_rate"])
+                self.curriculum.observe(info)
+                if self.cfg["log"]["summary_every"]:
+                    self.interval[e["scenario"]].append(info)
             period = self.spec["decision_every"]
             self.ticks -= (-e["elapsed_ticks"]) % period
             opponent = None
@@ -462,6 +496,11 @@ class Trainer:
         if not adv_all.numel():
             return dict.fromkeys(("policy_loss", "value_loss", "entropy", "approx_kl",
                                   "clip_frac", "explained_var", "epochs"), 0.)
+        if self.cfg["env"].get("scenarios"):
+            labels = b.scenarios[valid.cpu().numpy()].tolist()
+            scales = curriculum.return_scales(self.return_stats, labels, b.ret[valid].tolist())
+            adv_all = adv_all / adv_all.new_tensor(scales)
+            b.adv[valid] = adv_all
         adv_mean, adv_std = adv_all.mean(), adv_all.std(unbiased=False).clamp_min(1e-8)
         stats: dict[str, list[float]] = defaultdict(list)
         perm_gen = torch.Generator(device="cpu").manual_seed(self.iteration)
@@ -541,7 +580,7 @@ class Trainer:
     # -- checkpoints ---------------------------------------------------------
 
     def model_id(self) -> str:
-        return runs.model_id(self.run_id, self.iteration)
+        return runs.model_id(self.run_id, self.iteration, self.stage)
 
     def training_info(self) -> dict[str, Any]:
         return {
@@ -564,10 +603,13 @@ class Trainer:
             "temperature": self.temperature,
         }
 
-    def checkpoint(self, baseline=False) -> None:
+    def checkpoint(self, baseline=False, milestone=None) -> None:
         folder = self.run_dir / "checkpoints"
         folder.mkdir(parents=True, exist_ok=True)
         state = {
+            "curriculum": self.curriculum.state if self.curriculum else None,
+            "model_stage": self.stage,
+            "return_stats": self.return_stats,
             "metrics_size": (self.run_dir / "metrics.jsonl").stat().st_size,
             "cooldown": self.cooldown,
             "bad": self.bad,
@@ -592,6 +634,8 @@ class Trainer:
         path = folder / f"it{self.iteration:06d}.pt"
         with robust.atomic(path) as stream:
             torch.save(state, stream)
+        if milestone:
+            self.milestone(milestone, path)
         robust.copy(path, folder / "latest.pt")
         self.last_save = time.monotonic()
         self.saved_iteration = self.iteration
@@ -623,7 +667,7 @@ class Trainer:
 
     @guarded("snapshot")
     def snapshot(self):
-        self.league.snapshot(self.iteration, self.net)
+        self.league.snapshot(self.iteration, self.net, self.stage)
 
     @guarded("elo")
     def save_elo(self):
@@ -642,6 +686,7 @@ class Trainer:
         self.opt.load_state_dict(state["optimizer"])
         self.opt.zero_grad(set_to_none=True)
         self.restore_rng(state)
+        self.return_stats = state.get("return_stats", {})
         self.bad.clear()
         self.cooldown = self.cfg["ppo"]["rollback_cooldown"]
         now = time.time()
@@ -669,7 +714,7 @@ class Trainer:
                     tensor.zero_()
             try:
                 if failure is not None:
-                    self.env = ArenaEnv(dict(self.cfg["env"], seed=self.env_seed))
+                    self.env = self.make_env()
                 out = self.env.reset()
                 break
             except Exception as exc:
@@ -677,6 +722,121 @@ class Trainer:
         if self.opponent_actors:
             self.league.start(self.env, out, self.opponent_actors[0])
         return out
+
+    # -- curriculum ----------------------------------------------------------
+
+    def milestone(self, name, source=None):
+        folder = self.run_dir / "milestones"
+        folder.mkdir(exist_ok=True)
+        robust.copy(source or self.run_dir / "checkpoints/latest.pt", folder / f"{name}.pt")
+
+    def scenario_summary(self):
+        c = self.curriculum
+        rows = {}
+        for name in c.statuses:
+            stage = c.stages[name]
+            gate = stage.get("gate")
+            for scenario in stage["scenarios"]:
+                episodes = self.interval[scenario]
+                if scenario not in rows:
+                    row = rows[scenario] = curriculum.summary(scenario, episodes, [])
+                    if episodes:
+                        reward = row["reward"]
+                        if scenario in self.previous_rewards:
+                            row["change"] = reward - self.previous_rewards[scenario]
+                        self.previous_rewards[scenario] = reward
+                if gate and scenario in gate["scenarios"]:
+                    rows[scenario]["gates"].extend(curriculum.evaluate(gate, episodes)[1])
+        self.interval.clear()
+        return list(rows.values())
+
+    def step_curriculum(self):
+        c = self.curriculum
+        before = c.weights()
+        event = c.tick(c.poll(self.run_dir))
+        review_due = (self.progress.elapsed >= c.state["next_review"]
+                      or ("review", self.iteration) in self.recovery.pending)
+        if review_due and not self.stop:
+            self.review()
+            c.state["next_review"] = self.progress.elapsed + 60 * c.opts["review_minutes"]
+        if before != c.weights():
+            self.env.set_scenario_weights(c.weights())
+        self.progress.data.update(c.progress())
+        return event, review_due
+
+    @guarded("review")
+    def review(self):
+        c = self.curriculum
+        self.banner("review")
+        if self.recovery.fire("review"):
+            raise RuntimeError("injected review failure")
+        rows = []
+        training = self.net.training
+        try:
+            self.net.eval()
+            devices = [self.device] if self.device.type == "cuda" else []
+            with torch.random.fork_rng(devices=devices), torch.no_grad():
+                for name in c.statuses:
+                    gate = c.stages[name].get("gate")
+                    if not gate:
+                        continue
+                    count = c.opts["review_episodes"]
+                    episodes = self.review_stage(name, gate, count)
+                    if self.stop:
+                        return
+                    passed, metrics = curriculum.evaluate(gate, episodes, count)
+                    rows.append(dict(curriculum.summary(name, episodes, metrics), passed=passed))
+        except Exception:
+            self.review_envs.clear()
+            raise
+        finally:
+            self.net.train(training)
+        print(console.table(rows), flush=True)
+        self.recovery.emit("review", rows=rows)
+        c.reviewed(rows, self.iteration)
+
+    def review_stage(self, name, gate, count):
+        c = self.curriculum
+        if name not in self.review_envs:
+            mix = c.stages[name]["scenarios"]
+            scenarios = [dict(c.specs[s], id=s, weight=mix[s]) for s in gate["scenarios"]]
+            actors = [dict(a, temperature=1.) if a["policy"] == "external" else a
+                      for a in self.cfg["env"]["actors"]]
+            cfg = dict(self.cfg["env"], worlds=min(8, count), threads=2, actors=actors,
+                       seed=731001 + c.ids.index(name), scenarios=scenarios)
+            env = ArenaEnv(cfg)
+            out = env.reset()
+            skip = set()
+        else:
+            env, out, skip = self.review_envs[name]
+        # A fast world can have started another episode under the previous policy.
+        # Drop that partial episode and take a fixed quota per world to avoid length bias.
+        quota = [count // env.worlds + int(i < count % env.worlds) for i in range(env.worlds)]
+        episodes = []
+        h = torch.zeros(env.slots, HIDDEN_SIZE, device=self.device)
+        logits = np.zeros((env.slots, LOGITS_SIZE), np.float32)
+        while len(episodes) < count and not self.stop:
+            rows = np.flatnonzero(out.valid)
+            if len(rows):
+                idx = torch.as_tensor(rows, device=self.device)
+                h[torch.as_tensor(np.flatnonzero(out.first), device=self.device)] = 0
+                pred, _, hidden = self.net.step(torch.from_numpy(out.vision[rows]).to(self.device),
+                                                torch.from_numpy(out.state[rows]).to(self.device), h[idx])
+                h[idx] = hidden
+                logits[rows] = pred.float().cpu().numpy()
+            out = env.step(logits)
+            finished = set()
+            for e in env.take_episodes():
+                w = e["world"]
+                finished.add(w)
+                if w in skip:
+                    skip.remove(w)
+                elif quota[w]:
+                    episodes.append(curriculum.episode_info(e, self.spec["tick_rate"]))
+                    quota[w] -= 1
+        if not self.stop:
+            self.review_envs[name] = env, out, set(range(env.worlds)) - finished
+        return episodes
 
     # -- main loop -----------------------------------------------------------
 
@@ -692,7 +852,7 @@ class Trainer:
 
     def banner(self, reason, stage=None):
         console.banner(reason, self.run_id, self.iteration, self.progress.elapsed,
-                       self.progress.data["decisions_per_s"], stage)
+                       self.progress.data["decisions_per_s"], stage or (self.curriculum.focus if self.curriculum else None))
 
     def train(self) -> None:
         r, p = self.cfg["run"], self.cfg["ppo"]
@@ -711,6 +871,9 @@ class Trainer:
         }
         name = "run.json" if not (self.run_dir / "run.json").exists() else f"run-resume-it{self.iteration:06d}.json"
         robust.write_text(self.run_dir / name, json.dumps(info, indent=2) + "\n")
+        if self.curriculum:
+            self.progress.data.update(self.curriculum.progress())
+            self.progress.update(self.iteration)
         self.banner("resume" if self.resume else "start")
         print(
             f"{self.spec['sim_version']}, {self.env.worlds} worlds, {self.n} learner slots, "
@@ -745,6 +908,8 @@ class Trainer:
                 self.recovery.iteration = self.iteration + 1
                 if self.recovery.fire("crash"):
                     raise RuntimeError("injected crash")
+                if self.curriculum:
+                    self.stage = self.curriculum.focus
                 lr = p["lr"]
                 if p["anneal_lr"] and total:
                     lr *= 1 - self.iteration / total
@@ -781,13 +946,28 @@ class Trainer:
                 self.log(metrics, stats, self.decisions - d0, t1 - t0, t2 - t1)
                 due = (r["checkpoint_every"] and self.iteration % r["checkpoint_every"] == 0
                        or r["checkpoint_minutes"] and time.monotonic() - self.last_save >= 60 * r["checkpoint_minutes"])
-                if due or self.stop or self.iteration == total:
-                    self.checkpoint()
+                event, reviewed = self.step_curriculum() if self.curriculum else (None, False)
+                regular = due or self.stop or self.iteration == total
+                if regular or event or reviewed:
+                    self.checkpoint(baseline=not regular,
+                                    milestone=self.stage if event == "stage_passed" else None)
+                    if event:
+                        details = dict(stage=self.stage, focus=self.curriculum.focus)
+                        if event.startswith("control_"):
+                            details["control"] = self.curriculum.state["last_control"]
+                        else:
+                            gate = self.curriculum.stages[self.stage]["gate"]
+                            window = self.curriculum.state["windows"][self.stage]
+                            details.update(count=len(window), gates=curriculum.evaluate(gate, window)[1])
+                        self.recovery.emit(event, **details)
+                        self.banner(event)
                 if ("export", self.iteration) in self.recovery.pending:
                     self.export_model()
                 self.progress.update(self.iteration)
             if self.saved_iteration != self.iteration:
                 self.checkpoint()
+            if self.curriculum:
+                self.milestone("final")
             self.save_recordings()
             print("stopped" if self.stop else "done")
 
@@ -812,6 +992,8 @@ class Trainer:
             "decisions_per_s": decisions / (t_roll + t_upd),
             **stats,
         }
+        if self.curriculum:
+            row.update(stage=self.stage, blend=self.curriculum.blend)
         by_opp: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for e in eps:
             by_opp[e["opponent"]].append(e)
@@ -829,6 +1011,12 @@ class Trainer:
             for e in eps:
                 groups[e["scenario"]].append(e)
             row["by_scenario"] = {name: averages(items) for name, items in groups.items()}
+            if self.curriculum:
+                classic = by_opp.get("scripted:classic", [])
+                if classic:
+                    kills = sum(e["kills"] for e in classic)
+                    deaths = sum(e["deaths"] for e in classic)
+                    row["classic"] = dict(kills=kills, deaths=deaths, kd=kills / deaths if deaths else None)
             row["by_opponent"] = {
                 o: {"count": len(v), "kills": float(np.mean([e["kills"] for e in v])), "deaths": float(np.mean([e["deaths"] for e in v]))}
                 for o, v in by_opp.items()
@@ -836,12 +1024,16 @@ class Trainer:
         f.write(json.dumps(row) + "\n")
         f.flush()
         self.progress.data["decisions_per_s"] = row["decisions_per_s"]
-        self.console.log(row)
+        self.console.log(row, self.scenario_summary if self.curriculum else None)
 
 
 def main() -> None:
     from .cli import main as launch
 
+    # Gate tables print ✓/✗; a piped Windows console would otherwise use cp1252 and raise.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf8", errors="replace")
     launch(Trainer)
 
 

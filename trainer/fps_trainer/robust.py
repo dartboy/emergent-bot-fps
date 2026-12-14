@@ -78,7 +78,7 @@ def event(folder, iteration, kind, **details):
 def faults(value):
     pending = set()
     for item in value.split(",") if value else ():
-        m = re.fullmatch(r"(crash|nan|export|env)@it:([1-9][0-9]*)", item.strip())
+        m = re.fullmatch(r"(crash|nan|export|env|review)@it:([1-9][0-9]*)", item.strip())
         if not m:
             raise ValueError(f"invalid FPS_FAULT entry: {item}")
         pending.add((m[1], int(m[2])))

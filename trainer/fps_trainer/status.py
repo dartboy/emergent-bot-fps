@@ -130,6 +130,17 @@ def render(folder, event_count=5, log_count=15):
              f"Iteration {s['iteration']}  stage {s['stage'] or '-'}  {s['decisions_per_s']:.0f} dec/s",
              f"Elapsed {duration(s['elapsed_s'])}  remaining {', '.join(left) or 'unlimited'}",
              f"Checkpoint {s['last_checkpoint'] or '-'}"]
+    if s.get("stage"):
+        mode = "held" if s.get("hold") else "blend" if s.get("blend") else "focus"
+        lines.append(f"{mode}  stage age {s['stage_age']} iterations")
+        lines.append(" ".join(
+            f"{u['id']}={u['status']}" for u in s["unlocked_stages"]))
+        for g in s["gate_metrics"]:
+            op = "<=" if g["lower_is_better"] else ">="
+            lines.append(f"Gate ({s['gate_count']} episodes) {g['metric']} {g['value']} {op} {g['threshold']}")
+        if review := s.get("last_review"):
+            lines.append(f"Review it{review['iteration']}  " + " ".join(
+                f"{r['scenario']}={'pass' if r['passed'] else 'fail'}" for r in review["rows"]))
     if s["state"] == "running":
         if age > 300:
             lines.append("! stale status (>5 min), trainer may have died or stalled")

@@ -1,0 +1,122 @@
+[curriculum]
+name = "foundation"
+focus_share = 0.7
+review_minutes = 30
+review_episodes = 64
+regress_boost = 2.0
+blend_after_unlock = true
+
+[scenarios.visible]
+kind = "move_goal"
+params = { seconds = 15, room_size = 36, distance = [5, 15], bearing = [-35, 35], placement = "visible" }
+reward = { goal_reached = 1.0, goal_approach = 0.02 }
+
+[scenarios.search]
+kind = "move_goal"
+params = { seconds = 20, room_size = 36, distance = [5, 15], bearing = [-180, 180], cover_density = 0.08 }
+reward = { goal_reached = 1.0, goal_approach = 0.02 }
+
+[scenarios.hidden]
+kind = "navigate_goal"
+params = { seconds = 40, size_weights = [1, 1, 0], placement = "hidden", min_path = 8 }
+reward = { goal_reached = 1.0, goal_approach = 0.02, explore = 0.002 }
+
+[scenarios.survey]
+kind = "explore"
+params = { seconds = 20, size_weights = [1, 1, 0] }
+reward = { explore = 0.01 }
+
+[scenarios.static]
+kind = "dummy"
+params = { seconds = 6, kills = 1, motion = "static", room_size = 56, distance = [5, 25], bearing = [-180, 180] }
+reward = { damage_dealt = 0.01, kill = 1.0 }
+
+[scenarios.strafe]
+kind = "dummy"
+params = { seconds = 20, kills = 4, motion = "strafe", room_size = 56, distance = [5, 25] }
+reward = { damage_dealt = 0.01, kill = 1.0 }
+
+[scenarios.jump]
+kind = "dummy"
+params = { seconds = 20, kills = 4, motion = "jump", room_size = 56, distance = [5, 25] }
+reward = { damage_dealt = 0.01, kill = 1.0 }
+
+[scenarios.random]
+kind = "dummy"
+params = { seconds = 20, kills = 4, motion = "random", room_size = 56, distance = [5, 25] }
+reward = { damage_dealt = 0.01, kill = 1.0 }
+
+[scenarios.generated]
+kind = "dummy"
+params = { seconds = 20, kills = 4, motion = "strafe", map = "generated", room_size = 56, distance = [5, 25] }
+reward = { damage_dealt = 0.01, kill = 1.0 }
+
+[scenarios.passive]
+kind = "bot"
+params = { seconds = 30, preset = "passive", kills = 1 }
+
+[scenarios.weak]
+kind = "bot"
+params = { seconds = 30, preset = "weak", kills = 1 }
+
+[scenarios.match]
+kind = "match"
+
+[[stage]]
+id = "move"
+scenarios = { visible = 1 }
+gate = { metric = "success", min = 0.85, window = 512 }
+min_iters = 30
+max_iters = 300
+blend_weight = 0.5
+
+[[stage]]
+id = "move_search"
+scenarios = { search = 1 }
+gate = { metric = "success", min = 0.80, window = 512 }
+min_iters = 30
+max_iters = 300
+blend_weight = 0.5
+
+[[stage]]
+id = "navigate"
+scenarios = { hidden = 7, survey = 3 }
+min_iters = 30
+max_iters = 300
+blend_weight = 1
+[stage.gate]
+window = 512
+conditions = [
+  { metric = "success", min = 0.70 },
+  { metric = "time_to_goal", aggregation = "median", max = 25 },
+]
+
+[[stage]]
+id = "aim_static"
+scenarios = { static = 1 }
+gate = { metric = "success", min = 0.80, window = 512 }
+min_iters = 30
+max_iters = 300
+blend_weight = 1
+
+[[stage]]
+id = "track"
+scenarios = { strafe = 4, jump = 2, random = 2, generated = 2 }
+# Provisional until the Phase 6 rehearsal.
+gate = { scenarios = ["strafe"], metric = "kills_per_minute", min = 3, window = 256 }
+min_iters = 30
+max_iters = 300
+blend_weight = 1
+
+[[stage]]
+id = "engage_passive"
+scenarios = { passive = 3, weak = 1 }
+gate = { metric = "success", min = 0.70, window = 256 }
+min_iters = 30
+max_iters = 300
+blend_weight = 1
+
+[[stage]]
+id = "full_game"
+scenarios = { match = 1 }
+blend_weight = 3

@@ -442,3 +442,16 @@ Excludes initial world creation, Python, neural inference and PPO.
 | dummy | 11,656 |
 | bot | 3,118 |
 | match | 3,391 |
+
+## Trainer v4, Phase 5 (curriculum engine), 2026-12-14
+
+| Topic | Decision |
+| --- | --- |
+| Resolution (T3, T8) | Resolve the file beside the run config and embed the expanded plan in the checkpoint. Build all referenced scenarios before episode zero with the current weights. Match inherits game reward and scheduled shaping. Self-play rejects drills. |
+| Foundation (T6) | Use 30–300 focus iterations per drill pending Phase 6 calibration. Use 512 completions for the first four gates and 256 for tracking and engagement. One kill in a six-second static drill makes success the deadline metric. Navigation requires both success and median first-goal time, skipping missing times. |
+| Mixed drills (T8) | Mix room strafe, jump, random and generated strafe concurrently at 4:2:2:2. Gate on room strafe alone at a provisional mean of 3 kills/min per episode. Mix passive and weak at 3:1 with one kill in 30 seconds across both. Use the run's scripted opponent pool for full play. |
+| Progression (T7) | Split the non-focus share by blend weight and add contributions to shared scenarios. A pass wins a timeout tie. Double timed-out and regressed weights by default. Only a regression clears on a passing review. Blend on terminal unlock, keeping the terminal stage name for reporting. |
+| Review | Evaluate up to eight worlds per gated stage with separate fixed root seeds, per-world quotas and fresh GRU histories. Arena reset captures current observations, so reuse the seeded streams, discard partial episodes across reviews and restart the streams after process restart. Review the configured sample size independently of training windows. Schedule the next review from completion on the monotonic training clock. |
+| Control (T6) | One pending UUID in control.json. Checkpoint changes and acknowledgements at iteration boundaries. Temporary holds redirect focus without relocking stages. Age and samples accrue while held. Advance at the frontier records advanced without a pass or milestone. |
+| State and IDs (T10, T16) | Force a checkpoint at transitions, controls and reviews. Use the training stage for that update's model ID and save the next focus in the same checkpoint. All forks reset curriculum and return moments, even with inherited global counters, so changed stages or rewards cannot inherit stale statistics. |
+| PPO | Label decisions before step and carry labels with deferred rows. Merge finite raw return moments per scenario. Divide advantages by running population standard deviation (unit divisor for near-zero variance), then apply the existing global standardization. Leave critic targets, warm-up, anchor KL and observations unchanged. Numerical rollback restores return moments alongside optimizer state. |
