@@ -1,6 +1,6 @@
 # Arena v3: review of the Phase 0 and Phase 1 agent work
 
-Written 2026-12-13 by the orchestrator (Claude) after the parallel Codex run. It is meant as the starting brief for a fresh session that fixes the issues below and then does Phase 2 of `docs/plan-arena-v3.md`.
+Written 2026-12-13 by the orchestrator (Claude) after the parallel Codex run. It is meant as the starting brief for a fresh session that fixes the issues below and then does Phase 2 of `docs/archive/plan-arena-v3.md`.
 
 ## What was run
 
@@ -130,6 +130,6 @@ C's automated `client/tests/client-v3.mjs --fragger` passes (orchestrator rerun:
 
 1. Fix issues 2, 3 and 4 on `v3/a-mapgen`, and decide issue 1 (test plus encounter-rate policy).
 2. Fix issue 8 on `v3/b-scripted`, and issue 7 on `v3/d-env`.
-3. Then run Phase 2 as planned: merge A, B, D, C, F, E into `v3/base` (not the throwaway `v3/trial-merge`); bump `SIM_VERSION` to `sim-0.6.0`; regenerate fixtures and remove F's fixture-version branch (issue 9); fold in the `docs/decisions-v3-*.md` files; update `rebuild.md`; `uv sync`.
+3. Then run Phase 2 as planned: merge A, B, D, C, F, E into `v3/base` (not the throwaway `v3/trial-merge`); bump `SIM_VERSION` to `sim-0.6.0`; regenerate fixtures and remove F's fixture-version branch (issue 9); fold in the `docs/archive/decisions-v3-*.md` files; update `rebuild.md`; `uv sync`.
 4. Integration smokes: a league run with short matches (issue 6), the encounter survey on the training profile (issue 1), the BC → PPO start with a critic warm-up decision (issue 5), and the manual browser checklist above.
 5. Clean up: `git worktree remove C:\dev\fps-rust-v3\trial` and `git branch -D v3/trial-merge`, plus the smoke runs under `C:\dev\fps-rust-v3\e-league\trainer\runs\` (`epool-*`, `einit-*`, `eleague-*`) and `trainer\runs\smoke-20261213-202504` in the main checkout.

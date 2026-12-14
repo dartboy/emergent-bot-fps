@@ -1,6 +1,6 @@
 # Arena v3: fix-up and Phase 2 integration plan
 
-Written 2026-12-13. It addresses `docs/report-v3-silo-review.md` (called "the report" below) and replaces its "Suggested order". It covers Phase 2 of `docs/plan-arena-v3.md` ("the v3 plan"). The decisions below were agreed with the user in this session.
+Written 2026-12-13. It addresses `docs/archive/report-v3-silo-review.md` (called "the report" below) and replaces its "Suggested order". It covers Phase 2 of `docs/archive/plan-arena-v3.md` ("the v3 plan"). The decisions below were agreed with the user in this session.
 
 ## Decisions agreed
 
@@ -98,7 +98,7 @@ Each step ends with a commit on `v3/base`. Sim-affecting fixes (steps 2–4) all
 
 ### Step 8: Docs
 
-- Fold `docs/decisions-v3-*.md` into `DECISIONS.md`, along with the decisions above, the survey table, the Spawn-stream equivalence result and the reset cost.
+- Fold `docs/archive/decisions-v3-*.md` into `DECISIONS.md`, along with the decisions above, the survey table, the Spawn-stream equivalence result and the reset cost.
 - Update `rebuild.md`: Level (spawn candidates, validation, respawn rule), Policy contract stand-ins, Training environment (per-actor IDs, actor limit, match length), Recording contract (version rejection, compressed shards).
 - Add the process lessons from the report to the v3 plan's process notes: run dependent-crate tests, check stubs against every "uses stream X / field Y" sentence, and the sandbox limits.
 
@@ -111,6 +111,8 @@ Each step ends with a commit on `v3/base`. Sim-affecting fixes (steps 2–4) all
 - **BC → PPO:** a human recording over 20 s → `fps-extract` → short `fps-bc` → `train.py --init bc.pt --anchor bc.pt`, checking that the critic warm-up runs and the value loss drops.
 - Check one saved training episode in the viewer.
 - **Browser checklist (D11)**, in the built-in browser pane: Fragger iterations; normal limits, ties, rematch and practice across hide and resume; F5 takeover and lock; simulated failed upload and retry; a fresh auto-save to the end, with hashes and metadata; quota warning, ZIP export, Clear on selected sessions, migration from the single saved model. Results go in a short checklist table in DECISIONS. The user spot-checks F5 behaviour and feel.
+
+**Done 2026-12-14, except the browser checklist:** workspace tests, parity and the client build are green. A league smoke (8 worlds, 5 s matches, promoted from a BC-initialised pool run) moved `learner_elo` from 965 to 926, added snapshots every 3 iterations and played them as opponents (assignment IDs came back per actor). The BC → PPO path ran a 5-iteration critic warm-up (explained variance 0.16 → 0.51, `env_steps` held). A fresh training episode replayed in the viewer with all 600 ticks matching. In the browser, both Fragger iterations loaded and switched in one session. The rest of the D11 checklist (limits and ties, hide and resume, F5, failed upload and retry, auto-save, quota, ZIP, Clear, migration) needs the browser pane in view at full frame rate: it ran at 7 fps while hidden, so those checks are still open.
 
 ### Step 10: Cleanup
 
@@ -127,3 +129,5 @@ The user agreed to the proposals on 2026-12-13: warm-up iterations don't advance
 2. **Survey threshold.** "About 21/24 maps" is based on the gen_v2 baseline. If the training profile is naturally sparser (bigger maps), is a lower bar acceptable there, or does it set the match length on its own?
 3. **Elevated-sightline rule (issue 11).** The 80%-of-floor-samples rule is lenient. This plan leaves it alone until someone looks at maps. Should it be tuned in this pass, after a visual check in the viewer?
 4. **Elo anchors.** Scripted presets stay provisional at 1000 until calibrated. Calibration (an `eval.py` round robin) fits Phase 3 better than this pass.
+
+**Step 10 done 2026-12-14:** removed the seven worktrees (all silo branches are ancestors of `v3/base` and kept), deleted `v3/trial-merge` (only its own merge commits), and deleted the smoke runs.

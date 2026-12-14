@@ -93,7 +93,7 @@ source of truth for behaviour.
 
 ## Procedural maps, 2026-12-12 (`sim-0.3.0`, `gen_v1`)
 
-Agreed with the user (spec: `docs/procedural-map-plan.md`):
+Agreed with the user (spec: `docs/archive/procedural-map-plan.md`):
 
 | Topic | Decision |
 | --- | --- |
@@ -126,7 +126,7 @@ Implementer's calls:
 
 ## Bot perception, memory, actions and training program, 2026-12-13 (planned, not built)
 
-Agreed with the user; full write-up in `docs/bot-plan.md`, which supersedes the policy-input parts of `rebuild.md` ("External policy contract v1") and the open questions in `docs/handoff-bot-io.md`.
+Agreed with the user; full write-up in `docs/archive/bot-plan.md`, which supersedes the policy-input parts of `rebuild.md` ("External policy contract v1") and the open questions in `docs/archive/handoff-bot-io.md`.
 
 | Topic | Decision |
 | --- | --- |
@@ -145,7 +145,7 @@ Agreed with the user; full write-up in `docs/bot-plan.md`, which supersedes the 
 | Trainer hardware and Python | Headless CLI with a run config. Network on the RTX 5080 (CUDA 12.8+ PyTorch); sim and vision sensor stay on CPU threads for byte-identical observations, revisited only if measured throughput demands it. Python in a uv-managed `trainer/.venv` pinned to a PyTorch-supported version, with a lockfile. Cloud GPUs later, not built now. |
 | Build order | The plan's order: contracts, sensor v4, `sim::bot`, browser bot, then environment crate, trainer, episode viewer, ONNX in the browser. |
 
-## Bot contracts written, 2026-12-13 (step 1 of `docs/bot-plan.md`)
+## Bot contracts written, 2026-12-13 (step 1 of `docs/archive/bot-plan.md`)
 
 Contracts only; no code changed. `rebuild.md` now has "Observation format v4" (replacing v3) and "Policy contract v2" (replacing "External policy contract v1").
 
@@ -164,7 +164,7 @@ Implementer's calls, to revisit freely until a dataset exists:
 | Timing | A capture at tick t (t % 3 == 0) applies from t + 1 + reaction delay; exact in training and native tests, first tick at or after that in the browser. |
 | Versions | `OBSERVATION_FORMAT = 4`, `STATE_LAYOUT = 1`, `ACTION_LAYOUT = 1`, `POLICY_CONTRACT = 2`, `manifest_version = 1`. |
 
-## Sensor v4, sound and damage-origin events, 2026-12-13 (step 2 of `docs/bot-plan.md`)
+## Sensor v4, sound and damage-origin events, 2026-12-13 (step 2 of `docs/archive/bot-plan.md`)
 
 `sim-0.5.0`, observation format 4. Layout stays v2 (additive changes only).
 
@@ -178,7 +178,7 @@ Implementer's calls, to revisit freely until a dataset exists:
 | Fixtures | Hashes unchanged; the four native fixtures are regenerated (label `sim-0.5.0`) and now carry a `vision` block: FNV-1a 32 of the sensor bytes from actor 0 every third tick. `parity.mjs` compares them in WASM: 2,815 observations identical, 1,125 of them with presence spots, 1,272 ticks with ADS held. `browser_session_v1.json` is untouched (`sim-0.4.0`, warns, identical hashes). |
 | Measured | `replay bench` release, arena, 600 observations, two runs each on this PC: v3 (`177cb96`) 2.81–2.87 ms mean, v4 2.81 ms mean. Plane C and the zoom add no measurable cost. The earlier ~2 ms figure came from another measurement; on this PC one core gives about 350 observations/s. |
 
-## `sim::bot`, 2026-12-13 (step 3 of `docs/bot-plan.md`)
+## `sim::bot`, 2026-12-13 (step 3 of `docs/archive/bot-plan.md`)
 
 No simulation behaviour changed: still `sim-0.5.0`, and every earlier hash is identical.
 
@@ -193,7 +193,7 @@ No simulation behaviour changed: still `sim-0.5.0`, and every earlier hash is id
 | Fixture | `bots_v1.json`: map seed 2, scripted@0 vs scripted@0.5, 3600 ticks (13 kills), with sensor digests; identical in WASM. Running the bot code in WASM (features, sampling) is checked in step 4. |
 | Build | `[profile.dev.package.sim] opt-level = 2`, so bot matches run in tests quickly (bot tests 15 s; mapgen tests 25 s → 3 s). |
 
-## Bot in the browser, 2026-12-13 (step 4 of `docs/bot-plan.md`)
+## Bot in the browser, 2026-12-13 (step 4 of `docs/archive/bot-plan.md`)
 
 No simulation behaviour changed: still `sim-0.5.0`.
 
@@ -205,7 +205,7 @@ No simulation behaviour changed: still `sim-0.5.0`.
 | Checked | A 900-tick browser recording against the scripted bot verifies natively and in WASM with the bot re-run; `bots_v1.json` re-runs both bots in WASM over 3600 ticks. |
 | Cost | The browser sensor takes about 8 ms on the decision tick (one in three) and under 0.1 ms otherwise, so the 60 Hz loop holds. Running the sensor on a later tick or a worker is left for when it matters. |
 
-## Training environment, 2026-12-13 (step 5 of `docs/bot-plan.md`)
+## Training environment, 2026-12-13 (step 5 of `docs/archive/bot-plan.md`)
 
 No simulation behaviour changed: still `sim-0.5.0`; every hash and sensor digest is identical.
 
@@ -215,13 +215,13 @@ No simulation behaviour changed: still `sim-0.5.0`; every hash and sensor digest
 | Python | Feature `python` (PyO3 0.30, abi3, numpy 0.30) built by maturin as `arena_env._native`, with a numpy wrapper `arena_env.ArenaEnv` that allocates the buffers once; steps release the GIL. `trainer/` is a uv project on Python 3.12 that depends on it by path; uv rebuilds it when Rust sources change (`cache-keys`). |
 | Sampled actions | `action::sample` returns `Sampled` (move before the clamp, look bins, buttons); `decode` is `sample(..).command()`. `Bot::last_action`. Same draws, so nothing changed. |
 | Rewards and done | Rewards accumulate per actor and are delivered with its next valid observation or with `done`, so the trainer gets whole transitions across dead time. Episodes are matches; a world restarts at once. |
-| Free-for-all | Not built: worlds stay 1v1 until the generator has more spawns. The plan is in `docs/bot-plan.md`, Known gaps. |
+| Free-for-all | Not built: worlds stay 1v1 until the generator has more spawns. The plan is in `docs/archive/bot-plan.md`, Known gaps. |
 | Sensor speed | `World::ray_origin` / `raycast_from`: level boxes sorted nearest-first from the eye with bounding spheres; a box is skipped when its sphere misses the ray, and the loop stops once no box can be nearer than the best hit. Ties keep the lowest box index, so results are bit-identical (`tests/raycast.rs`; every fixture's sensor digests unchanged in WASM). A generated-map observation went from 7.8 ms to 2.1 ms; the browser's bot duel tick from 6.6 ms to 2.3 ms. |
 | Throughput | 96 worlds, 24 threads: about 2,800 learner decisions/s (140 bot-seconds/s), the same from Python. |
 | Exact floats | `serde_json` now has `float_roundtrip` (replay and arena-env). Without it, parsing jittered tuning values could be off by one bit and the replay diverged at tick 1. Browser recordings were unaffected (JavaScript parses exactly). |
 | Windows notes | uv needs `--system-certs` here (TLS is intercepted), and uv's managed Python must be installed from a normal terminal: the app's sandbox virtualises `%APPDATA%`. |
 
-## Trainer, 2026-12-13 (step 6 of `docs/bot-plan.md`)
+## Trainer, 2026-12-13 (step 6 of `docs/archive/bot-plan.md`)
 
 No simulation behaviour changed: still `sim-0.5.0`. `arena-env` gained two read-only things: episode summaries name each actor's policy (`policies`), and `spec` carries the state feature table and sensor constants for the manifest.
 
@@ -239,7 +239,7 @@ No simulation behaviour changed: still `sim-0.5.0`. `arena-env` gained two read-
 | Export | `ExportPolicy` writes the GRU out in plain ops (portable to ONNX Runtime Web) with batch-one shapes and opset 18; each export is checked against PyTorch with ONNX Runtime (max error under 1e-4) before its manifest is written. |
 | Resume | `--resume` restores model, optimizer and counters; the environment seed then depends on the resume iteration so episodes are not replayed. |
 
-## Episode viewer, 2026-12-13 (step 7 of `docs/bot-plan.md`)
+## Episode viewer, 2026-12-13 (step 7 of `docs/archive/bot-plan.md`)
 
 No simulation behaviour changed: still `sim-0.5.0`; parity fixtures identical.
 
@@ -252,7 +252,7 @@ No simulation behaviour changed: still `sim-0.5.0`; parity fixtures identical.
 | Locks | While viewing, tuning, map changes, recording, snapshots, respawn and self-damage are refused: each would change the world under the replay. The pointer is not captured; the mouse drives the panel and the camera. |
 | Opening | A hidden file input behind "Watch episode…" and drag-and-drop on the page. No dev-server endpoint for run folders: the file picker works the same for local runs and files copied back from a cloud GPU. |
 
-## Model bot in the browser, 2026-12-13 (step 8 of `docs/bot-plan.md`)
+## Model bot in the browser, 2026-12-13 (step 8 of `docs/archive/bot-plan.md`)
 
 No simulation behaviour changed: still `sim-0.5.0`; parity fixtures identical.
 

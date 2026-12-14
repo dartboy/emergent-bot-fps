@@ -1,5 +1,5 @@
 //! The bot: what it perceives and how its decisions become pawn inputs
-//! (rebuild.md, "Policy contract v2"; reasoning in docs/bot-plan.md).
+//! (rebuild.md, "Policy contract v2"; reasoning in docs/archive/bot-plan.md).
 //!
 //! Every policy source (scripted, random, or a model outside the sim) reads
 //! the same vision and state tensors and returns the same logits; this module

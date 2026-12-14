@@ -74,7 +74,7 @@ pub struct SlotOut<'a> {
 
 /// Floats of diagnostics per slot: the nearest opponent's chest relative to
 /// the actor's eye in its yaw frame (right, up, forward; metres) and 1 if
-/// that opponent is alive. Never a policy input (docs/bot-plan.md, "Memory").
+/// that opponent is alive. Never a policy input (docs/archive/bot-plan.md, "Memory").
 pub const DIAG_SIZE: usize = 4;
 
 /// splitmix64: derives independent episode seeds from the root seed.

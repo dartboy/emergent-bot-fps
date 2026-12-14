@@ -1,8 +1,8 @@
 # Handoff v3-F: human recordings to (observation, action) shards to BPTT behaviour cloning
 
-Read `docs/plan-arena-v3.md` first, especially contracts C3 and C5. Also read:
+Read `docs/archive/plan-arena-v3.md` first, especially contracts C3 and C5. Also read:
 - `rebuild.md`: "Recording contract for the offline trainer", "Observation format v4" and "Policy contract v2" (action layout)
-- `docs/bot-plan.md`, the imitation notes
+- `docs/archive/bot-plan.md`, the imitation notes
 - `DECISIONS.md` line 143, "RL from scratch first, imitation of human play later"; "later" is now
 
 Your branch is `v3/f-imitation`.
@@ -60,7 +60,7 @@ Recordings store only commands plus state hashes. The sim is deterministic, so r
    - Use AdamW with cosine LR, mixed precision on cuda, and early stopping on validation NLL.
    - Write the C5 checkpoint (`model` state_dict plus `bc` info: data manifest, epochs, val metrics) and optionally the ONNX export through `export.py`, which you may import.
 5. **Metrics:** validation NLL per head, look-bin top-1 and within-one-bin accuracy, fire precision and recall, and move cosine similarity.
-6. Write docs/decisions-v3-F.md including imitation run instructions for E to incorporate into trainer/README.md.
+6. Write docs/archive/decisions-v3-F.md including imitation run instructions for E to incorporate into trainer/README.md.
 
 ## Acceptance
 

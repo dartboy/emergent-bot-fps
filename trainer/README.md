@@ -1,6 +1,6 @@
 # Trainer
 
-The headless training program (docs/bot-plan.md, "The training program").
+The headless training program (docs/archive/bot-plan.md, "The training program").
 It drives the Rust environment `crates/arena-env` through its Python package
 `arena_env` and trains the bot's network with recurrent PPO on the GPU.
 The contract is in `rebuild.md`, "Training environment".
@@ -115,14 +115,14 @@ Run `uv run python -m tests.check_league` for the fake environment checks.
 Sample episodes are saved every `record.every` iterations and at each
 checkpoint. Each is a whole match recorded with every actor's applied inputs.
 Open one in the game: pause menu → Watch episode…, or drop the file on the
-page (`docs/browser.md`, "Watching episodes"). `cargo run --release -p replay
+page (`docs/archive/browser.md`, "Watching episodes"). `cargo run --release -p replay
 -- verify <file>` checks one natively.
 
 ## Playing against a model
 
 Each checkpoint exports `export/<model_id>/` with the ONNX file and its
 manifest. In the game: Settings → Opponent → Bot · trained model (ONNX) →
-Load model…, and pick both files (`docs/browser.md`, "Playing against a
+Load model…, and pick both files (`docs/archive/browser.md`, "Playing against a
 trained model").
 
 ## Other tools

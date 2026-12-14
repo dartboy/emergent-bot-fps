@@ -8,7 +8,7 @@
 //!
 //! The generator works on small piece descriptions (`Piece`) in the A half
 //! (z > 0), mirrors them with the map's symmetry, and only converts to `Obb`
-//! at the end. See `docs/procedural-map-plan.md`.
+//! at the end. See `docs/archive/procedural-map-plan.md`.
 
 use crate::level::{
     convex_radius, sensor_flags, GeneratorInfo, Level, Obb, Side, SpawnPoint, SurfaceKind, Symmetry,

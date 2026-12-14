@@ -4,14 +4,14 @@ Revised 2026-12-13 after a planning conversation with the user. The plan is to b
 
 | Silo | Handoff | Owns |
 | --- | --- | --- |
-| A: map generator v3 | `docs/handoff-v3-A-mapgen.md` | `crates/sim/src/mapgen*`, spawn and respawn code in `world.rs`, map-spec parsing in `crates/browser` |
-| B: scripted bot styles | `docs/handoff-v3-B-scripted.md` | `crates/sim/src/bot/*` |
-| C: client (opponents, auto-record, export) | `docs/handoff-v3-C-client.md` | `client/src/*`, `client/vite.config.ts` |
-| D: training env | `docs/handoff-v3-D-env.md` | `crates/arena-env/*` |
-| E: trainer (opponent pool, league, shaping schedule, anchor) | `docs/handoff-v3-E-league.md` | `trainer/fps_trainer/{train,config,export}.py`, new `league.py` and `eval.py`, `trainer/configs/*` |
-| F: human data to BPTT pretraining | `docs/handoff-v3-F-imitation.md` | `crates/replay/*`, new `trainer/fps_trainer/{dataset,bc}.py` |
+| A: map generator v3 | `docs/archive/handoff-v3-A-mapgen.md` | `crates/sim/src/mapgen*`, spawn and respawn code in `world.rs`, map-spec parsing in `crates/browser` |
+| B: scripted bot styles | `docs/archive/handoff-v3-B-scripted.md` | `crates/sim/src/bot/*` |
+| C: client (opponents, auto-record, export) | `docs/archive/handoff-v3-C-client.md` | `client/src/*`, `client/vite.config.ts` |
+| D: training env | `docs/archive/handoff-v3-D-env.md` | `crates/arena-env/*` |
+| E: trainer (opponent pool, league, shaping schedule, anchor) | `docs/archive/handoff-v3-E-league.md` | `trainer/fps_trainer/{train,config,export}.py`, new `league.py` and `eval.py`, `trainer/configs/*` |
+| F: human data to BPTT pretraining | `docs/archive/handoff-v3-F-imitation.md` | `crates/replay/*`, new `trainer/fps_trainer/{dataset,bc}.py` |
 
-`rebuild.md` (contracts) and `DECISIONS.md` (decision log) still govern. Every silo adds its own rows to `DECISIONS.md` **in a new file** `docs/decisions-v3-<silo>.md`. The integrator folds those files into `DECISIONS.md` at merge, so that file never conflicts.
+`rebuild.md` (contracts) and `DECISIONS.md` (decision log) still govern. Every silo adds its own rows to `DECISIONS.md` **in a new file** `docs/archive/decisions-v3-<silo>.md`. The integrator folds those files into `DECISIONS.md` at merge, so that file never conflicts.
 
 ---
 
@@ -177,7 +177,7 @@ commit WIP ─► contract stubs ─► fan out ─┬─ A mapgen v3 ───�
 
 ### Phase 1: silos A–F in parallel
 
-See the handoffs. **File ownership is exclusive.** If a silo needs a change in a file it does not own, it writes the request into its `docs/decisions-v3-<silo>.md` under "Requests to other silos" and codes against the contract.
+See the handoffs. **File ownership is exclusive.** If a silo needs a change in a file it does not own, it writes the request into its `docs/archive/decisions-v3-<silo>.md` under "Requests to other silos" and codes against the contract.
 
 Each silo's done criteria:
 - Run focused checks for changed code. Reserve integrated checks for Phase 2.
@@ -199,7 +199,7 @@ Merge order and why:
 After merging:
 - Bump `SIM_VERSION` to `sim-0.6.0`.
 - Regenerate `crates/replay` fixtures.
-- Fold the `docs/decisions-v3-*.md` files into `DECISIONS.md`.
+- Fold the `docs/archive/decisions-v3-*.md` files into `DECISIONS.md`.
 - Update `rebuild.md` (Level, Policy contract stand-ins, Training environment, Recording contract).
 - Keep verification lean. Run workspace tests and client build once at integration. Play a short Fragger match and replay one new auto-save. Extract it, run a short BC update and initialize PPO. Exercise one queued frozen opponent in a short league run with an early snapshot. Check a saved training episode in the viewer. Use a human recording over 20 seconds, single-file smoke mode and small overrides, no tournament or long benchmark gate.
 

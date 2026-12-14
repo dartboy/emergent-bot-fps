@@ -1,6 +1,6 @@
 # Handoff v3-C: client: preset opponents, map profile, auto-recording and export
 
-Read `docs/plan-arena-v3.md` first, especially contracts C1, C2 and C3, and `docs/browser.md`. Your branch is `v3/c-client`.
+Read `docs/archive/plan-arena-v3.md` first, especially contracts C1, C2 and C3, and `docs/archive/browser.md`. Your branch is `v3/c-client`.
 
 ## You own
 
@@ -37,7 +37,7 @@ Read `docs/plan-arena-v3.md` first, especially contracts C1, C2 and C3, and `doc
    - Fill in C3: `client_build` (inject the git sha with Vite `define` and fall back to `dev`), opponent policy, knobs and `model_id`, `map_profile`, outcome counters (kills and deaths from sim events), and `input_device`.
    - The dev server writes files as `recordings/<yyyy-mm-dd>/<time>_<safe-preset-slug>_<profile>.json`.
 5. **Viewer.** Accept `profile` in the episode and recording map spec. Show `meta` in the viewer's info panel.
-6. Update `docs/browser.md`, and write `docs/decisions-v3-C.md`.
+6. Update `docs/archive/browser.md`, and write `docs/archive/decisions-v3-C.md`.
 
 ## Acceptance
 

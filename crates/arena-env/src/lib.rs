@@ -1,4 +1,4 @@
-//! Headless, batched training environment (docs/bot-plan.md, "The training
+//! Headless, batched training environment (docs/archive/bot-plan.md, "The training
 //! program"; contract in rebuild.md, "Training environment").
 //!
 //! A [`VecEnv`] runs `worlds` independent 1v1 matches side by side on a

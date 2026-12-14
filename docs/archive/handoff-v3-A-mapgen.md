@@ -1,6 +1,6 @@
 # Handoff v3-A: map generator v3 (tall pieces, training profile, LOS-free spawns)
 
-Read `docs/plan-arena-v3.md` first, especially contracts C1 and C6 and the ownership matrix. Read `docs/procedural-map-plan.md` and the "Procedural maps" rows in `DECISIONS.md`. Your branch is `v3/a-mapgen`.
+Read `docs/archive/plan-arena-v3.md` first, especially contracts C1 and C6 and the ownership matrix. Read `docs/archive/procedural-map-plan.md` and the "Procedural maps" rows in `DECISIONS.md`. Your branch is `v3/a-mapgen`.
 
 ## You own
 
@@ -55,7 +55,7 @@ Do not touch `bot/`, `arena-env`, `client` or `replay`.
    - Respawn on generated maps: when the opponent is within 2 m horizontally of the last spawn, try its mirrored counterpart first if clear, distant and hidden. Otherwise sample hidden clear candidates at least 2 m away. If none, take the farthest clear point outside 2 m, then farthest clear overall. Never overlap a pawn. Resolve simultaneous respawns as a fresh pair. Use deterministic tie breaks.
    - The playground arena keeps its fixed spawns.
 7. **Browser.** The map spec JSON accepts `"profile"`. Don't change the client: silo C adds the menu.
-8. Write `docs/decisions-v3-A.md` and update `docs/procedural-map-plan.md` with the gen_v3 rules.
+8. Write `docs/archive/decisions-v3-A.md` and update `docs/archive/procedural-map-plan.md` with the gen_v3 rules.
 
 ## Acceptance
 

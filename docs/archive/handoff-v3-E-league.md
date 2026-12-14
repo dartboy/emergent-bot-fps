@@ -1,6 +1,6 @@
 # Handoff v3-E: trainer: scripted pool, shaping fade, init and anchor, PPO league with Elo
 
-Read `docs/plan-arena-v3.md` first, especially contracts C4 and C5, plus `trainer/README.md` and the Trainer rows in `DECISIONS.md`. Your branch is `v3/e-league`.
+Read `docs/archive/plan-arena-v3.md` first, especially contracts C4 and C5, plus `trainer/README.md` and the Trainer rows in `DECISIONS.md`. Your branch is `v3/e-league`.
 
 ## You own
 
@@ -54,7 +54,7 @@ Read `docs/plan-arena-v3.md` first, especially contracts C4 and C5, plus `traine
    - Outputs a win-rate matrix, an Elo table (Markdown and JSON), mean shots with no target per minute, and cells explored.
    - It also replaces the "watch it play" guesswork: save 2 episodes per pair for the viewer.
 7. Export is unchanged apart from manifest `training` info: pool, league and anchor provenance.
-8. Write `docs/decisions-v3-E.md`, and update `trainer/README.md` with F’s imitation notes and the run recipes from plan §3 Phase 3.
+8. Write `docs/archive/decisions-v3-E.md`, and update `trainer/README.md` with F’s imitation notes and the run recipes from plan §3 Phase 3.
 
 ## Acceptance
 

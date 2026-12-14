@@ -2,7 +2,7 @@
 
 **Build a local, single-player browser FPS.** Keep the player controller and arena deterministic, collect demonstrations for an external trainer, and run a neural opponent on the player's machine. This is the implementation plan for the rebuild and supersedes the two earlier bot plans.
 
-Multiplayer is deferred. Leave servers, sockets, packet formats, remote players, prediction and reconciliation outside this build. Training is a separate program in `trainer/` that drives a headless Rust environment through Python bindings; the game never trains. The plan is `docs/bot-plan.md`.
+Multiplayer is deferred. Leave servers, sockets, packet formats, remote players, prediction and reconciliation outside this build. Training is a separate program in `trainer/` that drives a headless Rust environment through Python bindings; the game never trains. The plan is `docs/archive/bot-plan.md`.
 
 ## Architecture at a glance
 
@@ -99,7 +99,7 @@ Export one downloadable archive per session. Give each file a schema version and
 
 ## Observation format v4
 
-v4 is the bot's vision. It adds a third plane with **opponent presence spots**, and the sensor **zooms with ADS**. Planes A and B, their bytes and their flags are unchanged from v3. The full reasoning is in `docs/bot-plan.md`.
+v4 is the bot's vision. It adds a third plane with **opponent presence spots**, and the sensor **zooms with ADS**. Planes A and B, their bytes and their flags are unchanged from v3. The full reasoning is in `docs/archive/bot-plan.md`.
 
 History: v3 set flag bit 7 (climbable) on cover boxes traversal may use (any `Cover` box without `no_mantle`; it marks candidates only). v2 put object-class bits in B.a (bit 0 = ammo pickup) and made pickups set the interactable flag. Sensor-only pickups never block shots or movement.
 
@@ -143,7 +143,7 @@ The Rust sensor writes all three planes into reusable byte storage. Copy the fin
 
 ## Policy contract v2
 
-Replaces the external policy contract v1. The same contract serves the browser (ONNX Runtime Web), the training environment and the scripted and random stand-in policies: every policy source reads the same vision and state tensors and returns the same logits, and Rust code in `sim::bot` builds the inputs and decodes the outputs for every target. The reasoning is in `docs/bot-plan.md`.
+Replaces the external policy contract v1. The same contract serves the browser (ONNX Runtime Web), the training environment and the scripted and random stand-in policies: every policy source reads the same vision and state tensors and returns the same logits, and Rust code in `sim::bot` builds the inputs and decodes the outputs for every target. The reasoning is in `docs/archive/bot-plan.md`.
 
 Version constants: `OBSERVATION_FORMAT = 4`, `STATE_LAYOUT = 1`, `ACTION_LAYOUT = 1`, `POLICY_CONTRACT = 2`.
 
@@ -429,7 +429,7 @@ A world is built from a `MapSpec` (`WorldConfig.map`): the playground or a gener
 - **Episode viewer** (`client/src/viewer.ts`): pause menu → Watch episode…, or drop a file on the page. Opens any `fps-recording-v1` file (a training episode or a game recording) and plays it by stepping the sim with the recorded commands (bots are not re-run). It refuses a file whose `sim_version` or map generator (`mapgen_version`, or the `level_id` prefix) differs from the game's, or whose rebuilt level id or actor count differs; the state hash is checked every tick and the panel shows the first tick that differs. Controls: play/pause, timeline seek (backwards rebuilds the world and fast-forwards), speed 0.25–16×, single ticks, cameras Chase (orbit by dragging, zoom with the wheel), Eyes (the actor's first-person view, viewmodel, HUD and bot vision panel) and Free (WASD, Q/E, Shift, drag to look), followed actor, name tags, live kills and deaths. Tuning, map, recording, snapshots and respawns are locked while it is open. The layout descriptor carries `mapgen_version` and `policy_contract` for these checks.
 - **Testing:** self-damage key (K).
 
-Controls and rebinding are listed in `docs/browser.md`.
+Controls and rebinding are listed in `docs/archive/browser.md`.
 
 ## Credits
 

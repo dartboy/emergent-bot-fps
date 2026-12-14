@@ -1,6 +1,6 @@
 # Handoff: dialing in the controls
 
-> Superseded for the next phase by `docs/handoff-bot-training.md`. Still accurate
+> Superseded for the next phase by `docs/archive/handoff-bot-training.md`. Still accurate
 > for the mouse-look pipeline and tuning workflow; key bindings are now
 > rebindable (Controls menu), so the fixed keys below are only the defaults.
 
@@ -91,7 +91,7 @@ Player settings (client-only, `client/src/settings.ts` plus `SETTING_SLIDERS` in
 ## Rules when changing things
 
 - **Determinism matters.** Tuning values are part of the state hash, and `set_tuning` changes are logged. Recordings store starting tuning.
-- **Changing defaults in `tuning.rs` or sim behaviour** is allowed; the code is the source of truth. Bump `SIM_VERSION` (`crates/sim/src/lib.rs`) when behaviour changes, regenerate the parity fixtures (`docs/handoff-bot-training.md`, "Rules when changing things"), update the game specification in `rebuild.md`, and run:
+- **Changing defaults in `tuning.rs` or sim behaviour** is allowed; the code is the source of truth. Bump `SIM_VERSION` (`crates/sim/src/lib.rs`) when behaviour changes, regenerate the parity fixtures (`docs/archive/handoff-bot-training.md`, "Rules when changing things"), update the game specification in `rebuild.md`, and run:
 
   ```powershell
   npm --prefix client run parity
@@ -109,7 +109,7 @@ Player settings (client-only, `client/src/settings.ts` plus `SETTING_SLIDERS` in
   ```
 
 - Commit on `master` (the repo's only branch), with the attribution line the session gives you.
-- Docs to keep current: `docs/browser.md` (controls, live adjust, mouse notes).
+- Docs to keep current: `docs/archive/browser.md` (controls, live adjust, mouse notes).
 
 ## Suggested workflow with the user
 

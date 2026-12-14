@@ -54,7 +54,7 @@ character body). It is compiled to wasm through `crates/browser`
 gen-fixture). The long-term goal (`rebuild.md`) is to record human
 demonstrations and train a neural opponent. **No bot pawn exists yet**
 (`rebuild.md:207`); only the vision sensor (`crates/sim/src/vision.rs`).
-See `docs/handoff-controls-tuning.md` for running the game and tooling.
+See `docs/archive/handoff-controls-tuning.md` for running the game and tooling.
 
 ## What we are building
 

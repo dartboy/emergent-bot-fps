@@ -7,7 +7,7 @@ step 1 of the build order.
 
 This document replaces the bot I/O proposals in `rebuild.md` ("Observation
 format v3" as policy input, "External policy contract v1") and the open
-questions in `docs/handoff-bot-io.md`. When it is built, the contracts move
+questions in `docs/archive/handoff-bot-io.md`. When it is built, the contracts move
 into `rebuild.md`, and `DECISIONS.md` records what changed.
 
 ## The goal
@@ -416,7 +416,7 @@ scope for now.
    in a worker; in a production build 119 of 119 decisions arrived in time.
    Recordings against it replay natively and in the viewer.
 
-Steps 1–4 are the bot I/O phase from `docs/handoff-bot-io.md`. Steps 5–8 are
+Steps 1–4 are the bot I/O phase from `docs/archive/handoff-bot-io.md`. Steps 5–8 are
 the training program. Imitation learning comes after step 8: the human
 recording pipeline, the archive reader and behaviour cloning in the trainer.
 

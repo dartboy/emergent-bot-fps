@@ -7,7 +7,7 @@ observation format v3, layout v2).
 
 Read first:
 
-- `docs/handoff-bot-training.md`: the overall bot plan and the rules for
+- `docs/archive/handoff-bot-training.md`: the overall bot plan and the rules for
   changing things. Two parts of it are stale: generated maps and the
   opponent slot now exist (below), and so does traversal.
 - `rebuild.md`: "External policy contract v1", "Observation format v3",
@@ -153,7 +153,7 @@ the policy interface or bot spawning beyond actor 1's controller spec.
     checkpoints, if kept in the world) goes into `World::state_hash` and
     snapshots.
 - **Version bumps:** a change to sim behaviour means `SIM_VERSION` plus the
-  fixture regeneration in `docs/handoff-bot-training.md`. Re-record
+  fixture regeneration in `docs/archive/handoff-bot-training.md`. Re-record
   `browser_session_v1.json` in the browser; `__game.toggleRecord()` and
   synthetic `KeyboardEvent`s with `code` work from the browser pane.
 - **Contract versions:** a new sensor byte meaning bumps
@@ -181,5 +181,5 @@ the policy interface or bot spawning beyond actor 1's controller spec.
   ```
 
 - **Git:** commit on `master` (`main` does not exist locally; there is no
-  remote). `docs/handoff-movement.md` and the root `package-lock.json` are
+  remote). `docs/archive/handoff-movement.md` and the root `package-lock.json` are
   the user's untracked files. Leave them alone.

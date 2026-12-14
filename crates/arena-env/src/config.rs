@@ -115,7 +115,7 @@ impl Default for JitterConfig {
     }
 }
 
-/// "Small gameplay feel" values (docs/bot-plan.md, "How tuning changes
+/// "Small gameplay feel" values (docs/archive/bot-plan.md, "How tuning changes
 /// affect a trained bot"). Values that change what an input means
 /// (`max_turn_rate`, heights, `traversal_hold_time`) are deliberately absent.
 pub fn feel_params() -> Vec<String> {
@@ -167,7 +167,7 @@ pub struct RewardWeights {
 }
 
 impl RewardWeights {
-    /// "fragger": +1 per kill, a little per damage dealt (docs/bot-plan.md).
+    /// "fragger": +1 per kill, a little per damage dealt (docs/archive/bot-plan.md).
     pub fn fragger() -> RewardWeights {
         RewardWeights {
             kill: 1.0,
@@ -236,7 +236,7 @@ impl EnvConfig {
         }
         if self.actors.len() != 2 {
             return Err(format!(
-                "env config: {} actors, but worlds hold exactly 2 today (free-for-all needs more spawns; docs/bot-plan.md)",
+                "env config: {} actors, but worlds hold exactly 2 today (free-for-all needs more spawns; docs/archive/bot-plan.md)",
                 self.actors.len()
             ));
         }

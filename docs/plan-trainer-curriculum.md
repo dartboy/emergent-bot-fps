@@ -17,7 +17,7 @@ Written 2026-12-14 with the user. Phases are run one at a time on `v3/base` (lat
 
 | # | Topic | Decision |
 | --- | --- | --- |
-| T1 | Order | Finish `docs/plan-v3-fixup.md` steps 2–10 first (Phase 0). Then archive old docs. |
+| T1 | Order | Finish `docs/archive/plan-v3-fixup.md` steps 2–10 first (Phase 0). Then archive old docs. |
 | T2 | Docs hygiene | After Phase 0, `docs/` holds only useful context for future agents and the open plans. Everything else moves to `docs/archive/`. |
 | T3 | Curriculum rewards | **Stage-only task rewards** are allowed (goal reached, dummy damage, stronger explore bonus). The full-gameplay stage and everything forked from it (self-play, experiments) use only the game reward plus the approved annealed shaping (explore, no-target-shot). Task rewards never carry into self-play. |
 | T4 | Env scope | **New scenario modes in arena-env/sim** (Rust), with a sim version bump. |
@@ -43,10 +43,12 @@ Written 2026-12-14 with the user. Phases are run one at a time on `v3/base` (lat
 ## Phase 0: Finish fix-up, commit pending work, archive docs
 
 1. Commit the uncommitted ONNX hardening in `trainer/fps_trainer/export.py` (relative tolerance) and `train.py` (export failure no longer ends the run) as its own commit.
-2. Carry out `docs/plan-v3-fixup.md` **steps 2–10 as written**: respawn, encounter survey and match length, scripted bots, arena-env, version bump and fixtures, trainer critic warm-up, packaging and shards, docs, integration smokes, cleanup. That plan's own decisions and stop conditions apply. Note in its "Done" lines as you go.
-3. **Docs cleanup (T2).** Create `docs/archive/` and `git mv` every file in `docs/` into it except this plan. Then `grep -rn "docs/" --include=*.rs --include=*.py --include=*.md --include=*.toml --include=*.mjs --include=*.ts .` (excluding `target/`, `node_modules/`, `docs/archive/`) and fix every reference so it points at `docs/archive/...`. Examples: `trainer/README.md` → `docs/browser.md`, code comments → `docs/bot-plan.md`. Root files (`DECISIONS.md`, `rebuild.md`) stay where they are. If a moved doc is clearly still live reference material for agents (for example the browser guide), list it in the commit message so the user can decide whether to bring it back. Don't bring it back unasked.
+2. Carry out `docs/archive/plan-v3-fixup.md` **steps 2–10 as written**: respawn, encounter survey and match length, scripted bots, arena-env, version bump and fixtures, trainer critic warm-up, packaging and shards, docs, integration smokes, cleanup. That plan's own decisions and stop conditions apply. Note in its "Done" lines as you go.
+3. **Docs cleanup (T2).** Create `docs/archive/` and `git mv` every file in `docs/` into it except this plan. Then `grep -rn "docs/" --include=*.rs --include=*.py --include=*.md --include=*.toml --include=*.mjs --include=*.ts .` (excluding `target/`, `node_modules/`, `docs/archive/`) and fix every reference so it points at `docs/archive/...`. Examples: `trainer/README.md` → `docs/archive/browser.md`, code comments → `docs/archive/bot-plan.md`. Root files (`DECISIONS.md`, `rebuild.md`) stay where they are. If a moved doc is clearly still live reference material for agents (for example the browser guide), list it in the commit message so the user can decide whether to bring it back. Don't bring it back unasked.
 
 **Done when:** the fix-up plan is fully done, `cargo test --workspace --release` and `node tests/parity.mjs` are green, `docs/` contains only `archive/` and this plan, and no references are broken.
+
+**Done 2026-12-14**, with one item open: the D11 browser checklist (in-match limits, hide/resume, F5, upload retry, auto-save, quota, ZIP, Clear, migration) still needs a pass with the browser pane in view; model switching and episode viewing passed. See the Step 9 note in `docs/archive/plan-v3-fixup.md`. Moved docs that agents may still want as reference: `archive/browser.md` (browser client guide) and `archive/bot-plan.md` (bot I/O contract, cited by code comments).
 
 ---
 

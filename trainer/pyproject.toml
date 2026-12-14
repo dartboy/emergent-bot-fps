@@ -1,4 +1,4 @@
-# The training program (docs/bot-plan.md, "The training program"): a separate,
+# The training program (docs/archive/bot-plan.md, "The training program"): a separate,
 # headless Python process that drives the Rust environment (crates/arena-env)
 # and trains the network on the GPU with PyTorch.
 #

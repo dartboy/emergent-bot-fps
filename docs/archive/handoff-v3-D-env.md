@@ -1,6 +1,6 @@
 # Handoff v3-D: arena-env: training profile, scripted pool plumbing, shaping terms, match stats
 
-Read `docs/plan-arena-v3.md` first, especially contracts C1, C2 and C4, `rebuild.md` "Training environment", and the arena-env rows in `DECISIONS.md`. Your branch is `v3/d-env`.
+Read `docs/archive/plan-arena-v3.md` first, especially contracts C1, C2 and C4, `rebuild.md` "Training environment", and the arena-env rows in `DECISIONS.md`. Your branch is `v3/d-env`.
 
 ## You own
 
@@ -32,7 +32,7 @@ Read `docs/plan-arena-v3.md` first, especially contracts C1, C2 and C4, `rebuild
 4. **Match control.** Add a `kill_limit` (0 = off): the episode ends when an actor reaches it. Use 5 kills / 60 simulated seconds in v3 training configs. Stop after processing all events on the terminal tick. No wall-clock pacing. Report actual elapsed ticks. Add `"winner"` to the episode stats: the actor with the most kills, or -1 on a tie.
 5. **Stats.** Per actor and per episode: kills, deaths, damage dealt, shots, `no_target_shots`, `cells_explored`, time with the opponent visible, policy name and knobs. The trainer turns these into TensorBoard scalars and Elo.
 6. **Frozen and external slots.** Confirm that `actors: [external, external]` works: both slots return observations and accept actions. Document how the trainer tells which slot is learning. It's a trainer concern: the env treats both alike.
-7. Update the Python type stubs and README, and write `docs/decisions-v3-D.md`.
+7. Update the Python type stubs and README, and write `docs/archive/decisions-v3-D.md`.
 
 ## Acceptance
 

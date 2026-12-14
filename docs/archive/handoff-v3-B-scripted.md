@@ -1,6 +1,6 @@
 # Handoff v3-B: one scripted brain with knobs and six presets
 
-Read `docs/plan-arena-v3.md` first, especially contract C2, and `rebuild.md` "Policy contract v2", which covers stand-in policies. Your branch is `v3/b-scripted`.
+Read `docs/archive/plan-arena-v3.md` first, especially contract C2, and `rebuild.md` "Policy contract v2", which covers stand-in policies. Your branch is `v3/b-scripted`.
 
 ## You own
 
@@ -72,7 +72,7 @@ Presets. Tune the values, but keep the character:
 1. Implement C2 exactly: names, `ALL`, `label`, `knobs`, `jitter` (clamped to range), `with_overrides`, `Bot::set_scripted_knobs`, and `PolicySource::Scripted(preset)` name round-trips. `"scripted"` aliases `"scripted:classic"`.
 2. Add `ScriptedBrain` and the presets above.
 3. Add `bot_set_knobs(actor, json)` to the browser crate. Reuse `parse_flat_json`.
-4. Update `rebuild.md` notes in your decisions file only, `docs/decisions-v3-B.md`. The integrator edits `rebuild.md`.
+4. Update `rebuild.md` notes in your decisions file only, `docs/archive/decisions-v3-B.md`. The integrator edits `rebuild.md`.
 
 ## Acceptance
 

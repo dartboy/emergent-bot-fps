@@ -3,7 +3,7 @@
 Context for the next agent, who will extend player movement. Written 2026-12-13
 on `master` at `6b0a34f`, after procedural maps landed (`sim-0.3.0`,
 `gen_v1`). For running the game, the in-game tools and the tuning workflow,
-read `docs/handoff-controls-tuning.md` first. Its "Running it" and "Rules"
+read `docs/archive/handoff-controls-tuning.md` first. Its "Running it" and "Rules"
 sections still apply.
 
 ## State of the project
@@ -20,7 +20,7 @@ sections still apply.
   - On generated maps, actor 1 is a scripted Strafe dummy standing in for the
     future bot.
 - **Not built yet:** the bot (a neural opponent trained on recorded
-  demonstrations, see `rebuild.md` and `docs/handoff-bot-training.md`).
+  demonstrations, see `rebuild.md` and `docs/archive/handoff-bot-training.md`).
 
 ## Where movement lives
 
