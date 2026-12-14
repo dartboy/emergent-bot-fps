@@ -131,9 +131,18 @@ impl ScriptedBrain {
         self.m = Memory::default();
         self.search.reset();
     }
+    /// A Tag round ended while this bot lives: forget tags and modes, keep
+    /// the search memory (the bot has not moved).
+    pub fn reset_round(&mut self) {
+        self.m = Memory::default();
+    }
     #[cfg(test)]
     pub fn search_position(&self) -> [f64; 2] {
         self.search.position()
+    }
+    /// Tags so far this round (Tag mode).
+    pub fn tags(&self) -> u32 {
+        self.m.tags
     }
     pub fn hunter(&self) -> bool {
         self.m.hunter

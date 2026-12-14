@@ -306,8 +306,11 @@ impl Arena {
                 );
                 if let Some(mut knobs) = spec.scripted().expect("validated") {
                     if spec.jitter > 0.0 {
+                        let sim::bot::PolicySource::Scripted(preset) = policy else {
+                            unreachable!("scripted knobs need a scripted policy")
+                        };
                         let mut rng = sim::rng::Rng::from_state(self.episode_seed(10 + a as u64));
-                        knobs = knobs.jitter(&mut rng, spec.jitter);
+                        knobs = knobs.jitter(preset, &mut rng, spec.jitter);
                     }
                     bot.set_scripted_knobs(knobs);
                 }

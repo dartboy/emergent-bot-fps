@@ -72,6 +72,71 @@ impl ScriptedPreset {
     }
 }
 
+/// Jitter ranges every fighting preset shares (DECISIONS, "Scripted
+/// jitter"): each contains classic's value, so a jittered classic can gain
+/// hesitation, bursts, noise and movement flourishes.
+const COMMON_RANGES: &[(&str, f64, f64)] = &[
+    ("fire_delay_min_ms", 0.0, 250.0),
+    ("fire_delay_max_ms", 0.0, 600.0),
+    ("burst_ms", 0.0, 400.0),
+    ("burst_pause_ms", 0.0, 400.0),
+    ("aim_gain", 0.7, 1.2),
+    ("aim_noise_deg", 0.0, 1.0),
+    ("ads_chance", 0.3, 1.0),
+    ("move_jump_rate", 0.0, 0.1),
+    ("move_slide_rate", 0.0, 0.1),
+    ("strafe_while_firing", 0.0, 0.5),
+];
+
+impl ScriptedPreset {
+    /// Per-knob jitter ranges: the common ones, replaced or extended by the
+    /// preset's own. Each range contains the preset's value.
+    pub fn jitter_ranges(self) -> Vec<(&'static str, f64, f64)> {
+        let own: &[(&str, f64, f64)] = match self {
+            Self::Classic => &[],
+            Self::Hesitant => &[
+                ("fire_delay_min_ms", 200.0, 500.0),
+                ("fire_delay_max_ms", 500.0, 1100.0),
+                ("burst_ms", 150.0, 400.0),
+                ("burst_pause_ms", 200.0, 600.0),
+            ],
+            Self::Overcorrector => &[
+                ("aim_gain", 0.4, 0.7),
+                ("aim_lead", -0.9, -0.4),
+                ("overshoot", 0.9, 1.6),
+                ("aim_noise_deg", 0.2, 0.8),
+            ],
+            Self::Tagger => &[
+                ("flee_ms", 1200.0, 2600.0),
+                ("move_jump_rate", 0.03, 0.12),
+                ("move_slide_rate", 0.06, 0.2),
+            ],
+            Self::Camper => &[
+                ("hold_relocate_ms", 5000.0, 12000.0),
+                ("hold_scan_deg", 40.0, 100.0),
+            ],
+            Self::Parkour => &[
+                ("aim_gain", 0.6, 0.9),
+                ("aim_lead", -0.4, -0.1),
+                ("fire_delay_min_ms", 50.0, 200.0),
+                ("fire_delay_max_ms", 150.0, 400.0),
+                ("ads_chance", 0.0, 0.4),
+                ("move_jump_rate", 0.1, 0.25),
+                ("move_slide_rate", 0.15, 0.3),
+                ("move_traverse_bias", 0.6, 1.0),
+                ("strafe_while_firing", 0.5, 1.0),
+            ],
+        };
+        let mut ranges: Vec<_> = COMMON_RANGES
+            .iter()
+            .filter(|c| own.iter().all(|o| o.0 != c.0))
+            .copied()
+            .collect();
+        ranges.extend_from_slice(own);
+        ranges
+    }
+}
+
 pub(super) const TAG: u32 = 1;
 pub(super) const HOLD: u32 = 2;
 
@@ -121,16 +186,30 @@ macro_rules! knobs {
                 Ok(k)
             }
 
-            pub fn jitter(&self, rng: &mut Rng, amount: f64) -> Self {
+            /// Jitter for `preset` at `amount` in [0, 1]: a knob with a
+            /// preset range moves from its value toward a uniform draw from
+            /// the range (the whole range at amount 1); any other nonzero
+            /// knob is scaled by a factor in `1 ± amount`. Mode and the
+            /// five-tag threshold stay fixed.
+            pub fn jitter(&self, preset: ScriptedPreset, rng: &mut Rng, amount: f64) -> Self {
                 let mut k = *self;
                 if !amount.is_finite() || amount <= 0.0 {
                     return k;
                 }
+                let amount = amount.min(1.0);
+                let ranges = preset.jitter_ranges();
                 $(
+                    let name = stringify!($key);
                     let v = f64::from(k.$key);
-                    if v != 0.0 && !matches!(stringify!($key), "engage_mode" | "tags_to_hunt") {
-                        let factor = 1.0 + amount * rng.randf_range(-1.0, 1.0);
-                        let x = (v * factor).clamp($lo, $hi);
+                    let x = if let Some(&(_, lo, hi)) = ranges.iter().find(|r| r.0 == name) {
+                        Some(v + amount * (rng.randf_range(lo, hi) - v))
+                    } else if v != 0.0 && !matches!(name, "engage_mode" | "tags_to_hunt") {
+                        Some(v * (1.0 + amount * rng.randf_range(-1.0, 1.0)))
+                    } else {
+                        None
+                    };
+                    if let Some(x) = x {
+                        let x = x.clamp($lo, $hi);
                         k.$key = if stringify!($ty) == "u32" { x.round() } else { x } as $ty;
                     }
                 )*

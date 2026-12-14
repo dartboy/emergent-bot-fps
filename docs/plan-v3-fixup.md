@@ -66,6 +66,8 @@ Each step ends with a commit on `v3/base`. Sim-affecting fixes (steps 2–4) all
 - **`bot_set_knobs` parser.** Replace the split-on-comma cross-check with a small strict parser for flat JSON objects (string keys, number values, rejects anything else).
 - **Tagger evidence.** Add a test, or a survey line, counting tags per match for Tagger vs classic on gen_v3 standard maps. Record whether five tags happen in natural play. This only reports and doesn't block.
 
+**Done 2026-12-14:** In Tag mode a death now calls `ScriptedBrain::reset_round` (tags and modes; the search memory stays) and clears fire from pending and held decisions. Senses, hearing and the previous observation stay; the bot's own respawn still resets everything. Test `tag_round_end_keeps_senses` uses the playground dummies. Jitter uses `ScriptedPreset::jitter_ranges()` (common ranges plus per-preset ranges, each containing the preset value); `decisions-v3-B.md` is updated. `bot_set_knobs` uses a strict flat-object parser (`parse_knob_object`) with accept and reject tests. **Tagger evidence** (`tagger_tags_in_natural_play`, 48 matches of 60 s on standard maps against classic): mean 1.67 tags, median 2, max 4. Five tags (hunting) never happened, because classic kills the tagger and each death ends the round. This is reported only.
+
 ### Step 5: arena-env (issue 7, D9, issue 11)
 
 - Store `assignment_id` per actor slot in `Arena::queue`. Make `reward_tick` sized from the actor count, or assert it is two.

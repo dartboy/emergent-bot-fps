@@ -10,7 +10,10 @@ use sim::bot::LOGITS_SIZE;
 use std::time::Instant;
 
 fn main() {
-    let a: Vec<u64> = std::env::args().skip(1).map(|s| s.parse().unwrap()).collect();
+    let a: Vec<u64> = std::env::args()
+        .skip(1)
+        .map(|s| s.parse().unwrap())
+        .collect();
     let worlds = *a.first().unwrap_or(&48);
     let threads = *a.get(1).unwrap_or(&0);
     let steps = *a.get(2).unwrap_or(&300);
@@ -37,7 +40,11 @@ fn main() {
         }
         decisions += out.valid.iter().map(|&v| v as u64).sum::<u64>();
         env.step(&logits, out.outputs());
-        obs += env.arenas().iter().map(|a| a.world().pawns().iter().filter(|p| !p.dead).count() as u64).sum::<u64>();
+        obs += env
+            .arenas()
+            .iter()
+            .map(|a| a.world().pawns().iter().filter(|p| !p.dead).count() as u64)
+            .sum::<u64>();
     }
     let dt = t0.elapsed().as_secs_f64();
     println!(

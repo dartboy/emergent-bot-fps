@@ -6,9 +6,9 @@
 //! Views must be recreated whenever `memory.buffer` changes (memory growth).
 
 use sim::assist::AimAssist;
+use sim::bot::{Bot, BotConfig, PolicySource};
 use sim::level::SurfaceKind;
 use sim::vision::VisionSensor;
-use sim::bot::{Bot, BotConfig, PolicySource};
 use sim::{EventKind, MapSpec, Snapshot, World, WorldConfig, INPUT_FLOATS};
 use wasm_bindgen::prelude::*;
 
@@ -144,6 +144,100 @@ fn parse_policy(s: &str) -> Result<PolicySource, JsError> {
 }
 
 /// Parse `{"a": 1.5, "b": 2}` (no nesting, no escapes in keys).
+/// Strict parser for a flat JSON object of numbers: `{"name": 1.5, ...}`.
+/// Keys are plain strings (no escapes), values JSON numbers; anything else
+/// (nesting, strings, booleans, null, trailing commas) is an error.
+fn parse_knob_object(s: &str) -> Result<Vec<(String, f64)>, String> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let ws = |i: &mut usize| {
+        while *i < b.len() && b[*i].is_ascii_whitespace() {
+            *i += 1;
+        }
+    };
+    let expect = |i: &mut usize, c: u8| -> Result<(), String> {
+        ws(i);
+        if b.get(*i) == Some(&c) {
+            *i += 1;
+            Ok(())
+        } else {
+            Err(format!("expected '{}' at byte {}", c as char, *i))
+        }
+    };
+    expect(&mut i, b'{')?;
+    let mut out = Vec::new();
+    ws(&mut i);
+    if b.get(i) == Some(&b'}') {
+        i += 1;
+    } else {
+        loop {
+            expect(&mut i, b'"')?;
+            let start = i;
+            while i < b.len() && b[i] != b'"' {
+                if b[i] == b'\\' || b[i] < 0x20 {
+                    return Err(format!("unsupported character in key at byte {i}"));
+                }
+                i += 1;
+            }
+            let key = std::str::from_utf8(&b[start..i])
+                .map_err(|e| e.to_string())?
+                .to_string();
+            expect(&mut i, b'"')?;
+            expect(&mut i, b':')?;
+            ws(&mut i);
+            let start = i;
+            if b.get(i) == Some(&b'-') {
+                i += 1;
+            }
+            let digits = |i: &mut usize| {
+                let s = *i;
+                while *i < b.len() && b[*i].is_ascii_digit() {
+                    *i += 1;
+                }
+                *i > s
+            };
+            let int_start = i;
+            if !digits(&mut i) || (b[int_start] == b'0' && i - int_start > 1) {
+                return Err(format!("expected a number for {key:?}"));
+            }
+            if b.get(i) == Some(&b'.') {
+                i += 1;
+                if !digits(&mut i) {
+                    return Err(format!("bad fraction for {key:?}"));
+                }
+            }
+            if matches!(b.get(i), Some(b'e' | b'E')) {
+                i += 1;
+                if matches!(b.get(i), Some(b'+' | b'-')) {
+                    i += 1;
+                }
+                if !digits(&mut i) {
+                    return Err(format!("bad exponent for {key:?}"));
+                }
+            }
+            let value: f64 = std::str::from_utf8(&b[start..i])
+                .unwrap()
+                .parse()
+                .map_err(|_| format!("bad number for {key:?}"))?;
+            out.push((key, value));
+            ws(&mut i);
+            match b.get(i) {
+                Some(b',') => i += 1,
+                Some(b'}') => {
+                    i += 1;
+                    break;
+                }
+                _ => return Err(format!("expected ',' or '}}' at byte {i}")),
+            }
+        }
+    }
+    ws(&mut i);
+    if i != b.len() {
+        return Err(format!("trailing characters at byte {i}"));
+    }
+    Ok(out)
+}
+
 fn parse_flat_json(s: &str) -> Vec<(String, f64)> {
     s.trim()
         .trim_start_matches('{')
@@ -196,7 +290,12 @@ impl Sim {
     /// (`{"name": value, ...}`, as `tuning_json` writes). Unlike `set_tuning`,
     /// this is starting configuration, not a logged change.
     pub fn with_tuning(seed: u64, tuning_json: &str) -> Sim {
-        Sim::build(seed, tuning_json, MapSpec::Arena, sim::world::opponent_controller())
+        Sim::build(
+            seed,
+            tuning_json,
+            MapSpec::Arena,
+            sim::world::opponent_controller(),
+        )
     }
 
     /// A populated world on the map `map_json` names: `{"kind":"arena"}` or
@@ -204,7 +303,12 @@ impl Sim {
     /// Starting tuning as in `with_tuning`.
     pub fn with_map(seed: u64, tuning_json: &str, map_json: &str) -> Result<Sim, JsError> {
         let spec = parse_map_json(map_json).map_err(|e| JsError::new(&e))?;
-        Ok(Sim::build(seed, tuning_json, spec, sim::world::opponent_controller()))
+        Ok(Sim::build(
+            seed,
+            tuning_json,
+            spec,
+            sim::world::opponent_controller(),
+        ))
     }
 
     /// As `with_map`, with the opponent slot (actor 1) driven by `opponent`:
@@ -302,7 +406,10 @@ impl Sim {
     /// returning; `commands_ptr` then holds what was actually stepped.
     pub fn step(&mut self, commands: &[f32], assist: &[f32]) -> u32 {
         let n = self.world.pawns().len() * INPUT_FLOATS;
-        assert!(commands.is_empty() || commands.len() == n, "commands must hold {n} floats");
+        assert!(
+            commands.is_empty() || commands.len() == n,
+            "commands must hold {n} floats"
+        );
         self.commands.clear();
         if commands.is_empty() {
             self.commands.resize(n, 0.0);
@@ -315,7 +422,8 @@ impl Sim {
         for b in self.bots.iter_mut() {
             b.capture(&self.world);
             let a = b.actor as usize;
-            self.commands[a * INPUT_FLOATS..(a + 1) * INPUT_FLOATS].copy_from_slice(&b.command(tick));
+            self.commands[a * INPUT_FLOATS..(a + 1) * INPUT_FLOATS]
+                .copy_from_slice(&b.command(tick));
             if !self.assist_buf.is_empty() {
                 self.assist_buf[a * 2] = 0.0;
                 self.assist_buf[a * 2 + 1] = 0.0;
@@ -355,7 +463,9 @@ impl Sim {
             .get(actor as usize)
             .ok_or_else(|| JsError::new(&format!("no actor {actor}")))?;
         if !matches!(p.controller, sim::pawn::Controller::External) {
-            return Err(JsError::new(&format!("actor {actor} is scripted; a bot needs an external actor")));
+            return Err(JsError::new(&format!(
+                "actor {actor} is scripted; a bot needs an external actor"
+            )));
         }
         let policy = parse_policy(policy)?;
         self.bots.retain(|b| b.actor != actor);
@@ -375,16 +485,8 @@ impl Sim {
         self.bots.retain(|b| b.actor != actor);
     }
     pub fn bot_set_knobs(&mut self, actor: u32, json: &str) -> Result<(), JsError> {
-        // parse_flat_json skips malformed entries. Reject partial updates.
-        let body = json.trim().strip_prefix('{').and_then(|s| s.strip_suffix('}'))
-            .ok_or_else(|| JsError::new("expected a flat knob object"))?.trim();
-        let fields = parse_flat_json(json);
-        if !body.is_empty() && (fields.len() != body.split(',').count()
-            || body.split(',').zip(&fields).any(|(pair, (name, _))| {
-                pair.split_once(':').is_none_or(|(key, _)| key.trim() != format!("\"{name}\""))
-            })) {
-            return Err(JsError::new("expected numeric scripted knobs"));
-        }
+        let fields = parse_knob_object(json)
+            .map_err(|e| JsError::new(&format!("expected a flat object of numeric knobs: {e}")))?;
         let b = self.bot_mut(actor)?;
         let knobs = b
             .scripted_knobs()
@@ -404,7 +506,12 @@ impl Sim {
         Ok(())
     }
     /// Change temperature and reaction delay (applies from the next decision).
-    pub fn bot_configure(&mut self, actor: u32, temperature: f64, reaction_ticks: u32) -> Result<(), JsError> {
+    pub fn bot_configure(
+        &mut self,
+        actor: u32,
+        temperature: f64,
+        reaction_ticks: u32,
+    ) -> Result<(), JsError> {
         let b = self.bot_mut(actor)?;
         b.config.temperature = temperature.max(0.0);
         b.config.reaction_delay = reaction_ticks as u64;
@@ -451,7 +558,12 @@ impl Sim {
     }
     /// Answer an external-policy bot's capture with 52 logits. False when
     /// stale, out of order or non-finite (the decision is dropped).
-    pub fn bot_submit(&mut self, actor: u32, capture_tick: u32, logits: &[f32]) -> Result<bool, JsError> {
+    pub fn bot_submit(
+        &mut self,
+        actor: u32,
+        capture_tick: u32,
+        logits: &[f32],
+    ) -> Result<bool, JsError> {
         if logits.len() < sim::bot::LOGITS_SIZE {
             return Err(JsError::new("logits must hold 52 floats"));
         }
@@ -599,7 +711,13 @@ impl Sim {
         self.pack();
     }
     pub fn respawn_dead(&mut self) {
-        let dead: Vec<u32> = self.world.pawns().iter().filter(|p| p.dead).map(|p| p.id).collect();
+        let dead: Vec<u32> = self
+            .world
+            .pawns()
+            .iter()
+            .filter(|p| p.dead)
+            .map(|p| p.id)
+            .collect();
         self.world.respawn_all();
         for b in self.bots.iter_mut().filter(|b| dead.contains(&b.actor)) {
             b.reset();
@@ -849,6 +967,50 @@ impl Sim {
                 }
             }
             self.events.extend_from_slice(&r);
+        }
+    }
+}
+
+#[cfg(test)]
+mod knob_parser_tests {
+    use super::parse_knob_object;
+
+    #[test]
+    fn accepts_flat_numeric_objects() {
+        assert_eq!(parse_knob_object(" { } ").unwrap(), vec![]);
+        assert_eq!(
+            parse_knob_object(r#"{"aim_gain": 0.5, "burst_ms":250,"aim_lead":-1.5e-1}"#).unwrap(),
+            vec![
+                ("aim_gain".into(), 0.5),
+                ("burst_ms".into(), 250.0),
+                ("aim_lead".into(), -0.15)
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_everything_else() {
+        for bad in [
+            "",
+            "[]",
+            r#"{"a": 1,}"#,
+            r#"{"a": "1"}"#,
+            r#"{"a": true}"#,
+            r#"{"a": null}"#,
+            r#"{"a": {"b": 1}}"#,
+            r#"{"a": [1]}"#,
+            r#"{"a": 1, "b": "x,y"}"#,
+            r#"{"a": 01}"#,
+            r#"{"a": 1.}"#,
+            r#"{"a": .5}"#,
+            r#"{"a": +1}"#,
+            r#"{"a\"b": 1}"#,
+            r#"{a: 1}"#,
+            r#"{"a": 1} x"#,
+            r#"{"a" 1}"#,
+            r#"{"a": NaN}"#,
+        ] {
+            assert!(parse_knob_object(bad).is_err(), "accepted {bad:?}");
         }
     }
 }

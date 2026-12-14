@@ -159,7 +159,11 @@ impl VecEnv {
     /// One decision period in every world. `logits`: `LOGITS_SIZE` floats per
     /// slot.
     pub fn step(&mut self, logits: &[f32], out: Outputs) {
-        assert_eq!(logits.len(), self.slots() * LOGITS_SIZE, "logits must hold slots × 52 floats");
+        assert_eq!(
+            logits.len(),
+            self.slots() * LOGITS_SIZE,
+            "logits must hold slots × 52 floats"
+        );
         self.run(Some(logits), out);
         self.steps += 1;
     }
@@ -191,7 +195,22 @@ impl VecEnv {
         let work: Vec<_> = self.arenas.iter_mut().zip(chunks).collect();
         self.pool.install(|| {
             work.into_par_iter().for_each(
-                |(arena, ((((((((((vision, state), valid), first), reward), done), acted), act_move), act_look), act_buttons), diag))| {
+                |(
+                    arena,
+                    (
+                        (
+                            (
+                                (
+                                    ((((((vision, state), valid), first), reward), done), acted),
+                                    act_move,
+                                ),
+                                act_look,
+                            ),
+                            act_buttons,
+                        ),
+                        diag,
+                    ),
+                )| {
                     let mut slots: Vec<SlotOut> = vision
                         .chunks_mut(VISION_SIZE)
                         .zip(state.chunks_mut(STATE_SIZE))
@@ -205,7 +224,22 @@ impl VecEnv {
                         .zip(act_buttons.chunks_mut(BUTTON_COUNT))
                         .zip(diag.chunks_mut(DIAG_SIZE))
                         .map(
-                            |((((((((((vision, state), valid), first), reward), done), acted), act_move), act_look), act_buttons), diag)| SlotOut {
+                            |(
+                                (
+                                    (
+                                        (
+                                            (
+                                                (((((vision, state), valid), first), reward), done),
+                                                acted,
+                                            ),
+                                            act_move,
+                                        ),
+                                        act_look,
+                                    ),
+                                    act_buttons,
+                                ),
+                                diag,
+                            )| SlotOut {
                                 vision,
                                 state,
                                 valid,
@@ -223,7 +257,10 @@ impl VecEnv {
                     match logits {
                         Some(l) => {
                             let i = arena.index;
-                            arena.step(&l[i * n * LOGITS_SIZE..(i + 1) * n * LOGITS_SIZE], &mut slots)
+                            arena.step(
+                                &l[i * n * LOGITS_SIZE..(i + 1) * n * LOGITS_SIZE],
+                                &mut slots,
+                            )
                         }
                         None => {
                             for s in slots.iter_mut() {
@@ -306,12 +343,18 @@ impl VecEnv {
 
     /// Episodes finished since the last call, in world order.
     pub fn take_episodes(&mut self) -> Vec<EpisodeSummary> {
-        self.arenas.iter_mut().flat_map(|a| std::mem::take(&mut a.finished)).collect()
+        self.arenas
+            .iter_mut()
+            .flat_map(|a| std::mem::take(&mut a.finished))
+            .collect()
     }
 
     /// Recordings finished since the last call: (world, episode, JSON text).
     pub fn take_recordings(&mut self) -> Vec<(usize, u64, String)> {
-        self.arenas.iter_mut().flat_map(|a| std::mem::take(&mut a.recordings)).collect()
+        self.arenas
+            .iter_mut()
+            .flat_map(|a| std::mem::take(&mut a.recordings))
+            .collect()
     }
 
     /// The environment's contract numbers, as JSON (for the trainer's run

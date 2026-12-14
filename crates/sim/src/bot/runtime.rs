@@ -87,6 +87,9 @@ impl Default for BotConfig {
     }
 }
 
+/// Index of the fire button in a command.
+const FIRE: usize = 4;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Decision {
     /// Capture tick it answers.
@@ -280,6 +283,9 @@ impl Bot {
     }
 
     /// Update senses from the tick just stepped; reset on the pawn's respawn.
+    /// In Tag mode any death ends the round: the brain forgets its tags and
+    /// pending fire is dropped, but senses, hearing memory and the previous
+    /// observation stay.
     pub fn after_step(&mut self, world: &World) {
         let respawned = world
             .events()
@@ -290,8 +296,13 @@ impl Bot {
                 .events()
                 .iter()
                 .any(|e| matches!(e.kind, EventKind::Died { .. }));
-        if respawned || round_over {
+        if respawned {
             self.reset();
+        } else if round_over {
+            self.brain.reset_round();
+            for d in self.pending.iter_mut().chain(self.held.as_mut()) {
+                d.command[FIRE] = 0.0;
+            }
         }
         self.senses.tick(world, self.actor);
     }
@@ -327,6 +338,10 @@ impl Bot {
     /// scores; see `action::Sampled`).
     pub fn last_action(&self) -> Option<&Sampled> {
         self.last_action.as_ref()
+    }
+    /// Tags so far this round and whether the bot hunts (Tag mode only).
+    pub fn tag_state(&self) -> (u32, bool) {
+        (self.brain.tags(), self.brain.hunter())
     }
     /// Accepted decisions so far.
     pub fn decisions(&self) -> u64 {
@@ -411,11 +426,39 @@ mod tests {
             assert!(world.apply_damage(victim, 1000.0, None));
             b.after_step(&world);
             assert!(!b.brain.hunter());
-            assert!(b.pending.is_empty());
+            assert!(b
+                .pending
+                .iter()
+                .chain(b.held.as_ref())
+                .all(|d| d.command[FIRE] == 0.0));
             assert_eq!(b.scripted_knobs(), Some(k));
             b.set_policy(PolicySource::Scripted(ScriptedPreset::Classic));
             assert_eq!(b.scripted_knobs(), Some(ScriptedPreset::Classic.knobs()));
         }
+    }
+
+    /// A dummy dying in the playground ends a Tag round for the tagger, but
+    /// it keeps its senses and previous observation.
+    #[test]
+    fn tag_round_end_keeps_senses() {
+        let mut world = World::new(Default::default());
+        assert!(world.pawns().len() > 2);
+        let mut b = Bot::new(
+            5,
+            0,
+            BotConfig {
+                policy: PolicySource::Scripted(ScriptedPreset::Tagger),
+                ..Default::default()
+            },
+        );
+        assert!(b.capture(&world));
+        b.senses.hearing[3] = 1.0;
+        let before = b.prev_obs;
+        assert!(before.is_some());
+        assert!(world.apply_damage(2, 1000.0, None));
+        b.after_step(&world);
+        assert_eq!(b.prev_obs, before);
+        assert!(b.senses.hearing[3] > 0.0);
     }
 
     #[test]

@@ -23,9 +23,15 @@ fn scripted_answers(env: &VecEnv, out: &OutputBuffers, logits: &mut [f32]) {
     logits.fill(0.0);
     for s in 0..env.slots() {
         if out.valid[s] == 1 {
-            let state: [f32; STATE_SIZE] = out.state[s * STATE_SIZE..(s + 1) * STATE_SIZE].try_into().unwrap();
+            let state: [f32; STATE_SIZE] = out.state[s * STATE_SIZE..(s + 1) * STATE_SIZE]
+                .try_into()
+                .unwrap();
             let mut l = [0f32; LOGITS_SIZE];
-            scripted_logits(&out.vision[s * VISION_SIZE..(s + 1) * VISION_SIZE], &state, &mut l);
+            scripted_logits(
+                &out.vision[s * VISION_SIZE..(s + 1) * VISION_SIZE],
+                &state,
+                &mut l,
+            );
             logits[s * LOGITS_SIZE..(s + 1) * LOGITS_SIZE].copy_from_slice(&l);
         }
     }
@@ -47,7 +53,13 @@ fn run(cfg: EnvConfig, steps: usize) -> (u64, Vec<String>) {
     for _ in 0..steps {
         scripted_answers(&env, &out, &mut logits);
         env.step(&logits, out.outputs());
-        for v in [&out.vision, &out.state, &out.reward, &out.act_move, &out.diag] {
+        for v in [
+            &out.vision,
+            &out.state,
+            &out.reward,
+            &out.act_move,
+            &out.diag,
+        ] {
             feed(&v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<_>>());
         }
         feed(&out.valid);
@@ -55,9 +67,18 @@ fn run(cfg: EnvConfig, steps: usize) -> (u64, Vec<String>) {
         feed(&out.done);
         feed(&out.acted);
         feed(&out.act_buttons);
-        feed(&out.act_look.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<_>>());
+        feed(
+            &out.act_look
+                .iter()
+                .flat_map(|f| f.to_le_bytes())
+                .collect::<Vec<_>>(),
+        );
     }
-    let eps = env.take_episodes().iter().map(|e| serde_json::to_string(e).unwrap()).collect();
+    let eps = env
+        .take_episodes()
+        .iter()
+        .map(|e| serde_json::to_string(e).unwrap())
+        .collect();
     (h, eps)
 }
 
@@ -71,7 +92,8 @@ fn contract_patches_and_active_ids() {
     let mut env = VecEnv::new(config(r#"{"worlds":1,"match_seconds":0.05}"#)).unwrap();
     let mut out = OutputBuffers::new(env.slots());
     env.reset(out.outputs());
-    env.set_reward_weights(serde_json::json!({"explore":0.002})).unwrap();
+    env.set_reward_weights(serde_json::json!({"explore":0.002}))
+        .unwrap();
     assert_eq!(env.config().reward.kill, 1.0);
     assert_eq!(env.config().reward.explore, 0.002);
     let p = PolicySource::Scripted(ScriptedPreset::Tagger);
@@ -96,13 +118,18 @@ fn identical_whatever_the_thread_count() {
 
 #[test]
 fn rewards_are_delivered_once_and_match_the_stats() {
-    let cfg = config(r#"{"reward": {"kill": 1, "death": -1, "damage_dealt": 0.01, "shot": -0.001, "alive": 0.002}}"#);
+    let cfg = config(
+        r#"{"reward": {"kill": 1, "death": -1, "damage_dealt": 0.01, "shot": -0.001, "alive": 0.002}}"#,
+    );
     let mut env = VecEnv::new(cfg).unwrap();
     let mut out = OutputBuffers::new(env.slots());
     let mut logits = vec![0f32; env.slots() * LOGITS_SIZE];
     env.reset(out.outputs());
     assert!((0..env.worlds()).all(|w| out.valid[w * 2] == 1 && out.first[w * 2] == 1));
-    assert!((0..env.worlds()).all(|w| out.valid[w * 2 + 1] == 0), "in-sim opponents are never valid");
+    assert!(
+        (0..env.worlds()).all(|w| out.valid[w * 2 + 1] == 0),
+        "in-sim opponents are never valid"
+    );
     let mut delivered = vec![0f64; env.slots()];
     let (mut dead_gaps, mut lives) = (0, 0);
     let mut was_valid = vec![true; env.slots()];
@@ -123,12 +150,21 @@ fn rewards_are_delivered_once_and_match_the_stats() {
                 was_valid[s] = out.valid[s] == 1;
             }
         }
-        assert!(out.done.iter().all(|&d| d == out.done[0]), "same match length everywhere");
+        assert!(
+            out.done.iter().all(|&d| d == out.done[0]),
+            "same match length everywhere"
+        );
     }
-    assert!(out.done.iter().all(|&d| d == 1), "400 steps = one 20 s match");
+    assert!(
+        out.done.iter().all(|&d| d == 1),
+        "400 steps = one 20 s match"
+    );
     let eps = env.take_episodes();
     assert_eq!(eps.len(), 3);
-    let kills: u32 = eps.iter().map(|e| e.actors[0].kills + e.actors[1].kills).sum();
+    let kills: u32 = eps
+        .iter()
+        .map(|e| e.actors[0].kills + e.actors[1].kills)
+        .sum();
     assert!(kills > 0, "scripted bots fight on map 3: {eps:?}");
     for e in &eps {
         let s = e.world * 2;
@@ -141,14 +177,24 @@ fn rewards_are_delivered_once_and_match_the_stats() {
             st.reward
         );
         assert_eq!(e.ticks, 1200);
-        assert!(st.decisions > 150, "decisions {} (dead time has none)", st.decisions);
+        assert!(
+            st.decisions > 150,
+            "decisions {} (dead time has none)",
+            st.decisions
+        );
     }
-    assert!(dead_gaps > 0 && lives > 3, "deaths and respawns happened ({dead_gaps} gaps, {lives} lives)");
+    assert!(
+        dead_gaps > 0 && lives > 3,
+        "deaths and respawns happened ({dead_gaps} gaps, {lives} lives)"
+    );
 }
 
 #[test]
 fn recorded_episodes_replay_without_a_policy() {
-    let mut env = VecEnv::new(config(r#"{"worlds": 2, "match_seconds": 10, "jitter": {"fraction": 0.1}}"#)).unwrap();
+    let mut env = VecEnv::new(config(
+        r#"{"worlds": 2, "match_seconds": 10, "jitter": {"fraction": 0.1}}"#,
+    ))
+    .unwrap();
     env.record_next(1, serde_json::json!({"run": "test", "iteration": 0}));
     let mut out = OutputBuffers::new(env.slots());
     let mut logits = vec![0f32; env.slots() * LOGITS_SIZE];
@@ -167,7 +213,11 @@ fn recorded_episodes_replay_without_a_policy() {
     assert_eq!(v["format"], "fps-recording-v1");
     assert_eq!(v["training"]["run"], "test");
     assert_eq!(v["agents"][0]["policy"], "external");
-    assert_eq!(v["bots"].as_array().unwrap().len(), 1, "only the in-sim bot is re-runnable");
+    assert_eq!(
+        v["bots"].as_array().unwrap().len(),
+        1,
+        "only the in-sim bot is re-runnable"
+    );
     // Replay the commands in a fresh world built from the file alone.
     let mut tuning = Tuning::default();
     for (k, x) in v["tuning"].as_object().unwrap() {
@@ -193,10 +243,20 @@ fn recorded_episodes_replay_without_a_policy() {
     let cmds = v["commands"].as_array().unwrap();
     assert_eq!(cmds.len(), 600);
     for (i, c) in cmds.iter().enumerate() {
-        let c: Vec<f32> = c.as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+        let c: Vec<f32> = c
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_f64().unwrap() as f32)
+            .collect();
         assert_eq!(c.len(), 2 * INPUT_FLOATS);
         w.step(&c, &[]);
-        assert_eq!(format!("{:016x}", w.state_hash()), v["hashes"][i].as_str().unwrap(), "tick {}", i + 1);
+        assert_eq!(
+            format!("{:016x}", w.state_hash()),
+            v["hashes"][i].as_str().unwrap(),
+            "tick {}",
+            i + 1
+        );
     }
 }
 

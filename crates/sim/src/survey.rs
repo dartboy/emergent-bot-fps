@@ -29,6 +29,10 @@ pub struct MatchRecord {
     /// Kill times in seconds.
     pub kills: Vec<f64>,
     pub shots: u32,
+    /// Tags by actor 0 (Tag mode presets), counted as its tag count rises.
+    pub tags: u32,
+    /// Whether actor 0 reached five tags and started hunting.
+    pub hunted: bool,
 }
 
 impl MatchRecord {
@@ -48,6 +52,23 @@ pub fn play_match(
     world_seed: u64,
     match_seconds: f64,
 ) -> MatchRecord {
+    play_presets(
+        [ScriptedPreset::Classic, ScriptedPreset::Classic],
+        profile,
+        map_seed,
+        world_seed,
+        match_seconds,
+    )
+}
+
+/// Play one match between two presets (actor 0 first).
+pub fn play_presets(
+    presets: [ScriptedPreset; 2],
+    profile: MapProfile,
+    map_seed: u64,
+    world_seed: u64,
+    match_seconds: f64,
+) -> MatchRecord {
     let mut w = World::new(WorldConfig {
         seed: world_seed,
         map: MapSpec::Generated {
@@ -59,14 +80,14 @@ pub fn play_match(
         opponent: ControllerSpec::External,
         ..Default::default()
     });
-    let cfg = || BotConfig {
-        policy: PolicySource::Scripted(ScriptedPreset::Classic),
+    let cfg = |preset| BotConfig {
+        policy: PolicySource::Scripted(preset),
         temperature: TEMPERATURE,
         ..BotConfig::default()
     };
     let mut bots = vec![
-        Bot::new(world_seed, 0, cfg()),
-        Bot::new(world_seed, 1, cfg()),
+        Bot::new(world_seed, 0, cfg(presets[0])),
+        Bot::new(world_seed, 1, cfg(presets[1])),
     ];
     let mut cmd = vec![0f32; w.pawns().len() * crate::INPUT_FLOATS];
     let mut rec = MatchRecord {
@@ -76,7 +97,10 @@ pub fn play_match(
         first_hit: None,
         kills: Vec::new(),
         shots: 0,
+        tags: 0,
+        hunted: false,
     };
+    let mut last_tags = 0;
     let ticks = (match_seconds * TICK_RATE as f64).round() as u64;
     for tick in 0..ticks {
         for b in bots.iter_mut() {
@@ -84,6 +108,12 @@ pub fn play_match(
         }
         cmd.fill(0.0);
         step_world(&mut w, &mut bots, &mut cmd);
+        let (tags, hunter) = bots[0].tag_state();
+        if tags > last_tags {
+            rec.tags += tags - last_tags;
+        }
+        last_tags = tags;
+        rec.hunted |= hunter;
         let t = (tick + 1) as f64 / TICK_RATE as f64;
         for e in w.events() {
             if e.actor > 1 {

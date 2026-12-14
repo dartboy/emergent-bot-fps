@@ -72,3 +72,35 @@ fn encounter_survey_table() {
         }
     }
 }
+
+/// Tagger evidence (reporting only): tags per 60 s match, Tagger vs classic
+/// on standard maps, and how often five tags (hunting) happen.
+/// `cargo test --release -p sim --test encounter tagger -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn tagger_tags_in_natural_play() {
+    use sim::bot::ScriptedPreset::{Classic, Tagger};
+    let mut tags = Vec::new();
+    let mut hunted = 0;
+    for map_seed in STANDARD_MAPS {
+        for seed in [7, 8] {
+            let r = survey::play_presets(
+                [Tagger, Classic],
+                MapProfile::Standard,
+                map_seed,
+                seed,
+                MATCH_SECONDS,
+            );
+            tags.push(r.tags);
+            hunted += r.hunted as u32;
+        }
+    }
+    tags.sort_unstable();
+    let mean = tags.iter().sum::<u32>() as f64 / tags.len() as f64;
+    eprintln!(
+        "tagger vs classic, {} matches of {MATCH_SECONDS} s: mean {mean:.2} tags, median {}, max {}, five tags (hunting) in {hunted}",
+        tags.len(),
+        tags[tags.len() / 2],
+        tags[tags.len() - 1]
+    );
+}

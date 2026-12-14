@@ -33,7 +33,12 @@ pub struct Recording {
     pub hashes: Vec<String>,
 }
 
-pub(crate) fn world_for(seed: u64, tuning: &[(String, f64)], map: MapSpec, opponent: ControllerSpec) -> World {
+pub(crate) fn world_for(
+    seed: u64,
+    tuning: &[(String, f64)],
+    map: MapSpec,
+    opponent: ControllerSpec,
+) -> World {
     let mut t = Tuning::default();
     for (k, v) in tuning {
         t.set(k, *v);
@@ -140,7 +145,10 @@ pub(crate) fn parse(v: &Value, path: &str) -> Result<Recording, String> {
     };
     let mut bots = Vec::new();
     for b in v["bots"].as_array().map(Vec::as_slice).unwrap_or_default() {
-        let actor = b["actor"].as_u64().and_then(|a| u32::try_from(a).ok()).ok_or(format!("{path}: invalid bot actor"))?;
+        let actor = b["actor"]
+            .as_u64()
+            .and_then(|a| u32::try_from(a).ok())
+            .ok_or(format!("{path}: invalid bot actor"))?;
         let policy = b["policy"]
             .as_str()
             .and_then(sim::bot::PolicySource::from_name)
@@ -225,10 +233,18 @@ pub fn verify(path: &str) -> Result<usize, String> {
     Ok(r.commands.len())
 }
 
-pub(crate) fn verify_ticks(r: &Recording, path: &str, mut after: impl FnMut(&World)) -> Result<(), String> {
+pub(crate) fn verify_ticks(
+    r: &Recording,
+    path: &str,
+    mut after: impl FnMut(&World),
+) -> Result<(), String> {
     let mut w = world_for(r.seed, &r.tuning, r.map, r.opponent);
-    if r.assist.len() != r.commands.len() || r.hashes.len() != r.commands.len()
-        || r.commands.iter().any(|c| c.len() > w.pawns().len() * INPUT_FLOATS) {
+    if r.assist.len() != r.commands.len()
+        || r.hashes.len() != r.commands.len()
+        || r.commands
+            .iter()
+            .any(|c| c.len() > w.pawns().len() * INPUT_FLOATS)
+    {
         return Err(format!("{path}: invalid recording lengths"));
     }
     // The level id carries the generator version: a recording made with
@@ -261,7 +277,9 @@ pub(crate) fn verify_ticks(r: &Recording, path: &str, mut after: impl FnMut(&Wor
     for (i, (c, a)) in r.commands.iter().zip(&r.assist).enumerate() {
         for b in bots.iter_mut() {
             b.capture(&w);
-            let want = c.get(b.actor as usize * INPUT_FLOATS..(b.actor as usize + 1) * INPUT_FLOATS).ok_or("missing bot command")?;
+            let want = c
+                .get(b.actor as usize * INPUT_FLOATS..(b.actor as usize + 1) * INPUT_FLOATS)
+                .ok_or("missing bot command")?;
             let got = b.command(w.tick());
             if got[..] != *want {
                 return Err(format!(
@@ -333,7 +351,8 @@ pub fn generate(ticks: usize, seed: u64, map: MapSpec) -> (Value, String) {
     let mut seg_len = 0;
     let mut seg = [0.0f32; INPUT_FLOATS];
     let mut seg_assist = [0.0f32; 2];
-    let (mut fired, mut hits, mut kills, mut jumps, mut slides, mut traversals) = (0, 0, 0, 0, 0, 0);
+    let (mut fired, mut hits, mut kills, mut jumps, mut slides, mut traversals) =
+        (0, 0, 0, 0, 0, 0);
     for t in 0..ticks {
         if seg_left == 0 {
             seg_left = 10 + (g.next() % 80) as usize;
@@ -457,17 +476,56 @@ pub fn generate_traversal(seed: u64) -> (Value, String) {
     const EAST: f64 = -FRAC_PI_2;
     const WEST: f64 = FRAC_PI_2;
     let route = [
-        Go(13.0, 18.0), Go(15.2, 18.0), Face(EAST), Press(3), Wait(60),
-        Go(16.9, 18.0), Face(WEST), Press(3), Wait(60),
-        Go(13.0, 14.5), Go(15.2, 14.5), Face(EAST), Press(3), Wait(45), Walk(40),
-        Go(19.2, 11.0), Go(18.75, 11.0), Face(WEST), Press(3), Wait(80), Walk(40),
-        Go(13.0, 11.0), Go(13.0, 7.0), Go(13.3, 7.0), Face(EAST), Press(3), Wait(45),
-        Go(15.4, 7.0), Face(EAST), Press(3), Wait(60), Walk(40),
-        Go(19.0, 3.0), Go(18.9, 3.0), Face(WEST), Press(20), Wait(60),
-        Go(19.0, 7.0), Go(18.9, 7.0), Face(WEST), Press(45), Wait(60),
+        Go(13.0, 18.0),
+        Go(15.2, 18.0),
+        Face(EAST),
+        Press(3),
+        Wait(60),
+        Go(16.9, 18.0),
+        Face(WEST),
+        Press(3),
+        Wait(60),
+        Go(13.0, 14.5),
+        Go(15.2, 14.5),
+        Face(EAST),
+        Press(3),
+        Wait(45),
+        Walk(40),
+        Go(19.2, 11.0),
+        Go(18.75, 11.0),
+        Face(WEST),
+        Press(3),
+        Wait(80),
+        Walk(40),
+        Go(13.0, 11.0),
+        Go(13.0, 7.0),
+        Go(13.3, 7.0),
+        Face(EAST),
+        Press(3),
+        Wait(45),
+        Go(15.4, 7.0),
+        Face(EAST),
+        Press(3),
+        Wait(60),
+        Walk(40),
+        Go(19.0, 3.0),
+        Go(18.9, 3.0),
+        Face(WEST),
+        Press(20),
+        Wait(60),
+        Go(19.0, 7.0),
+        Go(18.9, 7.0),
+        Face(WEST),
+        Press(45),
+        Wait(60),
     ];
     let tuning: Vec<(String, f64)> = Vec::new();
-    let mut w = world_for(seed, &tuning, MapSpec::Arena, sim::world::opponent_controller());
+    let mut w = world_for(
+        seed,
+        &tuning,
+        MapSpec::Arena,
+        sim::world::opponent_controller(),
+    );
     let (mut commands, mut assist, mut hashes) = (Vec::new(), Vec::new(), Vec::new());
     let (mut kinds, mut jumps) = (Vec::new(), 0);
     let none = [0.0f32; 2];
@@ -490,14 +548,23 @@ pub fn generate_traversal(seed: u64) -> (Value, String) {
                     } else {
                         let want = (-d.x).atan2(-d.z);
                         c[2] = turn(want, yaw);
-                        let err = sim::math::wrapf(want - yaw, -std::f64::consts::PI, std::f64::consts::PI);
-                        c[1] = if err.abs() < 0.5 { (d.length() as f32 * 2.0).min(1.0) } else { 0.0 };
+                        let err = sim::math::wrapf(
+                            want - yaw,
+                            -std::f64::consts::PI,
+                            std::f64::consts::PI,
+                        );
+                        c[1] = if err.abs() < 0.5 {
+                            (d.length() as f32 * 2.0).min(1.0)
+                        } else {
+                            0.0
+                        };
                         false
                     }
                 }
                 Face(want) => {
                     c[2] = turn(want, yaw);
-                    sim::math::wrapf(want - yaw, -std::f64::consts::PI, std::f64::consts::PI).abs() < 1e-3
+                    sim::math::wrapf(want - yaw, -std::f64::consts::PI, std::f64::consts::PI).abs()
+                        < 1e-3
                         || n >= 60
                 }
                 Press(k) => {
@@ -513,14 +580,21 @@ pub fn generate_traversal(seed: u64) -> (Value, String) {
             };
             if done {
                 if std::env::var_os("TRAVERSAL_TRACE").is_some() {
-                    eprintln!("{} done after {n}: {:.2?} on_floor={}", commands.len(), pos, me.is_on_floor());
+                    eprintln!(
+                        "{} done after {n}: {:.2?} on_floor={}",
+                        commands.len(),
+                        pos,
+                        me.is_on_floor()
+                    );
                 }
                 break;
             }
             let h = step(&mut w, &c, &none);
             for e in w.events() {
                 match e.kind {
-                    EventKind::TraversalStarted { kind } if e.actor == 0 => kinds.push(kind.as_str()),
+                    EventKind::TraversalStarted { kind } if e.actor == 0 => {
+                        kinds.push(kind.as_str())
+                    }
                     EventKind::Jumped if e.actor == 0 => jumps += 1,
                     _ => {}
                 }
@@ -532,7 +606,10 @@ pub fn generate_traversal(seed: u64) -> (Value, String) {
         }
     }
     let ticks = commands.len();
-    let summary = format!("{ticks} ticks: {jumps} jumps, traversals [{}]", kinds.join(", "));
+    let summary = format!(
+        "{ticks} ticks: {jumps} jumps, traversals [{}]",
+        kinds.join(", ")
+    );
     let v = json!({
         "format": "fps-recording-v1",
         "sim_version": sim::SIM_VERSION,
@@ -645,7 +722,6 @@ pub fn generate_bots(
     (v, summary)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -656,7 +732,8 @@ mod tests {
         assert_eq!(verify(&format!("{dir}wasm_parity_v1.json")), Ok(3600));
         // Recorded in the browser (WASM, real frame timing and look preview).
         let browser = format!("{dir}browser_session_v1.json");
-        let file: Value = serde_json::from_str(&std::fs::read_to_string(&browser).unwrap()).unwrap();
+        let file: Value =
+            serde_json::from_str(&std::fs::read_to_string(&browser).unwrap()).unwrap();
         if file["sim_version"] == "sim-0.4.0" {
             let reason = verify(&browser).unwrap_err();
             assert!(reason.contains("sim-0.4.0") && reason.contains(sim::SIM_VERSION));

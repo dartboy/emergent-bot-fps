@@ -325,18 +325,36 @@ fn seeded_scripted_presets_round_trip_and_repeat() {
         assert_eq!(PolicySource::from_name(policy.name()), Some(policy));
         let knobs = preset.knobs();
         let mut rng = Rng::from_state(912);
-        assert_eq!(knobs.jitter(&mut rng, 0.0), knobs);
+        assert_eq!(knobs.jitter(preset, &mut rng, 0.0), knobs);
+        let ranges = preset.jitter_ranges();
+        for (name, lo, hi) in &ranges {
+            let v = knobs.values().into_iter().find(|f| f.0 == *name).unwrap().1;
+            assert!(
+                (*lo..=*hi).contains(&v),
+                "{preset:?} {name}={v} outside {lo}..={hi}"
+            );
+        }
+        let mut gained = false;
         for _ in 0..32 {
-            let j = knobs.jitter(&mut rng, 1.5);
+            let j = knobs.jitter(preset, &mut rng, 1.5);
             assert_eq!(j.engage_mode, knobs.engage_mode);
             assert_eq!(j.tags_to_hunt, 5);
+            assert!(j.fire_delay_min_ms <= j.fire_delay_max_ms);
             let fields = j.values().map(|(name, value)| (name.to_string(), value));
             assert_eq!(knobs.with_overrides(&fields).unwrap(), j);
-            for ((_, old), (_, new)) in knobs.values().into_iter().zip(j.values()) {
-                if old == 0.0 {
-                    assert_eq!(new, 0.0);
+            for ((name, old), (_, new)) in knobs.values().into_iter().zip(j.values()) {
+                match ranges.iter().find(|r| r.0 == name) {
+                    Some(&(_, lo, hi)) => {
+                        assert!(new >= lo - 0.5 && new <= hi + 0.5, "{name}={new}")
+                    }
+                    None if old == 0.0 => assert_eq!(new, 0.0, "{name}"),
+                    None => {}
                 }
+                gained |= old == 0.0 && new != 0.0;
             }
+        }
+        if preset == ScriptedPreset::Classic {
+            assert!(gained, "jittered classic gains settings it leaves at 0");
         }
         let run = || {
             let mut w = facing();
