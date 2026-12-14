@@ -175,7 +175,14 @@ fn recorded_episodes_replay_without_a_policy() {
     }
     assert_ne!(tuning, Tuning::default(), "jitter changed the tuning");
     let m = &v["map"];
-    let map = MapSpec::from_parts(m["kind"].as_str().unwrap(), m["map_seed"].as_str(), m["side"].as_str()).unwrap();
+    let map = MapSpec::from_options(
+        m["kind"].as_str().unwrap(),
+        m["map_seed"].as_str(),
+        m["side"].as_str(),
+        m["profile"].as_str(),
+        m["pair_mode"].as_str(),
+    )
+    .unwrap();
     let mut w = World::new(WorldConfig {
         seed: v["seed"].as_u64().unwrap(),
         tuning,
@@ -196,6 +203,10 @@ fn recorded_episodes_replay_without_a_policy() {
 #[test]
 fn bad_configs_are_refused() {
     for bad in [
+        r#"{"explore_cell":0}"#,
+        r#"{"reward":{"win":-1}}"#,
+        r#"{"map":{"size_weights":[0,0,0]}}"#,
+        r#"{"actors":[{"policy":"external","jitter":0.3},{"policy":"external"}]}"#,
         r#"{"worlds": 0}"#,
         r#"{"actors": [{"policy": "external"}]}"#,
         r#"{"actors": [{"policy": "external"}, {"policy": "smart"}]}"#,
@@ -206,4 +217,83 @@ fn bad_configs_are_refused() {
         assert!(EnvConfig::from_json(bad).is_err(), "{bad}");
     }
     assert_eq!(EnvConfig::from_json("{}").unwrap().match_ticks(), 7200);
+}
+
+#[test]
+fn external_slots_shape_from_the_preceding_frame() {
+    let mut env = VecEnv::new(config(
+        r#"{"worlds":1,"match_seconds":0.5,
+        "actors":[{"policy":"external","temperature":0},{"policy":"external","temperature":0}],
+        "reward":{"shot":1,"win":2}}"#,
+    ))
+    .unwrap();
+    let mut out = OutputBuffers::new(2);
+    env.reset(out.outputs());
+    assert_eq!(out.first, [1, 1]);
+    env.set_reward_weights(serde_json::json!({"explore":0.0625,"no_target_shot":-0.5}))
+        .unwrap();
+    assert!(env
+        .set_reward_weights(serde_json::json!({"win":-1}))
+        .is_err());
+    let mut logits = [-10.0; 2 * LOGITS_SIZE];
+    for row in logits.chunks_mut(LOGITS_SIZE) {
+        row[..4].fill(0.0);
+        row[sim::bot::action::BUTTONS_AT] = 10.0;
+    }
+    let mut visible = [0; 2];
+    let mut blind = [0; 2];
+    let mut paid = [0.0; 2];
+    let pixels = sim::vision::SENSOR_SIZE.pow(2);
+    for _ in 0..10 {
+        assert_eq!(out.valid, [1, 1]);
+        let seen: Vec<_> = out
+            .vision
+            .chunks(VISION_SIZE)
+            .map(|v| v[6 * pixels..7 * pixels].contains(&1.0))
+            .collect();
+        env.step(&logits, out.outputs());
+        assert_eq!(out.acted, [1, 1]);
+        for a in 0..2 {
+            visible[a] += if seen[a] { 3 } else { 0 };
+            paid[a] += out.reward[a] as f64;
+            // Each blind shot adds half a point net, at most three cells add 3/16.
+            blind[a] += u32::from(!seen[a] && out.reward[a] >= 0.5);
+        }
+    }
+    let e = env.take_episodes().pop().unwrap();
+    assert_eq!(e.winner, -1);
+    for (a, s) in e.actors.iter().enumerate() {
+        assert_eq!(s.visible_ticks, visible[a]);
+        assert!(s.no_target_shots > 0 && s.cells_explored > 0);
+        assert_eq!(s.no_target_shots, blind[a]);
+        assert_eq!(s.base_return, s.shots as f64);
+        assert_eq!(
+            s.shaping_return,
+            s.cells_explored as f64 * 0.0625 - s.no_target_shots as f64 * 0.5
+        );
+        assert_eq!(paid[a], s.base_return + s.shaping_return);
+    }
+}
+
+#[test]
+fn weighted_maps_report_unreachable_bands() {
+    for (weights, band, miss) in [("[1,0,0]", "small", true), ("[0,0,1]", "large", false)] {
+        let mut env = VecEnv::new(config(&format!(
+            r#"{{"worlds":1,"match_seconds":0.05,"map":{{"size_weights":{weights}}}}}"#
+        )))
+        .unwrap();
+        let mut out = OutputBuffers::new(2);
+        env.reset(out.outputs());
+        env.step(&[0.0; 2 * LOGITS_SIZE], out.outputs());
+        let e = env.take_episodes().pop().unwrap();
+        assert_eq!(e.requested_band, Some(band));
+        assert_eq!(e.size_miss, miss);
+        if !miss {
+            let m = sim::mapgen::generate_profile(
+                e.map["map_seed"].as_str().unwrap().parse().unwrap(),
+                sim::MapProfile::Standard,
+            );
+            assert!(m.width.min(m.depth) >= 52.0);
+        }
+    }
 }

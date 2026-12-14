@@ -243,9 +243,15 @@ impl VecEnv {
         self.arenas[world].record_next(meta);
     }
 
-    /// Change one actor slot's policy in every world, from each world's next
+    /// Change one actor slot's policy in one world, from its next
     /// episode on (an opponent-pool switch).
-    pub fn set_policy(&mut self, world: usize, actor: usize, policy: sim::bot::PolicySource, temperature: f64) {
+    pub fn set_policy(
+        &mut self,
+        world: usize,
+        actor: usize,
+        policy: sim::bot::PolicySource,
+        temperature: f64,
+    ) {
         self.set_policy_with_assignment(world, actor, policy, temperature, None);
     }
 
@@ -257,18 +263,41 @@ impl VecEnv {
         temperature: f64,
         assignment_id: Option<u64>,
     ) {
-        let arena = &mut self.arenas[world];
-        arena.set_policy(actor, policy, temperature);
-        if actor == 1 {
-            arena.next_assignment_id = assignment_id.unwrap_or(0);
+        let spec = ActorSpec {
+            policy: policy.name().into(),
+            temperature,
+            knobs: None,
+            jitter: 0.0,
+        };
+        self.arenas[world].queue(actor, spec, assignment_id);
+    }
+
+    pub fn queue_policy(
+        &mut self,
+        world: usize,
+        actor: usize,
+        spec: ActorSpec,
+        assignment_id: Option<u64>,
+    ) -> Result<(), String> {
+        if world >= self.worlds() || actor >= self.actors() {
+            return Err(format!("no slot ({world}, {actor})"));
         }
+        spec.scripted()?;
+        self.arenas[world].queue(actor, spec, assignment_id);
+        Ok(())
     }
 
     pub fn set_reward_weights(&mut self, patch: serde_json::Value) -> Result<(), String> {
         let mut weights = serde_json::to_value(&self.config.reward).map_err(|e| e.to_string())?;
-        let changes = patch.as_object().ok_or("reward weights must be an object")?;
+        let changes = patch
+            .as_object()
+            .ok_or("reward weights must be an object")?;
         weights.as_object_mut().unwrap().extend(changes.clone());
-        self.config.reward = serde_json::from_value(weights).map_err(|e| e.to_string())?;
+        let updated: RewardWeights = serde_json::from_value(weights).map_err(|e| e.to_string())?;
+        if updated.win < 0.0 {
+            return Err("reward.win must be nonnegative".into());
+        }
+        self.config.reward = updated;
         for arena in &mut self.arenas {
             arena.set_reward_weights(&self.config.reward);
         }
