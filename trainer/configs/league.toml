@@ -1,0 +1,69 @@
+[run]
+name = "league"
+
+[env]
+worlds = 32
+match_seconds = 60
+kill_limit = 5
+map = { profile = "training", pair_mode = "any", size_weights = [1, 1, 1] }
+reward = { kill = 1.0, death = -1.0, damage_dealt = 0.005, damage_taken = -0.005, win = 2.0 }
+actors = [
+  { policy = "external", temperature = 1.0 },
+  { policy = "scripted:hesitant", temperature = 1.0, jitter = 0.25 },
+]
+
+[shaping]
+no_target_shot = -0.02
+explore = 0.003
+fade_steps = 50_000_000
+
+[anchor]
+beta = 0.5
+fade_steps = 30_000_000
+
+[[opponents]]
+policy = "scripted:hesitant"
+weight = 4
+jitter = 0.25
+
+[[opponents]]
+policy = "scripted:overcorrector"
+weight = 4
+jitter = 0.25
+
+[[opponents]]
+policy = "scripted:tagger"
+weight = 4
+jitter = 0.25
+
+[[opponents]]
+policy = "scripted:classic"
+weight = 2
+jitter = 0.25
+
+[[opponents]]
+policy = "scripted:parkour"
+weight = 2
+jitter = 0.25
+
+[[opponents]]
+policy = "scripted:camper"
+weight = 2
+jitter = 0.25
+
+[[opponents]]
+policy = "random"
+weight = 0.5
+
+[league]
+enabled = true
+snapshot_every = 25
+active_snapshots = 4
+league_fraction = 0.5
+uniform = 0.1
+hard = 0.1
+recent = 16
+milestone_every = 500
+top = 4
+weaknesses = 4
+# calibration = "runs/calibration/results.json"

@@ -1,4 +1,4 @@
-"""Headless recurrent PPO against scripted and random opponents.
+"""Headless recurrent PPO against a weighted pool and frozen snapshots.
 
     uv run python -m fps_trainer.train configs/fragger.toml [--name NAME] [--iterations N]
     uv run python -m fps_trainer.train --resume runs/<run>
@@ -25,7 +25,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import math
+import hashlib
 import signal
 import sys
 import time
@@ -40,10 +40,53 @@ from torch import nn
 from arena_env import ArenaEnv
 
 from . import config as config_mod
+from .league import League, learner_slots, schedule, settle
+from .model import MOVE_MEAN, MOVE_SPREAD, LOOK_X, LOOK_Y, BUTTONS, LOG_SPREAD_MIN, LOG_SPREAD_MAX
 from .export import export, trainer_commit
 from .model import HIDDEN_SIZE, LOGITS_SIZE, STATE_SIZE, VISION_SHAPE, Policy, decode_vision, encode_vision, score
 
 RUNS = Path(__file__).resolve().parents[1] / "runs"
+
+
+def policy_kl(logits, target, temperature):
+    """KL(learner || anchor) of the independent pre-clamp action heads."""
+    d = torch.distributions
+
+    def distributions(x):
+        std = x[:, MOVE_SPREAD].clamp(LOG_SPREAD_MIN, LOG_SPREAD_MAX).exp() * temperature
+        return (
+            d.Normal(x[:, MOVE_MEAN].tanh(), std),
+            d.Categorical(logits=x[:, LOOK_X] / temperature),
+            d.Categorical(logits=x[:, LOOK_Y] / temperature),
+            d.Bernoulli(logits=x[:, BUTTONS] / temperature),
+        )
+
+    return sum(d.kl_divergence(a, b).reshape(len(logits), -1).sum(-1)
+               for a, b in zip(distributions(logits), distributions(target)))
+
+
+def check_contract(saved, spec):
+    for key in ("policy_contract", "observation_format", "state_layout", "action_layout",
+                "hidden_size", "state_size", "vision_shape", "logits_size", "decision_every",
+                "look_bins", "log_spread", "tick_rate"):
+        if saved.get(key) != spec[key]:
+            raise ValueError(f"incompatible {key}: checkpoint {saved.get(key)}, env {spec[key]}")
+
+
+def load_weights(net, path, spec, expected=None):
+    path = Path(path).resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"required checkpoint missing: {path}")
+    with path.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+        if expected and digest != expected:
+            raise ValueError(f"anchor hash mismatch: {path}")
+        f.seek(0)
+        state = torch.load(f, map_location="cpu", weights_only=False)
+    if "spec" in state:
+        check_contract(state["spec"], spec)
+    net.load_state_dict(state["model"])
+    return {"path": str(path), "sha256": digest}
 
 
 class Rollout:
@@ -63,12 +106,13 @@ class Rollout:
         self.reward = z(t, n)
         self.term = z(t, n)
         self.h0 = z(n, HIDDEN_SIZE)
+        self.anchor = z(t, n, LOGITS_SIZE)
         self.adv = z(t, n)
         self.ret = z(t, n)
 
 
 class Trainer:
-    def __init__(self, cfg: dict[str, Any], run_dir: Path, resume: dict[str, Any] | None = None):
+    def __init__(self, cfg: dict[str, Any], run_dir: Path, resume=None, *, init=None, anchor=None, promote=None):
         self.cfg = cfg
         self.run_dir = run_dir
         r, p = cfg["run"], cfg["ppo"]
@@ -96,9 +140,7 @@ class Trainer:
         self.temperature = float(actors[self.learner_actors[0]]["temperature"])
         if any(float(actors[i]["temperature"]) != self.temperature for i in self.learner_actors):
             raise SystemExit("every learning actor must use the same temperature")
-        self.slots = np.array(
-            [w * self.n_actors + a for w in range(self.env.worlds) for a in self.learner_actors], dtype=np.int64
-        )
+        self.slots = learner_slots(actors, self.env.worlds)
         self.n = len(self.slots)
 
         self.net = Policy().to(self.device)
@@ -106,7 +148,17 @@ class Trainer:
         self.iteration = 0
         self.decisions = 0
         self.episodes = 0
+        self.parent = str(Path(promote).resolve()) if promote else None
+        self.env_steps = 0
+        self.init_ref = load_weights(self.net, init, self.spec) if init else None
+        self.anchor_ref = {"path": anchor} if anchor else None
+        self.anchor = None
         if resume is not None:
+            check_contract(resume["spec"], self.spec)
+            self.parent = self.parent or resume.get("parent")
+            self.env_steps = resume["env_steps"]
+            self.init_ref = resume["init"]
+            self.anchor_ref = resume["anchor"]
             self.net.load_state_dict(resume["model"])
             self.opt.load_state_dict(resume["optimizer"])
             self.iteration = resume["iteration"]
@@ -114,7 +166,28 @@ class Trainer:
             self.episodes = resume["episodes"]
 
         self.rng = np.random.default_rng(r["seed"] + 7919 * self.iteration)
-        self.buf = Rollout(p["rollout_steps"], self.n, self.device)
+        if self.anchor_ref:
+            self.anchor = Policy().to(self.device).eval().requires_grad_(False)
+            self.anchor_ref = load_weights(self.anchor, self.anchor_ref["path"], self.spec,
+                                           self.anchor_ref.get("sha256"))
+        if resume:
+            self.rng.bit_generator.state = resume["rng"]
+            torch.set_rng_state(resume["torch_rng"])
+            if self.device.type == "cuda" and resume.get("cuda_rng") is not None:
+                torch.cuda.set_rng_state(resume["cuda_rng"], self.device)
+        self.league = League(cfg, run_dir / "league", self.rng, resume["league"] if resume else None,
+                             promote=bool(promote))
+        self.visible = np.zeros(self.env.slots, np.int64)
+        if promote:
+            self.league.snapshot(self.iteration, self.net)
+        for name in self.league.snapshots:
+            if not self.league.path(name).is_file():
+                raise FileNotFoundError(f"missing league snapshot {name}")
+        # Row zero is reserved for a previous rollout's unsettled decision.
+        self.buf = Rollout(p["rollout_steps"] + 1, self.n, self.device)
+        self.carry = Rollout(1, self.n, self.device)
+        self.anchor_h = torch.zeros(self.n, HIDDEN_SIZE, device=self.device)
+        self.frozen_h = torch.zeros(self.env.slots, HIDDEN_SIZE, device=self.device)
         self.h = torch.zeros(self.n, HIDDEN_SIZE, device=self.device)
         self.logits_np = np.zeros((self.env.slots, LOGITS_SIZE), np.float32)
         self.pending_records: dict[int, int] = {}  # world -> iteration that asked for it
@@ -123,15 +196,6 @@ class Trainer:
         self.stop = False
 
     # -- opponents and recordings ------------------------------------------
-
-    def draw_opponent(self, world: int) -> None:
-        pool = self.cfg["opponents"]
-        if not pool or not self.opponent_actors:
-            return
-        w = np.array([o.get("weight", 1.0) for o in pool], np.float64)
-        for actor in self.opponent_actors:
-            o = pool[int(self.rng.choice(len(pool), p=w / w.sum()))]
-            self.env.set_policy(world, actor, o["policy"], float(o.get("temperature", 1.0)))
 
     def request_recording(self, reason: str) -> None:
         """Record some world's next episode (it plays out over the next iterations)."""
@@ -167,14 +231,21 @@ class Trainer:
     @torch.no_grad()
     def collect(self, out) -> Any:
         b, dev, t_steps = self.buf, self.device, self.cfg["ppo"]["rollout_steps"]
-        b.h0.copy_(self.h)
-        b.reward.zero_()
-        b.term.zero_()
-        pending = np.full(self.n, -1, np.int64)  # rollout step of each slot's open transition
-        reward_np = np.zeros((t_steps, self.n), np.float32)
-        term_np = np.zeros((t_steps, self.n), np.float32)
+        self.weights, self.beta = schedule(self.env, self.cfg, self.env_steps, self.anchor is not None)
+        cadence = self.spec["decision_every"]
+        self.ticks = t_steps * self.env.worlds * cadence
+        carry = self.carry
+        fields = ("vision", "state", "first", "move", "look", "buttons", "logp", "value", "anchor")
+        for key in fields:
+            getattr(b, key)[0].copy_(getattr(carry, key)[0])
+        b.valid[0].copy_(carry.valid[0])
+        b.h0.copy_(torch.where(b.valid[0, :, None], carry.h0, self.h))
+        pending = np.where(b.valid[0].cpu().numpy(), 0, -1)
+        reward_np = np.zeros((t_steps + 1, self.n), np.float32)
+        reward_np[0] = carry.reward[0].cpu().numpy()
+        term_np = np.zeros_like(reward_np)
         cols = np.arange(self.n)
-        for k in range(t_steps):
+        for k in range(1, t_steps + 1):
             valid = out.valid[self.slots].astype(bool)
             first = out.first[self.slots].astype(bool)
             idx = np.nonzero(valid)[0]
@@ -184,6 +255,7 @@ class Trainer:
             b.valid[k] = vt
             b.first[k] = ft
             self.h[ft] = 0.0
+            self.anchor_h[ft] = 0.0
             self.logits_np[:] = 0.0
             it = torch.from_numpy(idx).to(dev)
             if len(idx):
@@ -191,11 +263,21 @@ class Trainer:
                 state = torch.from_numpy(out.state[rows]).to(dev)
                 b.vision[k, it] = encode_vision(vision)
                 b.state[k, it] = state
+                carry.h0[it] = self.h[it]
+                if self.beta:
+                    target, _, ah = self.anchor.step(vision, state, self.anchor_h[it])
+                    self.anchor_h[it] = ah
+                    b.anchor[k, it] = target
                 logits, value, h = self.net.step(vision, state, self.h[it])
                 self.h[it] = h
                 b.value[k, it] = value
                 self.logits_np[rows] = logits.float().cpu().numpy()
 
+            if self.cfg["league"]["enabled"]:
+                self.league.infer(out, self.logits_np, self.frozen_h)
+            seen = out.vision[rows, 6].any(axis=(1, 2))
+            self.visible[rows] += seen * cadence
+            self.env_steps += self.env.worlds
             out = self.env.step(self.logits_np)
             if not (out.acted[rows] == 1).all():
                 raise RuntimeError("the environment refused some logits")
@@ -210,21 +292,21 @@ class Trainer:
                 self.decisions += len(idx)
 
             # Rewards belong to each slot's open transition; done closes it.
-            reward = out.reward[self.slots]
-            done = out.done[self.slots].astype(bool)
-            open_ = pending >= 0
-            reward_np[pending[open_], cols[open_]] += reward[open_]
-            closing = open_ & done
-            term_np[pending[closing], cols[closing]] = 1.0
-            pending[done] = -1
-            if done.any():
-                self.on_episodes()
+            if settle(pending, reward_np, term_np, out, self.slots):
+                self.on_episodes(out, rows[seen])
         b.reward.copy_(torch.from_numpy(reward_np))
         b.term.copy_(torch.from_numpy(term_np))
 
-        # Bootstrap: the value of the next observation for slots that have one;
-        # a slot that is dead at the end bootstraps from its last value.
-        valid = torch.from_numpy(out.valid[self.slots].astype(bool)).to(dev)
+        # Exclude unclosed rows from this update. Bootstrap their predecessors
+        # at the deferred action's value and replay that action exactly once.
+        carry.valid.zero_()
+        carry.reward.zero_()
+        col = torch.as_tensor(cols[pending >= 0], device=dev)
+        row = torch.as_tensor(pending[pending >= 0], device=dev)
+        for key in (*fields, "reward"):
+            getattr(carry, key)[0, col] = getattr(b, key)[row, col]
+        carry.valid[0, col] = True
+        b.valid[row, col] = False
         first = torch.from_numpy(out.first[self.slots].astype(bool)).to(dev)
         boot = torch.zeros(self.n, device=dev)
         idx = np.nonzero(out.valid[self.slots])[0]
@@ -236,10 +318,7 @@ class Trainer:
                 torch.from_numpy(out.vision[rows]).to(dev), torch.from_numpy(out.state[rows]).to(dev), h
             )
             boot[it] = value
-        last_value = torch.zeros(self.n, device=dev)
-        for k in range(t_steps):
-            last_value = torch.where(b.valid[k], b.value[k], last_value)
-        boot = torch.where(valid, boot, last_value)
+        boot[col] = b.value[row, col]
         self.gae(boot)
         return out
 
@@ -258,16 +337,32 @@ class Trainer:
             next_a = torch.where(m, a, next_a)
         b.ret.copy_(b.adv + b.value)
 
-    def on_episodes(self) -> None:
+    def on_episodes(self, out, seen_rows) -> None:
         for e in self.env.take_episodes():
             self.episodes += 1
-            self.draw_opponent(e["world"])
+            period = self.spec["decision_every"]
+            self.ticks -= (-e["elapsed_ticks"]) % period
+            opponent = None
+            if self.opponent_actors:
+                opponent = self.league.finish(self.env, out, e, self.opponent_actors[0])
+                self.frozen_h[2 * e["world"] + 1].zero_()
             for a in self.learner_actors:
                 opp = [e["policies"][o] for o in range(self.n_actors) if o != a]
                 s = e["actors"][a]
+                slot = e["world"] * self.n_actors + a
+                visible = int(self.visible[slot])
+                if slot in seen_rows:
+                    visible -= (-e["elapsed_ticks"]) % period
+                self.visible[slot] = 0
                 self.episode_log.append(
                     {
-                        "opponent": "+".join(f"{o['policy']}@{o['temperature']:g}" for o in opp),
+                        "base_return": s["base_return"],
+                        "shaping_return": s["shaping_return"],
+                        "duration_s": e["elapsed_ticks"] / self.spec["tick_rate"],
+                        "visible_s": s.get("visible_seconds", s.get("visible_ticks", visible) / self.spec["tick_rate"]),
+                        "no_target_shots": s["no_target_shots"],
+                        "cells_explored": s["cells_explored"],
+                        "opponent": opponent or "+".join(f"{o['policy']}@{o['temperature']:g}" for o in opp),
                         "reward": s["reward"],
                         "kills": s["kills"],
                         "deaths": s["deaths"],
@@ -306,13 +401,18 @@ class Trainer:
         b, p = self.buf, self.cfg["ppo"]
         valid = b.valid
         adv_all = b.adv[valid]
-        adv_mean, adv_std = adv_all.mean(), adv_all.std().clamp_min(1e-8)
+        if not adv_all.numel():
+            return dict.fromkeys(("policy_loss", "value_loss", "entropy", "approx_kl",
+                                  "clip_frac", "explained_var", "epochs"), 0.)
+        adv_mean, adv_std = adv_all.mean(), adv_all.std(unbiased=False).clamp_min(1e-8)
         stats: dict[str, list[float]] = defaultdict(list)
         perm_gen = torch.Generator(device="cpu").manual_seed(self.iteration)
         stop = False
         for epoch in range(p["epochs"]):
             perm = torch.randperm(self.n, generator=perm_gen).to(self.device)
             for mb in perm.chunk(p["minibatches"]):
+                if not valid[:, mb].any():
+                    continue
                 logits, value, k, slot = self.sequence(mb)
                 lp, ent = score(logits, b.move[k, slot], b.look[k, slot], b.buttons[k, slot], self.temperature)
                 old_lp = b.logp[k, slot]
@@ -328,6 +428,10 @@ class Trainer:
                 v_loss = 0.5 * v_loss.mean()
                 entropy = ent.mean()
                 loss = pg + p["value_coef"] * v_loss - p["entropy_coef"] * entropy
+                if self.beta:
+                    kl = policy_kl(logits, b.anchor[k, slot], self.temperature).mean()
+                    loss = loss + self.beta * kl
+                    stats["anchor_kl"].append(kl.item())
                 self.opt.zero_grad(set_to_none=True)
                 loss.backward()
                 grad_norm = nn.utils.clip_grad_norm_(self.net.parameters(), p["max_grad_norm"])
@@ -349,8 +453,8 @@ class Trainer:
         out["epochs"] = epoch + 1
         with torch.no_grad():
             y, v = b.ret[valid], b.value[valid]
-            var = y.var()
-            out["explained_var"] = float(1 - (y - v).var() / var) if var > 0 else 0.0
+            var = y.var(unbiased=False)
+            out["explained_var"] = float(1 - (y - v).var(unbiased=False) / var) if var > 0 else 0.0
         return out
 
     # -- checkpoints ---------------------------------------------------------
@@ -360,6 +464,15 @@ class Trainer:
 
     def training_info(self) -> dict[str, Any]:
         return {
+            "env_steps": self.env_steps,
+            "init": self.init_ref,
+            "anchor": self.anchor_ref,
+            "anchor_schedule": self.cfg["anchor"],
+            "shaping": self.cfg["shaping"],
+            "league": self.cfg["league"],
+            "calibration": self.league.state["calibration"],
+            "parent": self.parent,
+            "learner_elo": self.league.elo["learner"],
             "algorithm": "recurrent PPO",
             "run_id": self.run_dir.name,
             "iteration": self.iteration,
@@ -374,6 +487,14 @@ class Trainer:
         folder = self.run_dir / "checkpoints"
         folder.mkdir(parents=True, exist_ok=True)
         state = {
+            "env_steps": self.env_steps,
+            "init": self.init_ref,
+            "anchor": self.anchor_ref,
+            "parent": self.parent,
+            "league": self.league.state,
+            "rng": self.rng.bit_generator.state,
+            "torch_rng": torch.get_rng_state(),
+            "cuda_rng": torch.cuda.get_rng_state(self.device) if self.device.type == "cuda" else None,
             "model": self.net.state_dict(),
             "optimizer": self.opt.state_dict(),
             "iteration": self.iteration,
@@ -386,7 +507,10 @@ class Trainer:
         }
         path = folder / f"it{self.iteration:06d}.pt"
         torch.save(state, path)
-        torch.save(state, folder / "latest.pt")
+        tmp = folder / "latest.tmp"
+        torch.save(state, tmp)
+        tmp.replace(folder / "latest.pt")
+        self.league.committed()
         msg = f"  checkpoint: {path.relative_to(self.run_dir)}"
         if self.cfg["run"]["export"]:
             net = Policy()
@@ -406,19 +530,20 @@ class Trainer:
             "config": self.cfg,
             "spec": self.spec,
             "env_seed": self.env_seed,
+            "training": self.training_info(),
             "start_iteration": self.iteration,
             "trainer_commit": self.commit,
             "torch": torch.__version__,
         }
-        name = "run.json" if self.iteration == 0 else f"run-resume-it{self.iteration:06d}.json"
+        name = "run.json" if not (self.run_dir / "run.json").exists() else f"run-resume-it{self.iteration:06d}.json"
         (self.run_dir / name).write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
         print(
             f"run {self.run_dir}\n{self.spec['sim_version']}, {self.env.worlds} worlds, {self.n} learner slots, "
             f"{self.spec['threads']} env threads, device {self.device}, T={self.temperature:g}"
         )
-        for w in range(self.env.worlds):
-            self.draw_opponent(w)
         out = self.env.reset()
+        if self.opponent_actors:
+            self.league.start(self.env, out, self.opponent_actors[0])
         metrics = (self.run_dir / "metrics.jsonl").open("a", encoding="utf-8")
         signal.signal(signal.SIGINT, lambda *_: setattr(self, "stop", True))
         total = r["iterations"]
@@ -438,6 +563,9 @@ class Trainer:
                 stats = self.update()
                 t2 = time.perf_counter()
                 self.iteration += 1
+                if self.cfg["league"]["enabled"] and self.iteration % self.cfg["league"]["snapshot_every"] == 0:
+                    self.league.snapshot(self.iteration, self.net)
+                self.league.select()
                 self.log(metrics, stats, self.decisions - d0, t1 - t0, t2 - t1)
                 if self.iteration % r["checkpoint_every"] == 0:
                     self.checkpoint()
@@ -450,7 +578,17 @@ class Trainer:
 
     def log(self, f, stats: dict[str, float], decisions: int, t_roll: float, t_upd: float) -> None:
         eps, self.episode_log = self.episode_log, []
+        speed = self.ticks / self.spec["tick_rate"] / (t_roll + t_upd)
+        if self.cfg["league"]["enabled"]:
+            self.league.folder.mkdir(parents=True, exist_ok=True)
+            (self.league.folder / "elo.json").write_text(json.dumps(self.league.elo, indent=2), encoding="utf8")
         row: dict[str, Any] = {
+            "env_steps": self.env_steps,
+            "sim_seconds_per_s": speed,
+            "sim_seconds_per_s_per_world": speed / self.env.worlds,
+            "shaping": self.weights,
+            "anchor_beta": self.beta,
+            "learner_elo": self.league.elo["learner"],
             "iteration": self.iteration,
             "decisions": self.decisions,
             "episodes": self.episodes,
@@ -493,9 +631,13 @@ def main() -> None:
     ap.add_argument("--resume", help="a run folder: continue from its checkpoints/latest.pt")
     ap.add_argument("--init", metavar="CKPT")
     ap.add_argument("--anchor", metavar="CKPT")
+    ap.add_argument("--promote", metavar="POOL_RUN")
     args = ap.parse_args()
-    if args.init is not None or args.anchor is not None:
-        ap.error("--init and --anchor are not implemented yet")
+    if args.resume and any((args.promote, args.config, args.name, args.init, args.anchor,
+                            args.iterations is not None, args.worlds is not None)):
+        ap.error("--resume uses the exact saved configuration")
+    if args.promote and (args.init or args.anchor):
+        ap.error("--promote inherits weights and anchor")
 
     overrides: dict[str, Any] = {}
     if args.iterations is not None:
@@ -504,13 +646,13 @@ def main() -> None:
         overrides["env.worlds"] = args.worlds
 
     resume = None
-    if args.resume:
-        run_dir = Path(args.resume)
+    if args.resume or args.promote:
+        run_dir = Path(args.resume or args.promote)
         resume = torch.load(run_dir / "checkpoints" / "latest.pt", map_location="cpu", weights_only=False)
+        if "env_steps" not in resume:
+            ap.error("pre-v3 checkpoint lacks schedule counters, use --init for compatible weights")
+    if args.resume:
         cfg = resume["config"]
-        for dotted, v in overrides.items():
-            s, k = dotted.split(".", 1)
-            cfg[s][k] = v
         config_mod.validate(cfg)
     else:
         if not args.config:
@@ -518,10 +660,19 @@ def main() -> None:
         cfg = config_mod.load(args.config, overrides)
         if args.name:
             cfg["run"]["name"] = args.name
+        if args.promote:
+            parent = resume["config"]
+            if parent["league"]["enabled"] or not cfg["league"]["enabled"]:
+                ap.error("--promote requires a pool parent and league destination")
+            for section in ("anchor", "shaping"):
+                if cfg[section] != parent[section]:
+                    ap.error(f"keep the parent's {section} schedule for continuous promotion")
+            if cfg["run"]["iterations"] and cfg["run"]["iterations"] <= resume["iteration"]:
+                ap.error("iterations must exceed the parent's global iteration")
         stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         run_dir = RUNS / f"{cfg['run']['name']}-{stamp}"
         run_dir.mkdir(parents=True)
-    Trainer(cfg, run_dir, resume).run()
+    Trainer(cfg, run_dir, resume, init=args.init, anchor=args.anchor, promote=args.promote).run()
 
 
 if __name__ == "__main__":
