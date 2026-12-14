@@ -513,10 +513,15 @@ class Trainer:
         self.league.committed()
         msg = f"  checkpoint: {path.relative_to(self.run_dir)}"
         if self.cfg["run"]["export"]:
-            net = Policy()
-            net.load_state_dict({k: v.cpu() for k, v in self.net.state_dict().items()})
-            onnx = export(net, self.run_dir / "export" / self.model_id(), self.spec, self.model_id(), self.training_info())
-            msg += f", {onnx.relative_to(self.run_dir)}"
+            # The .pt above is the run's progress; a failed export must not end
+            # the run (re-export later with `python -m fps_trainer.export`).
+            try:
+                net = Policy()
+                net.load_state_dict({k: v.cpu() for k, v in self.net.state_dict().items()})
+                onnx = export(net, self.run_dir / "export" / self.model_id(), self.spec, self.model_id(), self.training_info())
+                msg += f", {onnx.relative_to(self.run_dir)}"
+            except Exception as e:
+                msg += f"\n  WARNING: ONNX export failed, training continues: {e}"
         print(msg)
         if self.cfg["record"]["at_checkpoint"]:
             self.request_recording("checkpoint")

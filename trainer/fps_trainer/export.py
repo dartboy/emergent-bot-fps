@@ -132,14 +132,17 @@ def export(net: Policy, folder: Path, spec: dict[str, Any], model_id: str, train
     return onnx_path
 
 
-def check_onnx(path: Path, args, want: list[np.ndarray], tol: float = 1e-4) -> None:
+def check_onnx(path: Path, args, want: list[np.ndarray], rtol: float = 1e-3, atol: float = 1e-4) -> None:
+    # onnxruntime and PyTorch sum in different orders, so float32 rounding
+    # differs and grows with the weights' magnitude: allow a relative error on
+    # top of the absolute one. A broken export is off by far more than this.
     import onnxruntime as ort
 
     sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     got = sess.run(["logits", "hidden_out"], {"vision": args[0].numpy(), "state": args[1].numpy(), "hidden_in": args[2].numpy()})
     for name, a, b in zip(("logits", "hidden_out"), got, want):
-        err = float(np.abs(a - b).max())
-        if not err < tol:
+        if not np.allclose(a, b, rtol=rtol, atol=atol):
+            err = float(np.abs(a - b).max())
             raise RuntimeError(f"ONNX {name} differs from PyTorch by {err:.2e}")
 
 
