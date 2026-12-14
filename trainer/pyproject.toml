@@ -21,6 +21,10 @@ dependencies = [
   "onnxruntime>=1.23",
 ]
 
+[project.scripts]
+fps-extract = "fps_trainer.dataset:extract"
+fps-bc = "fps_trainer.bc:main"
+
 [tool.uv]
 package = false
 

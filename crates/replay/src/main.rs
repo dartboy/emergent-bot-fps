@@ -6,6 +6,8 @@
 //!       Print tuning defaults, ranges and steps as JSON.
 //!   replay verify FILE...
 //!       Rerun browser recordings (fps-recording-v1) and check every tick's hash.
+//!   replay extract FILE... --out DIR [--workers N] [--label-shift T] [--idle-seconds S]
+//!       Verify human recordings and stream observation and action arrays.
 //!   replay gen-fixture [--out FILE] [--ticks N] [--seed S] [--map-seed M [--side A|B]]
 //!       Write a native recording for the native/WASM parity check (arena,
 //!       or the generated map M), with sensor digests from actor 0 every
@@ -22,6 +24,7 @@
 //!   replay mapgen --count N [--start S]
 //!       Sweep N map seeds: rejection rate, fallbacks, worst generation time.
 
+mod extract;
 mod mapgen;
 mod recording;
 
@@ -44,6 +47,12 @@ fn main() {
             .cloned()
     };
     match cmd {
+        "extract" => {
+            if let Err(e) = extract::run(rest) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
         "bench" => bench(
             opt("--ticks")
                 .and_then(|s| s.parse().ok())
@@ -127,7 +136,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: replay [bench|tuning|verify|gen-fixture|mapgen] ...");
+            eprintln!("usage: replay [bench|tuning|verify|extract|gen-fixture|mapgen] ...");
             std::process::exit(2);
         }
     }
