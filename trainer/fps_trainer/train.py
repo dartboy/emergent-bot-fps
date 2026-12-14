@@ -802,7 +802,7 @@ class Trainer:
             scenarios = [dict(c.specs[s], id=s, weight=mix[s]) for s in gate["scenarios"]]
             actors = [dict(a, temperature=1.) if a["policy"] == "external" else a
                       for a in self.cfg["env"]["actors"]]
-            cfg = dict(self.cfg["env"], worlds=min(8, count), threads=2, actors=actors,
+            cfg = dict(self.cfg["env"], worlds=min(32, count), threads=4, actors=actors,
                        seed=731001 + c.ids.index(name), scenarios=scenarios)
             env = ArenaEnv(cfg)
             out = env.reset()

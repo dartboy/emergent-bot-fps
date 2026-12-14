@@ -223,6 +223,8 @@ blend_weight = 0.5
 
 **Done when:** the rehearsal ran clean and the user has started the day run.
 
+**Rehearsal done 2026-12-14** (queue and day config by Codex in `f9da03c`; rehearsal and calibration by Claude). It ran 20 minutes through `fps-supervise queue` with an export failure, a crash and a NaN injected. All three were handled, and the queue entry ended `done`. A live Ctrl-C test stopped the run cleanly with exit 0 and no restart. Stage budgets were rescaled to the measured throughput (420/340 iterations). Gates were kept after checking them against the random floor and the early learning curves (see DECISIONS, Phase 6). Reviews now run on 32 worlds. Still open: the user starts the day run, and the keep-awake check needs an elevated `powercfg /requests`.
+
 ---
 
 ## Phase 7: Self-play fork (Python)

@@ -1,9 +1,16 @@
-# T7 estimate, pending rehearsal. 96 x 128 = 12,288 decisions/iteration.
-# Phase 4 env-only decisions/s: move 11,143, navigate 7,643, explore 8,315,
-# dummy 11,656. Budget these at the 32-world mixed learner rate of 1,300/s.
-# Bot proxy: 96-world match learner 1,700 x (3,118 bot / 3,391 match) = 1,563/s.
-# 5 x 190 x 12,288 / 1,300 + 160 x 12,288 / 1,563 = ~10,238 s (2.84 h),
-# leaving ~9 min for saves/reviews before the three-hour blend target.
+# Stage budgets, calibrated in the Phase 6 rehearsal (2026-12-14, 96 worlds, RTX 5080).
+# 96 x 128 = 12,288 decisions/iteration. Measured learner decisions/s with
+# the focus on each stage: move/move_search ~3,370, navigate ~3,010,
+# aim_static ~3,140, track ~3,280 (drills ~3.8 s/iteration), engage_passive
+# ~2,290 (5.4 s/iteration), full_game blend ~2,400.
+# Worst case (every stage times out): 5 x 420 x 3.8 s + 340 x 5.4 s
+# = ~9,820 s (2.7 h), plus ~6 reviews of about a minute each, so every
+# stage is unlocked by about 3 h and the rest of the 6 h run blends (T7).
+# Gates: move and move_search reached 1.0 and 0.91 in review after only 19
+# focus iterations each, so their thresholds stay. The other stages saw too
+# few focus iterations to set a curve; their draft thresholds stay and the
+# timeout path (T7) keeps them in the mix. Random-policy floor per scenario
+# is in DECISIONS (Phase 6).
 
 [curriculum]
 name = "foundation"
@@ -72,26 +79,26 @@ kind = "match"
 [[stage]]
 id = "move"
 scenarios = { visible = 1 }
-gate = { metric = "success", min = 0.85, window = 512 }  # calibrate in rehearsal
+gate = { metric = "success", min = 0.85, window = 512 }
 min_iters = 30
-max_iters = 190
+max_iters = 420
 blend_weight = 0.5
 
 [[stage]]
 id = "move_search"
 scenarios = { search = 1 }
-gate = { metric = "success", min = 0.80, window = 512 }  # calibrate in rehearsal
+gate = { metric = "success", min = 0.80, window = 512 }
 min_iters = 30
-max_iters = 190
+max_iters = 420
 blend_weight = 0.5
 
 [[stage]]
 id = "navigate"
 scenarios = { hidden = 7, survey = 3 }
 min_iters = 30
-max_iters = 190
+max_iters = 420
 blend_weight = 1
-[stage.gate]  # calibrate in rehearsal
+[stage.gate]
 window = 512
 conditions = [
   { metric = "success", min = 0.70 },
@@ -101,25 +108,25 @@ conditions = [
 [[stage]]
 id = "aim_static"
 scenarios = { static = 1 }
-gate = { metric = "success", min = 0.80, window = 512 }  # calibrate in rehearsal
+gate = { metric = "success", min = 0.80, window = 512 }
 min_iters = 30
-max_iters = 190
+max_iters = 420
 blend_weight = 1
 
 [[stage]]
 id = "track"
 scenarios = { strafe = 4, jump = 2, random = 2, generated = 2 }
-gate = { scenarios = ["strafe"], metric = "kills_per_minute", min = 3, window = 256 }  # calibrate in rehearsal
+gate = { scenarios = ["strafe"], metric = "kills_per_minute", min = 3, window = 256 }
 min_iters = 30
-max_iters = 190
+max_iters = 420
 blend_weight = 1
 
 [[stage]]
 id = "engage_passive"
 scenarios = { passive = 3, weak = 1 }
-gate = { metric = "success", min = 0.70, window = 256 }  # calibrate in rehearsal
+gate = { metric = "success", min = 0.70, window = 256 }
 min_iters = 30
-max_iters = 160
+max_iters = 340
 blend_weight = 1
 
 [[stage]]
