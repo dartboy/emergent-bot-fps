@@ -879,13 +879,23 @@ mod tests {
         assert_eq!(s.actor_count(), 2);
         let info = s.level_info();
         assert!(
-            info.contains(r#""level_id":"gen_v2:ffffffffffffffff""#),
+            info.contains(r#""level_id":"gen_v3:standard:ffffffffffffffff""#),
             "{info}"
         );
         assert!(
             info.contains(r#""map_seed":"18446744073709551615","side":"B""#),
             "{info}"
         );
+        let training = Sim::with_map(
+            3,
+            "{}",
+            r#"{"kind":"generated","map_seed":"42","side":"A","profile":"training","pair_mode":"any"}"#,
+        )
+        .ok()
+        .unwrap();
+        let info = training.level_info();
+        assert!(info.contains("gen_v3:training:000000000000002a"));
+        assert!(info.contains(r#""pair_mode":"any""#));
         let m = sim::mapgen::generate(u64::MAX);
         assert_eq!(s.boxes_len(), m.boxes.len() * BOX_FIELDS.len());
         let a = Sim::with_map(1, "{}", r#"{"kind":"arena"}"#).ok().unwrap();

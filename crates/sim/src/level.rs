@@ -214,7 +214,7 @@ pub enum MapSpec {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Level {
-    /// `arena_v1`, or `gen_v2:<map seed hex>` for generated maps.
+    /// `arena_v1`, or `gen_v3:<profile>:<map seed hex>` for generated maps.
     pub id: String,
     pub boxes: Vec<Obb>,
     pub player_spawn: SpawnPoint,
@@ -222,7 +222,7 @@ pub struct Level {
     pub pickup_spawns: Vec<PickupSpawn>,
     /// Generated maps only.
     pub symmetry: Option<Symmetry>,
-    /// Side A and side B spawns (generated maps only).
+    /// Reference pair for generated maps. The world samples its own start.
     pub spawns: Option<[SpawnPoint; 2]>,
     pub spawn_candidates: Vec<SpawnPoint>,
     pub spawn_pairs: Vec<(u16, u16)>,

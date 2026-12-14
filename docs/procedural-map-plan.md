@@ -1,5 +1,45 @@
 # Plan: procedurally generated symmetric maps
 
+## Current generator rules (gen_v3, 2026-12-13)
+
+This section supersedes the historical implementation plan below. The
+playground retains its fixed starts. Generated layouts use the map seed
+and profile. Their IDs are `gen_v3:<profile>:<16 lowercase hex digits>`.
+Recover gen_v2 from the pre-v3 Git revision. Reject incompatible recordings
+before rebuilding them.
+
+- Standard spans 40–80 m and Training spans 20–80 m in 4 m increments.
+  The shorter dimension controls feature gates. Fill accounts for pieces
+  already placed in the A half. At 20–32 m use tall walls, pillars and a
+  mirrored low wall only. Lane repairs can add tall blockers.
+- From 36 m, 4–7 m square mesas rise to pillar height (3 m). A 35° ramp
+  reaches each top. From 44 m the approach may start with a 10°, 15° or
+  20° ramp to a 1.5 m ledge. Ramp feet continue 0.5 m into their base.
+  Mesas at least 5 m wide can carry zero to two crates. From 52 m a
+  2 × 10 m bridge can join symmetric mesas with 2.5 m clear underneath.
+- Keep distinct grid nodes for stacked surfaces. Test capsule clearance
+  with a slope correction and connect ramp nodes along their plane and
+  into landings. Require reachable decks and mesa tops. Keep the 30%
+  ground lane limit. Each standing cell at 3 m must see less than 80%
+  of the walkable floor samples on a 5 × 5 lattice, measured from
+  standing eye height to 0.1 m above the floor.
+- Publish 6–16 floor candidates in adjacent symmetry pairs. Reserve 2 m
+  clearance, require 1 m or taller cover within min(6 m, width / 5) and
+  keep pickups 6 m away horizontally. Check mutual reachability through
+  the reference start. Cross-side pairs must be at least max(10 m, 45%
+  of the diagonal) apart with all standing and crouching eye fan rays
+  blocked. Require two valid pairs including a symmetric one. The fixed
+  fallback uses a fixed candidate stream.
+- Generated specs accept `profile` (default `standard`) and `pair_mode`
+  (default `mirrored`, or `any` for all valid pairs). The world seed picks
+  the pair. Swapping sides exchanges endpoints. Simultaneous respawns
+  draw again at the current tick. With a living opponent inside 2 m of
+  the previous start, prefer its hidden counterpart, then another sampled
+  hidden point at least 2 m away, then the farthest clear point. Equal
+  distances favor the later candidate. Never overlap a living pawn.
+
+## Historical gen_v1 handoff
+
 Handoff for an agent implementing seeded, symmetric 1v1 arenas. Written
 2026-12-12 against `master` at `45c2e98`. Decisions below were agreed with the
 user; anything marked **Implementer's call** is open.
