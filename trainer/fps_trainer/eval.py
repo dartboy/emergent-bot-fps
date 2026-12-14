@@ -9,6 +9,7 @@ import numpy as np
 
 from .config import PRESETS
 from .league import rate
+from .runs import resolve
 
 CLASSIC = "scripted:classic"
 
@@ -106,7 +107,7 @@ def main():
     from .model import Policy
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("checkpoints", nargs="*", type=Path)
+    parser.add_argument("checkpoints", nargs="*")
     parser.add_argument("--presets", nargs="*", choices=PRESETS, default=PRESETS)
     parser.add_argument("--matches", type=int, default=10)
     parser.add_argument("--out", type=Path, required=True)
@@ -114,7 +115,8 @@ def main():
     torch.set_num_threads(2)
     names = ["scripted:" + p for p in args.presets]
     models = {}
-    for path in args.checkpoints:
+    for ref in args.checkpoints:
+        path = resolve(ref).path
         state = torch.load(path, map_location="cpu", weights_only=False)
         name = state.get("model_id", str(path))
         net = Policy().eval().requires_grad_(False)

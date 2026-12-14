@@ -382,3 +382,13 @@ Every one of the 72 matches on each profile had a kill within 60 s. Pool and lea
 - Elo needs a preset calibration (`fps_trainer.eval`) before it means much.
 - Trainer restarts discard unfinished worlds and pending actions; checkpoints resume at saved counters.
 - Extraction accepts only recordings from the current client build (or `dev`); old recordings must be re-recorded, not rehashed, to be used for imitation.
+
+## Trainer v4, Phase 1 (run layout and forks), 2026-12-14
+
+| Topic | Decision |
+| --- | --- |
+| Run identity (T16) | `fps-train` creates `runs/<program>/<name>`. Default program is `misc`. Explicit names are unique within a program. Unnamed runs take the first free config stem plus a number starting at 1. Flat runs stay in place. |
+| Lineage (T10) | `fps-runs` reads one registry row per run. Resolve latest to its numbered checkpoint when available. Store the parent, milestone and changed dotted keys in `run.json`. Compare arrays as a unit and use null for absent keys. |
+| Fork state | Start from weights with fresh RNG and an explicit optional anchor. Keep Adam state, counters (including the fade clock) and league independently. The destination learning rate applies even with inherited Adam state. Resume restores the full checkpoint. |
+| Models | Use `program/run@itN` across manifests, evaluation and league ratings. A stage, when supplied, prefixes `itN` with `stage.`. ONNX filenames use the last component. League files use a hash of the full id so parent and child iterations can coexist. |
+| Historical forks | Pruned league snapshots are still deleted once the next checkpoint commits, so league folders stay bounded on long runs. `--keep league` copies the selected checkpoint's snapshots into the child; from an older checkpoint whose snapshots were pruned it fails with "missing league snapshot" (fork without `league` instead). |

@@ -2,7 +2,7 @@
 
     uv run python -m fps_trainer.export runs/<run>/checkpoints/latest.pt [--out DIR]
 
-Writes `<model_id>.onnx` and `manifest.json` into a folder of their own and
+Writes `<model_id basename>.onnx` and `manifest.json` into a folder of their own and
 checks the ONNX graph against PyTorch with ONNX Runtime.
 """
 
@@ -20,6 +20,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from .runs import resolve
 from .model import BUTTON_NAMES, HIDDEN_SIZE, LOGITS_SIZE, STATE_SIZE, VISION_SHAPE, ExportPolicy, Policy
 
 OPSET = 18
@@ -100,12 +101,12 @@ def manifest(spec: dict[str, Any], model_id: str, onnx_file: str, training: dict
 
 
 def export(net: Policy, folder: Path, spec: dict[str, Any], model_id: str, training: dict[str, Any]) -> Path:
-    """Export `net` to `folder/<model_id>.onnx` + `folder/manifest.json`; returns the ONNX path."""
+    """Export `net` to `folder/<model_id basename>.onnx` + `folder/manifest.json`; returns the ONNX path."""
     folder.mkdir(parents=True, exist_ok=True)
     # The exporter warns about optional packages (torchvision, triton) it does not need.
     for name in ("torch.onnx", "torch.utils.flop_counter"):
         logging.getLogger(name).setLevel(logging.ERROR)
-    onnx_path = folder / f"{model_id}.onnx"
+    onnx_path = folder / f"{Path(model_id).name}.onnx"
     module = ExportPolicy(net).to("cpu").eval()
     g = torch.Generator().manual_seed(0)
     args = (
@@ -152,11 +153,12 @@ def main() -> None:
     ap.add_argument("checkpoint")
     ap.add_argument("--out", help="output folder (default: <run>/export/<model_id>)")
     args = ap.parse_args()
-    ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    ref = resolve(args.checkpoint)
+    ckpt = torch.load(ref.path, map_location="cpu", weights_only=False)
     net = Policy()
     net.load_state_dict(ckpt["model"])
     model_id = ckpt["model_id"]
-    run_dir = Path(args.checkpoint).resolve().parent.parent
+    run_dir = ref.folder
     out = Path(args.out) if args.out else run_dir / "export" / model_id
     path = export(net, out, ckpt["spec"], model_id, ckpt["training"])
     print(f"wrote {path} and {out / 'manifest.json'}")

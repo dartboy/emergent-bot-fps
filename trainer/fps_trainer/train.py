@@ -1,9 +1,9 @@
 """Headless recurrent PPO against a weighted pool and frozen snapshots.
 
-    uv run python -m fps_trainer.train configs/fragger.toml [--name NAME] [--iterations N]
-    uv run python -m fps_trainer.train --resume runs/<run>
+    uv run fps-train new configs/fragger.toml
+    uv run fps-train resume misc/fragger
 
-A run folder `runs/<name>-<time>/` holds:
+A run folder `runs/<program>/<run>/` holds:
 
 - `run.json`: the resolved config, the environment spec (SIM_VERSION,
   MAPGEN_VERSION, contract versions), the environment seed and the trainer
@@ -22,12 +22,11 @@ environment delivers with the slot's next valid observation or with `done`;
 
 from __future__ import annotations
 
-import argparse
 import datetime as dt
-import json
 import hashlib
+import json
+import shutil
 import signal
-import sys
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -39,13 +38,11 @@ from torch import nn
 
 from arena_env import ArenaEnv
 
-from . import config as config_mod
+from . import runs
 from .league import League, learner_slots, schedule, settle
 from .model import MOVE_MEAN, MOVE_SPREAD, LOOK_X, LOOK_Y, BUTTONS, LOG_SPREAD_MIN, LOG_SPREAD_MAX
 from .export import export, trainer_commit
 from .model import HIDDEN_SIZE, LOGITS_SIZE, STATE_SIZE, VISION_SHAPE, Policy, decode_vision, encode_vision, score
-
-RUNS = Path(__file__).resolve().parents[1] / "runs"
 
 
 def policy_kl(logits, target, temperature):
@@ -112,9 +109,13 @@ class Rollout:
 
 
 class Trainer:
-    def __init__(self, cfg: dict[str, Any], run_dir: Path, resume=None, *, init=None, anchor=None, promote=None):
+    def __init__(self, cfg: dict[str, Any], run_dir: Path, run_id, state, *, resume=False,
+                 parent=None, diff=None, source=None):
         self.cfg = cfg
         self.run_dir = run_dir
+        self.run_id = run_id
+        self.parent = parent
+        self.diff = diff or {}
         r, p = cfg["run"], cfg["ppo"]
         torch.set_num_threads(r["torch_threads"])
         if r["device"].startswith("cuda") and not torch.cuda.is_available():
@@ -128,7 +129,7 @@ class Trainer:
 
         # A resumed run must not replay the episodes it already played: its
         # environment seed also depends on the iteration it resumes from.
-        start = resume["iteration"] if resume else 0
+        start = state.get("iteration", 0)
         self.env_seed = r["seed"] if start == 0 else (r["seed"] * 1_000_003 + start) % 2**53
         env_cfg = dict(cfg["env"], seed=self.env_seed)
         self.env = ArenaEnv(env_cfg)
@@ -145,25 +146,22 @@ class Trainer:
 
         self.net = Policy().to(self.device)
         self.opt = torch.optim.Adam(self.net.parameters(), lr=p["lr"], eps=1e-5)
-        self.iteration = 0
-        self.decisions = 0
-        self.episodes = 0
-        self.parent = str(Path(promote).resolve()) if promote else None
-        self.env_steps = 0
-        self.init_ref = load_weights(self.net, init, self.spec) if init else None
-        self.anchor_ref = {"path": anchor} if anchor else None
+        self.iteration = start
+        self.decisions = state.get("decisions", 0)
+        self.episodes = state.get("episodes", 0)
+        self.env_steps = state.get("env_steps", 0)
+        self.init_ref = state.get("init")
+        self.anchor_ref = state.get("anchor")
         self.anchor = None
-        if resume is not None:
-            check_contract(resume["spec"], self.spec)
-            self.parent = self.parent or resume.get("parent")
-            self.env_steps = resume["env_steps"]
-            self.init_ref = resume["init"]
-            self.anchor_ref = resume["anchor"]
-            self.net.load_state_dict(resume["model"])
-            self.opt.load_state_dict(resume["optimizer"])
-            self.iteration = resume["iteration"]
-            self.decisions = resume["decisions"]
-            self.episodes = resume["episodes"]
+        if state.get("spec") is not None:
+            check_contract(state["spec"], self.spec)
+        if "model" in state:
+            self.net.load_state_dict(state["model"])
+        if "optimizer" in state:
+            self.opt.load_state_dict(state["optimizer"])
+            if not resume:
+                for group in self.opt.param_groups:
+                    group["lr"] = p["lr"]
 
         self.rng = np.random.default_rng(r["seed"] + 7919 * self.iteration)
         if self.anchor_ref:
@@ -171,16 +169,17 @@ class Trainer:
             self.anchor_ref = load_weights(self.anchor, self.anchor_ref["path"], self.spec,
                                            self.anchor_ref.get("sha256"))
         if resume:
-            self.rng.bit_generator.state = resume["rng"]
-            torch.set_rng_state(resume["torch_rng"])
-            if self.device.type == "cuda" and resume.get("cuda_rng") is not None:
-                torch.cuda.set_rng_state(resume["cuda_rng"], self.device)
-        self.league = League(cfg, run_dir / "league", self.rng, resume["league"] if resume else None,
-                             promote=bool(promote))
+            self.rng.bit_generator.state = state["rng"]
+            torch.set_rng_state(state["torch_rng"])
+            if self.device.type == "cuda" and state.get("cuda_rng") is not None:
+                torch.cuda.set_rng_state(state["cuda_rng"], self.device)
+        self.league = League(cfg, run_dir / "league", self.rng, state.get("league"), run_id=run_id)
         self.visible = np.zeros(self.env.slots, np.int64)
-        if promote:
-            self.league.snapshot(self.iteration, self.net)
         for name in self.league.snapshots:
+            if source:
+                self.league.folder.mkdir(parents=True, exist_ok=True)
+                path = self.league.path(name)
+                shutil.copyfile(source / "league" / path.name, path)
             if not self.league.path(name).is_file():
                 raise FileNotFoundError(f"missing league snapshot {name}")
         # Row zero is reserved for a previous rollout's unsettled decision.
@@ -207,7 +206,7 @@ class Trainer:
                 self.env.record_next(
                     w,
                     {
-                        "run": self.run_dir.name,
+                        "run": self.run_id,
                         "requested_at_iteration": self.iteration,
                         "reason": reason,
                         "decisions": self.decisions,
@@ -399,7 +398,7 @@ class Trainer:
         return logits, value, k, slot
 
     def warming_up(self) -> bool:
-        """Critic warm-up: an --init run's first `ppo.critic_warmup_iters` iterations."""
+        """Warm up the value head after loading initial weights."""
         return self.init_ref is not None and self.iteration < self.cfg["ppo"]["critic_warmup_iters"]
 
     def update(self) -> dict[str, float]:
@@ -475,7 +474,7 @@ class Trainer:
     # -- checkpoints ---------------------------------------------------------
 
     def model_id(self) -> str:
-        return f"{self.run_dir.name}-it{self.iteration:06d}"
+        return runs.model_id(self.run_id, self.iteration)
 
     def training_info(self) -> dict[str, Any]:
         return {
@@ -489,7 +488,7 @@ class Trainer:
             "parent": self.parent,
             "learner_elo": self.league.elo["learner"],
             "algorithm": "recurrent PPO",
-            "run_id": self.run_dir.name,
+            "run_id": self.run_id,
             "iteration": self.iteration,
             "decisions": self.decisions,
             "episodes": self.episodes,
@@ -547,6 +546,9 @@ class Trainer:
         r, p = self.cfg["run"], self.cfg["ppo"]
         self.commit = trainer_commit()
         info = {
+            "id": self.run_id,
+            "parent": self.parent,
+            "config_diff": self.diff,
             "config": self.cfg,
             "spec": self.spec,
             "env_seed": self.env_seed,
@@ -644,57 +646,9 @@ class Trainer:
 
 
 def main() -> None:
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("config", nargs="?", help="run config (TOML)")
-    ap.add_argument("--name", help="run name (default: run.name from the config)")
-    ap.add_argument("--iterations", type=int, help="override run.iterations")
-    ap.add_argument("--worlds", type=int, help="override env.worlds")
-    ap.add_argument("--resume", help="a run folder: continue from its checkpoints/latest.pt")
-    ap.add_argument("--init", metavar="CKPT")
-    ap.add_argument("--anchor", metavar="CKPT")
-    ap.add_argument("--promote", metavar="POOL_RUN")
-    args = ap.parse_args()
-    if args.resume and any((args.promote, args.config, args.name, args.init, args.anchor,
-                            args.iterations is not None, args.worlds is not None)):
-        ap.error("--resume uses the exact saved configuration")
-    if args.promote and (args.init or args.anchor):
-        ap.error("--promote inherits weights and anchor")
+    from .cli import main as launch
 
-    overrides: dict[str, Any] = {}
-    if args.iterations is not None:
-        overrides["run.iterations"] = args.iterations
-    if args.worlds is not None:
-        overrides["env.worlds"] = args.worlds
-
-    resume = None
-    if args.resume or args.promote:
-        run_dir = Path(args.resume or args.promote)
-        resume = torch.load(run_dir / "checkpoints" / "latest.pt", map_location="cpu", weights_only=False)
-        if "env_steps" not in resume:
-            ap.error("pre-v3 checkpoint lacks schedule counters, use --init for compatible weights")
-    if args.resume:
-        cfg = resume["config"]
-        config_mod.validate(cfg)
-    else:
-        if not args.config:
-            ap.error("give a config file or --resume")
-        cfg = config_mod.load(args.config, overrides)
-        if args.name:
-            cfg["run"]["name"] = args.name
-        if args.promote:
-            parent = resume["config"]
-            if parent["league"]["enabled"] or not cfg["league"]["enabled"]:
-                ap.error("--promote requires a pool parent and league destination")
-            for section in ("anchor", "shaping"):
-                if cfg[section] != parent[section]:
-                    ap.error(f"keep the parent's {section} schedule for continuous promotion")
-            if cfg["run"]["iterations"] and cfg["run"]["iterations"] <= resume["iteration"]:
-                ap.error("iterations must exceed the parent's global iteration")
-        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-        run_dir = RUNS / f"{cfg['run']['name']}-{stamp}"
-        run_dir.mkdir(parents=True)
-    Trainer(cfg, run_dir, resume, init=args.init, anchor=args.anchor, promote=args.promote).run()
+    launch(Trainer)
 
 
 if __name__ == "__main__":

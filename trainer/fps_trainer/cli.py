@@ -1,0 +1,128 @@
+"""Command line and checkpoint selection for fps-train."""
+
+import argparse
+import hashlib
+import sys
+from pathlib import Path
+
+from . import config, runs
+
+
+def arguments(argv):
+    parser = argparse.ArgumentParser(prog="fps-train")
+    parser.set_defaults(config=None, name=None, anchor=None, keep=set(), overrides=[], ref=None)
+    if argv and argv[0] not in ("new", "resume", "fork", "-h", "--help"):
+        print("Deprecated trainer syntax. Use fps-train new, resume or fork and --set.", file=sys.stderr)
+        parser.add_argument("config", nargs="?")
+        parser.add_argument("--name")
+        parser.add_argument("--iterations", type=int)
+        parser.add_argument("--worlds", type=int)
+        parser.add_argument("--resume")
+        parser.add_argument("--init")
+        parser.add_argument("--anchor")
+        args = parser.parse_args(argv)
+        for key, value in (("env.worlds", args.worlds), ("run.iterations", args.iterations)):
+            if value is not None:
+                args.overrides.append(f"{key}={value}")
+        if args.resume and any((args.config, args.name, args.init, args.anchor, args.overrides)):
+            parser.error("--resume uses the saved configuration")
+        if not args.resume and not args.config:
+            parser.error("give a config file or --resume")
+        args.command = "resume" if args.resume else "fork" if args.init else "new"
+        args.ref = args.resume or args.init
+        return args
+
+    commands = parser.add_subparsers(dest="command", required=True)
+    new = commands.add_parser("new")
+    commands.add_parser("resume").add_argument("ref")
+    fork = commands.add_parser("fork")
+    fork.add_argument("ref")
+    fork.add_argument("--keep", type=runs.parse_keep, default=set(), metavar="optimizer,counters,league")
+    fork.add_argument("--anchor")
+    for command in (new, fork):
+        command.add_argument("config")
+        command.add_argument("--name")
+        command.add_argument("--set", dest="overrides", action="extend", default=[], nargs="+", metavar="section.key=value")
+    return parser.parse_args(argv)
+
+
+def launch(args, trainer):
+    import torch
+
+    resume = args.command == "resume"
+    state = {}
+    parent = source = parent_config = None
+    diff = {}
+    if args.ref:
+        ref = runs.resolve(args.ref)
+        if resume and ref.path != ref.folder / "checkpoints/latest.pt":
+            raise ValueError("resume needs a run or its latest.pt, use fork for earlier checkpoints")
+        saved = torch.load(ref.path, map_location="cpu", weights_only=False)
+        if resume:
+            if "env_steps" not in saved:
+                raise ValueError("checkpoint lacks schedule counters, use fork for compatible weights")
+            state = saved
+            cfg = saved["config"]
+            config.validate(cfg)
+            folder = ref.folder
+            run_id = ref.id if folder.is_relative_to(runs.RUNS) else folder.name
+            parent = saved.get("parent")
+        else:
+            state = runs.fork_state(saved, args.keep)
+            parent = ref.parent(saved)
+            source = ref.folder
+            parent_config = saved.get("config") or ref.metadata().get("config")
+            if "iteration" in state:
+                # Preserve an in-progress warm-up, including the absence of one.
+                state["init"] = saved.get("init")
+            else:
+                with Path(parent["checkpoint"]).open("rb") as file:
+                    digest = hashlib.file_digest(file, "sha256").hexdigest()
+                state["init"] = dict(path=parent["checkpoint"], sha256=digest)
+    if not resume:
+        cfg = config.load(args.config, runs.overrides(args.overrides))
+        if args.name is not None:
+            cfg["run"]["name"] = args.name
+        if args.anchor:
+            anchor = runs.resolve(args.anchor)
+            if source and anchor == ref:
+                state["anchor"] = {"path": parent["checkpoint"]}
+            elif anchor.path.name == "latest.pt":
+                latest = torch.load(anchor.path, map_location="cpu", weights_only=False)
+                state["anchor"] = {"path": anchor.parent(latest)["checkpoint"]}
+                del latest
+            else:
+                state["anchor"] = {"path": str(anchor.path)}
+        total = cfg["run"]["iterations"]
+        if total and total <= state.get("iteration", 0):
+            raise ValueError("run.iterations must exceed the starting iteration or be zero")
+        folder = runs.create(cfg, args.config)
+        run_id = folder.relative_to(runs.RUNS).as_posix()
+        if parent_config is not None:
+            diff = runs.config_diff(parent_config, cfg)
+
+    if args.ref:
+        del saved
+    # Legacy flat runs continue in place without migrating the registry.
+    tracked = folder.is_relative_to(runs.RUNS) and "/" in run_id
+    if tracked:
+        runs.register(run_id, "running", args.config, parent)
+    try:
+        instance = trainer(cfg, folder, run_id, state, resume=resume, parent=parent, diff=diff, source=source)
+        del state
+        instance.run()
+    except BaseException:
+        if tracked:
+            runs.register(run_id, "failed")
+        raise
+    if tracked:
+        runs.register(run_id, "stopped" if instance.stop else "finished")
+
+
+def main(trainer):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    args = arguments(sys.argv[1:])
+    try:
+        launch(args, trainer)
+    except (ValueError, OSError) as exc:
+        raise SystemExit(f"fps-train: {exc}") from exc

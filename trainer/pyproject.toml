@@ -3,7 +3,7 @@
 # and trains the network on the GPU with PyTorch.
 #
 #   uv sync --system-certs                     # create .venv, build arena-env, CUDA torch
-#   uv run python -m fps_trainer.train configs/fragger.toml
+#   uv run fps-train new configs/fragger.toml
 #
 # After changing Rust code uv rebuilds arena-env on the next `uv sync` or
 # `uv run` (see cache-keys in crates/arena-env/pyproject.toml).
@@ -23,6 +23,8 @@ dependencies = [
 ]
 
 [project.scripts]
+fps-train = "fps_trainer.train:main"
+fps-runs = "fps_trainer.runs:main"
 fps-extract = "fps_trainer.dataset:extract"
 fps-bc = "fps_trainer.bc:main"
 

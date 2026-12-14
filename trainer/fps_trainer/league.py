@@ -1,5 +1,6 @@
-"""Match assignments and ratings. Only local numbered snapshots enter PFSP."""
+"""Match assignments and ratings for local frozen snapshots and scripted opponents."""
 
+import hashlib
 import json
 import math
 from collections import defaultdict
@@ -8,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from .config import PRESETS
+from .runs import model_id
 
 
 def fade(steps, duration):
@@ -47,11 +49,21 @@ def learner_slots(actors, worlds):
                      for i, actor in enumerate(actors) if actor["policy"] == "external"])
 
 
+def snapshot_file(name):
+    # Legacy snapshots use decimal filenames. Full ids include directory separators.
+    return (name if name.isdecimal() else hashlib.sha256(name.encode()).hexdigest()) + ".pt"
+
+
+def snapshot_iteration(name):
+    return int(name.rsplit("it", 1)[-1])
+
+
 class League:
-    def __init__(self, cfg, folder, rng, state=None, *, promote=False):
+    def __init__(self, cfg, folder, rng, state=None, *, promote=False, run_id=None):
         self.cfg = cfg["league"]
         self.pool = cfg["opponents"]
         self.folder = folder
+        self.run_id = run_id
         self.rng = rng
         self.fixed = {"scripted:" + s for s in PRESETS} | {"random"}
         fresh = state is None
@@ -77,28 +89,27 @@ class League:
         self.models = {}
 
     def path(self, name):
-        if not name.isdecimal():
-            raise ValueError("invalid snapshot id")
-        return self.folder / (name + ".pt")
+        return self.folder / snapshot_file(name)
 
     def snapshot(self, iteration, net):
         import torch
 
         self.folder.mkdir(parents=True, exist_ok=True)
-        name = str(iteration)
-        torch.save({"model": net.state_dict()}, self.path(name))
+        name = model_id(self.run_id, iteration) if self.run_id else str(iteration)
+        torch.save({"model": net.state_dict(), "model_id": name}, self.path(name))
         self.snapshots.append(name)
         self.elo[name] = self.elo["learner"]
         self.prune()
 
     def pinned(self):
-        return {name for _, name in (*self.active.values(), *self.queued.values()) if name.isdecimal()}
+        return {name for _, name in (*self.active.values(), *self.queued.values())
+                if name in self.snapshots or name.isdecimal()}
 
     def prune(self):
         c = self.cfg
         keep = set(self.snapshots[-c["recent"]:]) | self.pinned()
         if period := c["milestone_every"]:
-            keep.update(n for n in self.snapshots if int(n) % period == 0)
+            keep.update(n for n in self.snapshots if snapshot_iteration(n) % period == 0)
         keep.update(sorted(self.snapshots, key=self.elo.get, reverse=True)[:c["top"]])
         difficult = [n for n in self.snapshots if self.games.get(n, [0, 0])[1] >= 5 and self.p(n) < .5]
         keep.update(sorted(difficult, key=self.p)[:c["weaknesses"]])
@@ -109,6 +120,8 @@ class League:
 
     def committed(self):
         # The previous latest.pt must stay resumable until its replacement exists.
+        # Pruned snapshots are deleted, so `--keep league` works from recent
+        # checkpoints only; older ones fail with "missing league snapshot".
         for name in self.saved - set(self.snapshots):
             self.path(name).unlink(missing_ok=True)
         self.saved = set(self.snapshots)
@@ -119,7 +132,7 @@ class League:
 
     def select(self):
         self.selected = []
-        candidates = self.snapshots.copy()
+        candidates = self.snapshots.copy() if self.cfg["enabled"] else []
         u, hard = self.cfg["uniform"], self.cfg["hard"]
         while candidates and len(self.selected) < self.cfg["active_snapshots"]:
             p = np.array([self.p(n) for n in candidates])
@@ -178,7 +191,7 @@ class League:
         for w, (serial, name) in self.active.items():
             if out.assignment_id[w] != serial:
                 raise RuntimeError("unexpected active assignment")
-            if name.isdecimal() and out.valid[2*w + 1]:
+            if (name in self.snapshots or name.isdecimal()) and out.valid[2*w + 1]:
                 groups[name].append(2*w + 1)
         return groups
 

@@ -18,28 +18,71 @@ ONNX Runtime. `--system-certs` makes uv use the Windows certificate store
 
 ## Train
 
+Run from `trainer/`. This smoke example makes two branches from different
+checkpoints. Stop the second branch with Ctrl-C before resuming it.
+
 ```powershell
-uv run --system-certs python -m fps_trainer.train configs/fragger.toml
+uv run fps-train new configs/smoke.toml --name base
+uv run fps-train fork misc/base@it6 configs/smoke.toml --name early --set env.worlds=8 ppo.lr=0.0001
+uv run fps-train fork misc/base@it12 configs/smoke.toml --name late --keep optimizer,counters --set run.iterations=0
+uv run fps-train resume misc/late
+uv run fps-runs list
+uv run fps-runs tree
+uv run fps-runs show misc/early
 ```
 
-Training runs until Ctrl-C (or `run.iterations`), checkpointing on the way
-out. Useful flags: `--iterations N`, `--worlds N`, `--name NAME`, and
-`--resume runs/<run>` to continue from that run's latest checkpoint.
-`configs/smoke.toml` exercises everything in about a minute.
+Training stops at `run.iterations` (zero means unlimited) or Ctrl-C and
+checkpoints on exit. Resume uses the saved config and latest checkpoint.
+Choose a new name for each fork. `--name` overrides `run.name`. Without
+either, the first free `<config-stem>-<n>` is used, starting at 1.
+Names are unique within `run.program` (`foundation`, `selfplay`, `exp`,
+`bc` or the default `misc`). Use letters, digits, hyphens, underscores
+and interior dots. Override settings with one or more `--set` groups.
+Values use TOML syntax, including quotes for strings, e.g.
+`--set 'run.program="exp"' run.export=false`.
+
+### References and forks
+
+Use `misc/base` for latest, `misc/base@it6` for iteration 6, or
+`foundation/found-a@navigate` for an existing `milestones/navigate.pt`.
+Fork, anchor, evaluation and export also accept a trusted local `.pt`
+path. Old flat folders such as `runs/fragger-20261213-225720` work with
+show and fork in place. Only load trusted checkpoints because training
+loads full Python objects.
+
+A fork loads weights and uses the destination config. RNG streams restart
+from the destination seed and starting iteration. Add `--anchor <ref>`
+to use a frozen KL target. Keep that file available for hash checks on
+resume. Combine any of these with commas after `--keep`.
+
+| Part | State carried into the fork |
+| --- | --- |
+| `optimizer` | Adam state with the new config's learning rate |
+| `counters` | Iteration, decisions, episodes and world steps, including fade progress. The iteration target is global. |
+| `league` | Ratings, games, assignment counter and local copies of the checkpoint's snapshots. Missing snapshot files cause an error. |
+
+Weights-only forks use the existing critic warm-up. Set
+`ppo.critic_warmup_iters=0` to skip it. Both fork and resume restart
+worlds and GRU histories. The old `python -m fps_trainer.train <config>`
+syntax with `--init`, `--anchor`, `--worlds`, `--iterations` or standalone
+`--resume <folder>` prints a deprecation note for one release.
+Use `fork --keep` in place of `--promote`.
 
 Each iteration prints one line: total learner decisions, throughput, rollout
 and update time, PPO losses, entropy, approximate KL, clip fraction and
 explained variance, then the matches that finished in that iteration (mean
 reward, kills, deaths and accuracy of the learner).
 
-A run folder `runs/<name>-<time>/` (ignored by git) holds:
+The index `runs/registry.jsonl` stores one row per run with its parent,
+fork point, config path, status and UTC times. Each ignored run folder
+`runs/<program>/<run>/` holds the following files.
 
 | Path | Contents |
 | --- | --- |
-| `run.json` | Resolved config, environment spec (sim and contract versions), env seed, trainer commit |
+| `run.json` | Resolved config, parent checkpoint and milestone, dotted config diff, environment spec, seed and trainer commit |
 | `metrics.jsonl` | One JSON line per iteration, with per-opponent kills and deaths |
 | `checkpoints/` | `it<N>.pt` and `latest.pt` |
-| `export/<model_id>/` | `<model_id>.onnx` and `manifest.json`, per checkpoint |
+| `export/<model_id>/` | ONNX file and manifest, e.g. `export/misc/base@it6/base@it6.onnx` and its sibling `manifest.json` |
 | `episodes/` | Sample episodes for the game's episode viewer |
 
 ## Config
@@ -55,7 +98,7 @@ are refused.
 Run these commands in `trainer/` after integration. Keep the original
 recordings and their matching source revision. Collect roughly 2–4 hours
 of human games across the six presets and both map profiles. Substitute
-your recordings directory, checkpoint paths and timestamped run names.
+your recordings directory, checkpoint paths and run names.
 
 ```powershell
 uv run fps-extract ../recordings data/human
@@ -75,10 +118,10 @@ before starting PPO. The value head learns during PPO.
 
 ```powershell
 uv run python -m fps_trainer.eval --matches 20 --out runs/calibration
-uv run python -m fps_trainer.train configs/pool.toml --init runs/bc-human/bc.pt --anchor runs/bc-human/bc.pt
-uv run python -m fps_trainer.train configs/league.toml --promote runs/pool-TIMESTAMP
-uv run python -m fps_trainer.train --resume runs/league-TIMESTAMP
-uv run python -m fps_trainer.eval runs/pool-TIMESTAMP/checkpoints/latest.pt runs/league-TIMESTAMP/checkpoints/latest.pt --matches 10 --out runs/comparison
+uv run fps-train fork runs/bc-human/bc.pt configs/pool.toml --anchor runs/bc-human/bc.pt
+uv run fps-train fork misc/pool configs/league.toml --keep optimizer,counters,league --anchor runs/bc-human/bc.pt
+uv run fps-train resume misc/league
+uv run python -m fps_trainer.eval misc/pool misc/league --matches 10 --out runs/comparison
 ```
 
 After calibration, set `calibration = "runs/calibration/results.json"` under
@@ -95,20 +138,17 @@ entries accept weight, temperature, jitter and a flat `knobs` table.
 Episode zero uses configured actors. Each later match uses a queued draw.
 Increase worlds toward 96 only if memory and measured throughput allow.
 
-`--init` starts fresh optimizer state and a critic warm-up: for `ppo.critic_warmup_iters` iterations (default 5) only the value head trains, the policy and trunk stay frozen, the fades don't advance, and the iteration line shows `[critic warm-up]`. Keep the file used for `--anchor`
-unchanged at its original path for hash verification. Global world steps
-drive both fades, with zero duration meaning permanent. Promotion inherits
-optimizer, counters, RNG and anchor. Keep the same shaping and anchor
-schedules. `--iterations` is a global target including parent iterations.
-`--resume` accepts only the run directory and reuses the saved config.
-Both operations restart worlds and GRU histories.
+During critic warm-up (default 5 iterations) only the value head trains.
+The policy and trunk stay frozen, the fades pause and the iteration line
+shows `[critic warm-up]`. Global world steps drive both fades, with zero
+duration meaning permanent.
 
 Inspect `metrics.jsonl` for base and shaping returns, visible seconds,
 episode duration, learner Elo, weights and aggregate and per-world
 simulation rates including updates. League runs store local snapshots
 and `league/elo.json`. The default is a 50% chance of a frozen opponent
 when available, with at most four distinct active or queued snapshots.
-Run `uv run python -m tests.check_league` for the fake environment checks.
+Run `python tests/check_runs.py` for run checks and `uv run python -m tests.check_league` for the fake environment checks.
 
 ## Watching
 
@@ -128,7 +168,7 @@ trained model").
 ## Other tools
 
 ```powershell
-uv run --system-certs python -m fps_trainer.export runs/<run>/checkpoints/latest.pt
+uv run --system-certs python -m fps_trainer.export misc/base@it6
 uv run --system-certs python scripts/check_sampling.py
 uv run --system-certs python scripts/smoke_env.py --worlds 96 --steps 200
 ```

@@ -23,6 +23,8 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from .runs import PROGRAMS
+
 PRESETS = ("classic", "hesitant", "overcorrector", "tagger", "camper", "parkour")
 DEFAULTS: dict[str, Any] = {
     "shaping": {"no_target_shot": 0.0, "explore": 0.0, "fade_steps": 50_000_000},
@@ -34,7 +36,8 @@ DEFAULTS: dict[str, Any] = {
         "calibration": "",
     },
     "run": {
-        "name": "run",
+        "name": "",
+        "program": "misc",
         "seed": 1,
         # Training iterations (one rollout + one update each); 0 = until stopped.
         "iterations": 0,
@@ -111,15 +114,24 @@ def load(path: str | Path | None, overrides: dict[str, Any] | None = None) -> di
         else:
             cfg[key] = value
     for dotted, value in (overrides or {}).items():
-        section, k = dotted.split(".", 1)
+        section, *keys, k = dotted.split(".")
+        if section not in (*_CHECKED, "env") or (section != "env" and keys):
+            raise ValueError(f"unknown key {dotted}")
         if section in _CHECKED and k not in cfg[section]:
             raise ValueError(f"unknown key {dotted}")
-        cfg[section][k] = value
+        target = cfg[section]
+        for key in keys:
+            target = target.setdefault(key, {})
+            if not isinstance(target, dict):
+                raise ValueError(f"expected table in {dotted}")
+        target[k] = value
     validate(cfg)
     return cfg
 
 
 def validate(cfg: dict[str, Any]) -> None:
+    if cfg["run"].get("program", "misc") not in PROGRAMS or not isinstance(cfg["run"]["name"], str):
+        raise ValueError(f"expected string run.name and run.program in {PROGRAMS}")
     actors = cfg["env"]["actors"]
     learners = [a for a in actors if a["policy"] == "external"]
     if not learners:
