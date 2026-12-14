@@ -74,3 +74,17 @@ button.primary { background: #3a6fd8; border-color: #5b8af0; font-weight: 700; }
 .map-group .sub { margin: 4px 0 0; font-size: 12px; overflow-wrap: anywhere; }
 .map-group .sub.locked { color: #ffb04a; opacity: 1; }
 .panel .map-line { margin: -4px 0 8px; font-size: 12px; overflow-wrap: anywhere; }
+
+/* Episode viewer (viewer.ts) */
+#viewer { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); width: min(1100px, calc(100vw - 28px)); padding: 8px 12px; background: rgba(8, 12, 20, 0.78); border-radius: 6px; font: 13px/1.4 system-ui, sans-serif; color: #e8ecf2; z-index: 5; }
+#viewer .vtitle { font-weight: 600; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#viewer .vrow { display: flex; align-items: center; gap: 8px; }
+#viewer .vtimeline { flex: 1; min-width: 120px; }
+#viewer .vtime { font-variant-numeric: tabular-nums; min-width: 110px; text-align: center; }
+#viewer .vplay { width: 40px; }
+#viewer button, #viewer select { background: #1d2636; color: inherit; border: 1px solid #3a4760; border-radius: 4px; padding: 3px 8px; font: inherit; cursor: pointer; }
+#viewer .vstatus { color: #8fd694; min-width: 150px; font-size: 12px; }
+#viewer .vstatus.bad { color: #ff7a6e; }
+#viewer .vscore { margin-top: 6px; font-variant-numeric: tabular-nums; }
+#viewer .vhelp { margin-top: 2px; opacity: 0.6; font-size: 11px; }
+.vtag { position: fixed; left: 0; top: 0; padding: 1px 6px; background: rgba(0, 0, 0, 0.55); border-radius: 3px; font: 12px/1.3 system-ui, sans-serif; color: #fff; pointer-events: none; white-space: nowrap; display: none; z-index: 4; }

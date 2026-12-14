@@ -238,3 +238,16 @@ No simulation behaviour changed: still `sim-0.5.0`. `arena-env` gained two read-
 | Sample episodes | Requested every `record.every` iterations and at each checkpoint; the world's next whole match is recorded, so one file spans about `match_seconds × 20 / rollout_steps` iterations of learning (about 19 by default). The file name carries the requesting iteration. |
 | Export | `ExportPolicy` writes the GRU out in plain ops (portable to ONNX Runtime Web) with batch-one shapes and opset 18; each export is checked against PyTorch with ONNX Runtime (max error under 1e-4) before its manifest is written. |
 | Resume | `--resume` restores model, optimizer and counters; the environment seed then depends on the resume iteration so episodes are not replayed. |
+
+## Episode viewer, 2026-12-13 (step 7 of `docs/bot-plan.md`)
+
+No simulation behaviour changed: still `sim-0.5.0`; parity fixtures identical.
+
+| Topic | Decision |
+| --- | --- |
+| Playback | Step the same WASM sim with the file's commands and assist rows; never re-run bots or policies. What plays is exactly what was recorded, and the per-tick hash check proves it (the panel shows the first differing tick instead of silently showing a different match). |
+| Refusals | Before building: format, `sim_version`, map generator (`mapgen_version`, or the `level_id` prefix for older files), command width. After building: the level id and actor count must match. These are the only checks that matter for replaying inputs; `policy_contract` is shown nowhere and not required, because bots are not re-run. The layout descriptor gained `mapgen_version` and `policy_contract` (additive; layout version unchanged). |
+| Seeking | Forward runs ticks within a 24 ms per-frame budget; backward rebuilds the world from the file and fast-forwards. About 0.13 ms per tick, so the far end of a 2-minute match is about 1 s away. No keyframe snapshots needed yet. |
+| Cameras | Chase (default: behind and above the followed actor, orbit and zoom), Eyes (the normal first-person rig, viewmodel, HUD and bot vision panel for that actor) and Free. Name tags are DOM labels projected from the head, drawn through walls on purpose so the actors can always be found. |
+| Locks | While viewing, tuning, map changes, recording, snapshots, respawn and self-damage are refused: each would change the world under the replay. The pointer is not captured; the mouse drives the panel and the camera. |
+| Opening | A hidden file input behind "Watch episode…" and drag-and-drop on the page. No dev-server endpoint for run folders: the file picker works the same for local runs and files copied back from a cloud GPU. |

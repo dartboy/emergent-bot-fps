@@ -404,7 +404,11 @@ scope for now.
    never meets the learner (0 kills either way), so it wastes a quarter of
    the worlds at weight 1.
 7. Episode viewer in the client: saved training episodes opened with the
-   file picker.
+   file picker. **Done 2026-12-13:** pause menu → Watch episode… (or drop a
+   file). Version checks refuse mismatched files; playback is checked against
+   the recorded hashes every tick. Chase, eyes and free cameras, speed 0.25–16×,
+   seeking (a whole 2-minute match fast-forwards in about 1 s), name tags and
+   live score. Game recordings open the same way.
 8. ONNX Runtime Web in the browser, running exported models.
 
 Steps 1–4 are the bot I/O phase from `docs/handoff-bot-io.md`. Steps 5–8 are

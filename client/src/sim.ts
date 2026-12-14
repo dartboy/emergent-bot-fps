@@ -16,6 +16,8 @@ export interface Layout {
   pickup: { stride: number; fields: string[]; kinds: string[] };
   observation_format: number;
   sim_version: string;
+  mapgen_version: string;
+  policy_contract: number;
   level_id: string;
   rng: string;
 }

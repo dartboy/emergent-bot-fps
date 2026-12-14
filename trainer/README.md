@@ -54,8 +54,9 @@ are refused.
 
 Sample episodes are saved every `record.every` iterations and at each
 checkpoint. Each is a whole match recorded with every actor's applied inputs.
-Check one with `cargo run --release -p replay -- verify <file>`; the game's
-episode viewer (build step 7) will open them with a file picker.
+Open one in the game: pause menu → Watch episode…, or drop the file on the
+page (`docs/browser.md`, "Watching episodes"). `cargo run --release -p replay
+-- verify <file>` checks one natively.
 
 ## Other tools
 

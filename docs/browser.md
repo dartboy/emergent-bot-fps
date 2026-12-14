@@ -37,6 +37,33 @@ starts a fresh round (everyone respawns, ammo and pickups reset). The map
 controls are locked while recording. A reload restores the last procedural map.
 `window.__game.map` reports the current spec and level info.
 
+
+## Watching episodes
+
+Pause menu → **Watch episode…** (or drop a `.json` file on the page) opens a
+recording: a training episode from `trainer/runs/<run>/episodes/` or one of
+your own from `recordings/`. The panel at the bottom plays, pauses, seeks,
+changes speed and camera, and shows each actor's kills and deaths and whether
+every tick still matches the file's state hashes. **Exit** (or the pause
+menu's **Exit episode viewer**) returns to the game on the map you were on.
+
+| Key | Action |
+| --- | --- |
+| Space | Play / pause |
+| ← / → | Back / forward 5 s |
+| , / . | One tick back / forward (pauses) |
+| [ / ] | Slower / faster (0.25–16×) |
+| C | Camera: Chase, Eyes, Free |
+| Tab | Follow the next actor |
+| Drag, wheel | Turn the chase or free camera; zoom the chase camera |
+| W A S D, Q / E, Shift | Fly the free camera (Shift is faster) |
+| Esc | Pause menu |
+
+Eyes shows the followed actor's own view with its HUD; with Settings → bot
+vision on, the side panel shows what that actor's sensor sees. A file made by
+another `SIM_VERSION` or map generator is refused, because it would not replay
+the same match.
+
 ## Controls
 
 Keyboard and mouse controls are rebindable in **Controls** (pause menu, or

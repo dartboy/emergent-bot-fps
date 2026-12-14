@@ -7,13 +7,14 @@ import { CameraRig } from "./camera";
 import { ShotFx } from "./fx";
 import { Hud } from "./hud";
 import { Input, LookTuning } from "./input";
-import { DEG, Vec3, add, applyBasis, clamp, compose, lerp, lerpAngle, mat4, perspective, viewFromBasis, yawPitchBasis } from "./math";
+import { DEG, Vec3, add, applyBasis, clamp, compose, lerp, lerpAngle, mat4, multiply, perspective, viewFromBasis, yawPitchBasis } from "./math";
 import { LiveAdjust, buildTargets } from "./liveadjust";
 import { MapChoice, describeMap, randomSeed, resolveMap } from "./maps";
 import { Menus } from "./menus";
 import { Renderer } from "./renderer";
 import { onSettingsChanged, setSetting, settings } from "./settings";
 import { ARENA_MAP, EV, FLAG, MapSpec, P, PK, SimHost, TRAVERSAL_MOVE_STATES } from "./sim";
+import { EpisodeViewer, parseEpisode } from "./viewer";
 import { Viewmodel } from "./viewmodel";
 
 const DT = 1 / 60;
@@ -102,6 +103,14 @@ async function main() {
   let botActive = false;
   const reactionTicks = () => Math.round(settings.bot_reaction_ms / (DT * 1000));
   let levelInfo = host.levelInfo();
+  /** The episode viewer, while one is open (the sim then plays a file, not the player). */
+  let viewer: EpisodeViewer | null = null;
+  /** The map to return to when the viewer closes. */
+  let mapBeforeViewer: MapSpec = ARENA_MAP;
+  /** The actor the camera, HUD and viewmodel belong to. */
+  const pov = () => (viewer ? viewer.actor : PLAYER);
+  /** Rendering from an actor's own eyes (always, outside the viewer). */
+  const eyesView = () => !viewer || viewer.camera === "eyes";
 
   const lookTuning = (): LookTuning => ({
     max_turn_rate: tun.max_turn_rate,
@@ -113,6 +122,11 @@ async function main() {
 
   // ---- live adjust (settings + dev tuning, stepped in game)
   const setTuning = (n: string, v: number) => {
+    // The viewer replays the file's tuning; changing it would change the match.
+    if (viewer) {
+      hud.showToast("Episode viewer: tuning is locked");
+      return tun[n] ?? NaN;
+    }
     const r = host.sim.set_tuning(n, v);
     refreshTuning();
     return r;
@@ -120,10 +134,16 @@ async function main() {
   const tuningAccess = {
     get: (n: string) => tun[n] ?? NaN,
     set: setTuning,
-    locked: () => (recording ? "Recording: dev tuning is locked" : null),
+    locked: () => (recording ? "Recording: dev tuning is locked" : viewer ? "Episode viewer: tuning is locked" : null),
   };
   const live = new LiveAdjust(buildTargets(host.tuningMeta, tuningAccess), tuningAccess, (t) => hud.showToast(t));
   input.onLiveAdjust = (slot, dir, big) => live.step(slot, dir, big);
+
+  /** Refuses (with a toast) actions that would change the world while the viewer plays a file. */
+  const viewerBusy = () => {
+    if (viewer) hud.showToast("Episode viewer: exit it first");
+    return viewer !== null;
+  };
 
   // ---- pause / resume
   const menus = new Menus(
@@ -133,6 +153,7 @@ async function main() {
       setTuning,
       tuningJson: () => host.sim.tuning_json(),
       respawnDummies: () => {
+        if (viewerBusy()) return;
         host.sim.respawn_dead();
         refreshPawns();
         hud.showToast("Respawned");
@@ -144,10 +165,12 @@ async function main() {
         showDebug = !showDebug;
       },
       saveSnapshot: () => {
+        if (viewerBusy()) return;
         host.sim.save_snapshot();
         hud.showToast(`Snapshot saved at tick ${host.sim.tick()}`);
       },
       restoreSnapshot: () => {
+        if (viewerBusy()) return;
         if (host.sim.restore_snapshot()) {
           refreshPawns();
           fx.clear();
@@ -167,7 +190,10 @@ async function main() {
         if (mapLocked()) return hud.showToast(mapLocked()!);
         applyMap(c);
       },
-      currentMap: () => describeMap(levelInfo),
+      currentMap: () => (viewer ? `Watching ${viewer.describe()}` : describeMap(levelInfo)),
+      watchEpisode: () => pickEpisode(),
+      exitEpisode: () => closeEpisode(),
+      watching: () => viewer !== null,
       mapLocked: () => mapLocked(),
       applyOpponent: () => {
         if (mapLocked()) return hud.showToast(mapLocked()!);
@@ -204,6 +230,7 @@ async function main() {
   }
 
   function mapLocked() {
+    if (viewer) return "Episode viewer: exit it to change the map";
     return recording ? "Recording: map changes are locked" : null;
   }
 
@@ -215,6 +242,11 @@ async function main() {
     botActive = wantBot;
     if (wantBot) host.sim.bot_add(OPPONENT, settings.opponent, settings.bot_temperature, reactionTicks());
     mapSpec = spec;
+    worldChanged();
+  }
+
+  /** Refresh everything that depends on the world after it was replaced. */
+  function worldChanged() {
     levelInfo = host.levelInfo();
     commands = new Float32Array(host.actors * 10);
     assists = new Float32Array(host.actors * 2);
@@ -226,6 +258,87 @@ async function main() {
     fx.clear();
     cam.reset();
     acc = 0;
+  }
+
+  // ---- episode viewer (saved training episodes and game recordings)
+  const filePicker = Object.assign(document.createElement("input"), { type: "file", accept: ".json,application/json" });
+  filePicker.addEventListener("change", () => {
+    const f = filePicker.files?.[0];
+    filePicker.value = "";
+    if (f) f.text().then((t) => openEpisode(t, f.name));
+  });
+  function pickEpisode() {
+    if (recording) return hud.showToast("Stop recording first");
+    filePicker.click();
+  }
+  // Dropping a file anywhere on the page opens it too.
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const f = e.dataTransfer?.files?.[0];
+    if (f) f.text().then((t) => openEpisode(t, f.name));
+  });
+
+  /** Open an episode file in the viewer; returns an error message, or null when it plays. */
+  function openEpisode(text: string, name: string): string | null {
+    if (recording) {
+      hud.showToast("Stop recording first");
+      return "recording";
+    }
+    let rec;
+    try {
+      rec = parseEpisode(text, host.layout);
+    } catch (e) {
+      const msg = `Cannot open ${name}: ${(e as Error).message}`;
+      hud.showToast(msg, 5);
+      return msg;
+    }
+    if (viewer) viewer.destroy();
+    else mapBeforeViewer = mapSpec;
+    viewer = new EpisodeViewer(host, rec, name.replace(/\.json$/i, ""), {
+      rebuilt: () => {
+        botActive = false;
+        mapSpec = rec.map ?? ARENA_MAP;
+        worldChanged();
+      },
+      ticked: () => {
+        refreshPawns();
+        handleEvents();
+        // Bot vision debug view: what the followed actor sees, at 20 Hz.
+        if (settings.show_bot_vision && host.sim.tick() % 3 === 0) {
+          const a = pov();
+          host.sim.vision_observe(a);
+          vision.draw(host.vision(), 0, 90 - 60 * host.pawns()[a * host.stride + P.ads_amount]);
+        }
+      },
+      seeked: () => {
+        refreshPawns();
+        fx.clear();
+        cam.reset();
+      },
+      exit: () => closeEpisode(),
+      active: () => menus.mode === "playing",
+      currentView: () => ({ eye: [...cam.eye] as Vec3, yaw: lastPose.yaw, pitch: lastPose.pitch }),
+    });
+    try {
+      viewer.start();
+    } catch (e) {
+      const msg = `Cannot open ${name}: ${(e as Error).message}`;
+      closeEpisode();
+      hud.showToast(msg, 5);
+      return msg;
+    }
+    resume();
+    hud.showToast(`Watching ${viewer.describe()}`, 3);
+    return null;
+  }
+
+  function closeEpisode() {
+    if (!viewer) return;
+    viewer.destroy();
+    viewer = null;
+    startRound(mapBeforeViewer);
+    pause();
   }
 
   /** Persist a Settings map choice, then start a round on it. */
@@ -250,6 +363,14 @@ async function main() {
   }
 
   function resume() {
+    if (viewer) {
+      // The viewer needs no pointer capture: the mouse drives its panel and camera.
+      menus.show("playing");
+      input.enabled = false;
+      input.releaseAll();
+      last = performance.now();
+      return;
+    }
     menus.show("playing");
     live.render();
     input.releaseAll();
@@ -292,7 +413,7 @@ async function main() {
       input.dragLook = false;
       lockWorked = true;
     }
-    if (!input.locked && menus.mode === "playing" && input.device === "kbm") pause();
+    if (!input.locked && menus.mode === "playing" && input.device === "kbm" && !viewer) pause();
   });
   window.addEventListener("blur", () => {
     if (input.device === "kbm") pause();
@@ -302,7 +423,7 @@ async function main() {
     if (document.hidden) pause();
   });
   canvas.addEventListener("click", () => {
-    if (menus.mode === "playing" && input.device === "kbm" && !input.locked) resume();
+    if (menus.mode === "playing" && input.device === "kbm" && !input.locked && !viewer) resume();
   });
 
   input.onAction = (a) => {
@@ -332,6 +453,7 @@ async function main() {
     }
   };
   function selfDamage() {
+    if (viewerBusy()) return;
     host.sim.debug_damage(PLAYER, 25);
     refreshPawns();
     hud.damaged(25);
@@ -347,6 +469,7 @@ async function main() {
   }
 
   function toggleRecord() {
+    if (viewerBusy()) return;
     if (recording) {
       const json = JSON.stringify(recording);
       const ticks = recording.commands.length;
@@ -389,20 +512,22 @@ async function main() {
   function handleEvents() {
     const ev = host.events();
     const es = host.layout.event.stride;
+    const me = pov();
+    const eyes = eyesView();
     for (let i = 0; i + es <= ev.length; i += es) {
       const type = ev[i], actor = ev[i + 1];
       switch (type) {
         case EV.landed:
-          if (actor === PLAYER) cam.landed(ev[i + 2], tun as never);
+          if (actor === me) cam.landed(ev[i + 2], tun as never);
           break;
         case EV.traversal_started:
-          if (actor === PLAYER) cam.traversal(ev[i + 2], tun as never);
+          if (actor === me) cam.traversal(ev[i + 2], tun as never);
           break;
         case EV.fired: {
           const to: Vec3 = [ev[i + 5], ev[i + 6], ev[i + 7]];
           const n: Vec3 = [ev[i + 8], ev[i + 9], ev[i + 10]];
           let from: Vec3 = [ev[i + 2], ev[i + 3], ev[i + 4]];
-          if (actor === PLAYER) {
+          if (actor === me && eyes) {
             vm.fired();
             from = add(cam.eye, applyBasis(cam.basis, vm.muzzleCamera()));
           }
@@ -410,19 +535,19 @@ async function main() {
           break;
         }
         case EV.hit:
-          if (actor === PLAYER) hud.hit(ev[i + 4] > 0.5, ev[i + 5] > 0.5);
+          if (actor === me && eyes) hud.hit(ev[i + 4] > 0.5, ev[i + 5] > 0.5);
           break;
         case EV.damaged:
-          if (actor === PLAYER) hud.damaged(ev[i + 2]);
+          if (actor === me && eyes) hud.damaged(ev[i + 2]);
           break;
         case EV.died:
-          if (actor === PLAYER) hud.showToast("Eliminated");
+          if (actor === me && !viewer) hud.showToast("Eliminated");
           break;
         case EV.picked_up:
-          if (actor === PLAYER) hud.showToast("+ Ammo (reserve full)");
+          if (actor === me && !viewer) hud.showToast("+ Ammo (reserve full)");
           break;
         case EV.respawned:
-          if (actor === PLAYER) {
+          if (actor === me) {
             cam.reset();
             host.sim.vision_reset();
           }
@@ -490,6 +615,7 @@ async function main() {
   }
 
   const view = mat4(), proj = mat4(), vmProj = mat4(), ident = mat4(), tmp = mat4();
+  const hudEl = document.getElementById("hud")!;
   const lastPose = { yaw: 0, pitch: 0 };
 
   function frame(now: number) {
@@ -500,8 +626,11 @@ async function main() {
     input.pollPad();
 
     const playing = menus.mode === "playing";
-    let displayYaw = lastPose.yaw, displayPitch = lastPose.pitch;
-    if (playing) {
+    let alpha = 1;
+    if (playing && viewer) {
+      viewer.advance(dt);
+      alpha = viewer.alpha;
+    } else if (playing) {
       const cyaw = pf(PLAYER, P.yaw), cpitch = pf(PLAYER, P.pitch);
       input.frame(dt, lookTuning(), DT, (mag) => {
         const prev = input.previewDeg();
@@ -521,69 +650,88 @@ async function main() {
         droppedTicks += Math.floor(acc / DT);
         acc %= DT;
       }
+      alpha = acc / DT;
     }
-    const alpha = playing ? acc / DT : 1;
 
-    // ---- player pose: interpolated body, previewed look (no double rotation)
-    const prev = playing ? input.previewDeg() : [0, 0];
-    const yaw = pf(PLAYER, P.yaw) - prev[0] * DEG;
-    const pitch = clamp(pf(PLAYER, P.pitch) + prev[1] * DEG, -PITCH_LIMIT, PITCH_LIMIT);
-    displayYaw = yaw;
-    displayPitch = pitch;
-    lastPose.yaw = displayYaw;
-    lastPose.pitch = displayPitch;
+    // ---- viewed pose: interpolated body. The player's look is previewed between
+    // ticks (no double rotation); a replayed actor's look is interpolated.
+    const me = pov();
+    const eyes = eyesView();
+    let yaw: number, pitch: number;
+    if (viewer) {
+      yaw = lerpAngle(pf(me, P.prev_yaw), pf(me, P.yaw), alpha);
+      pitch = lerp(pf(me, P.prev_pitch), pf(me, P.pitch), alpha);
+    } else {
+      const prev = playing ? input.previewDeg() : [0, 0];
+      yaw = pf(PLAYER, P.yaw) - prev[0] * DEG;
+      pitch = clamp(pf(PLAYER, P.pitch) + prev[1] * DEG, -PITCH_LIMIT, PITCH_LIMIT);
+    }
     const ip = (a: number, f: number) => lerp(pf(a, f - 3), pf(a, f), alpha); // prev_x is 3 before x
-    const flags = pf(PLAYER, P.flags);
+    const flags = pf(me, P.flags);
     const has = (f: number) => (flags & f) !== 0;
-    const ads = pf(PLAYER, P.ads_amount);
-    const traversing = (TRAVERSAL_MOVE_STATES as readonly number[]).includes(pf(PLAYER, P.move_state));
+    const ads = pf(me, P.ads_amount);
+    const traversing = (TRAVERSAL_MOVE_STATES as readonly number[]).includes(pf(me, P.move_state));
+    const feetOf = (a: number): Vec3 => [ip(a, P.x), ip(a, P.y), ip(a, P.z)];
 
     const aspect = renderer.resize();
     cam.update(
       playing ? dt : 0,
       {
-        origin: [ip(PLAYER, P.x), ip(PLAYER, P.y), ip(PLAYER, P.z)],
-        height: pf(PLAYER, P.height),
+        origin: feetOf(me),
+        height: pf(me, P.height),
         yaw,
         pitch,
-        recoilX: pf(PLAYER, P.recoil_x),
-        recoilY: pf(PLAYER, P.recoil_y),
+        recoilX: pf(me, P.recoil_x),
+        recoilY: pf(me, P.recoil_y),
         onFloor: has(FLAG.on_floor),
         sliding: has(FLAG.sliding),
         sprinting: has(FLAG.sprinting),
-        hspeed: pf(PLAYER, P.hspeed),
+        hspeed: pf(me, P.hspeed),
         ads,
         dead: has(FLAG.dead),
       },
       tun as never,
       settings.fov,
     );
-    // Keep vertical FOV for 16:9 or wider; narrower windows keep horizontal FOV.
+    let eye = cam.eye, basis = cam.basis;
     let fovY = cam.fovY;
+    if (viewer && !eyes) {
+      // Chase or free camera: no first-person effects; the settings FOV (horizontal at 16:9).
+      const v = viewer.view({ feet: feetOf(me), height: pf(me, P.height), yaw });
+      eye = v.eye;
+      basis = yawPitchBasis(v.yaw, v.pitch);
+      fovY = 2 * Math.atan(Math.tan((settings.fov * DEG) / 2) / (16 / 9));
+      lastPose.yaw = v.yaw;
+      lastPose.pitch = v.pitch;
+    } else {
+      lastPose.yaw = yaw;
+      lastPose.pitch = pitch;
+    }
+    // Keep vertical FOV for 16:9 or wider; narrower windows keep horizontal FOV.
     if (aspect < 16 / 9) fovY = 2 * Math.atan(Math.tan(fovY / 2) * (16 / 9) / aspect);
     perspective(proj, fovY, aspect, 0.04, 400);
-    viewFromBasis(view, cam.basis[0], cam.basis[1], cam.basis[2], cam.eye);
+    viewFromBasis(view, basis[0], basis[1], basis[2], eye);
 
     vm.update(playing ? dt : 0, {
       yaw,
       pitch,
       ads,
-      hspeed: pf(PLAYER, P.hspeed),
+      hspeed: pf(me, P.hspeed),
       onFloor: has(FLAG.on_floor),
       sliding: has(FLAG.sliding),
       sprinting: has(FLAG.sprinting),
       reloading: has(FLAG.reloading),
-      reloadProgress: pf(PLAYER, P.reload_progress),
+      reloadProgress: pf(me, P.reload_progress),
       traversing,
     });
     if (playing) fx.update(dt);
 
     // ---- draw world
     renderer.beginFrame();
-    renderer.setCamera(view, proj, cam.eye, true);
+    renderer.setCamera(view, proj, eye, true);
     for (const b of levelModels) renderer.draw(renderer.cube, b.model, b.color, 0, 1);
     for (let a = 0; a < host.actors; a++) {
-      if (a === PLAYER) continue;
+      if (a === me && eyes) continue;
       const f = pf(a, P.flags);
       if (f & FLAG.dead) continue;
       const h = pf(a, P.height);
@@ -616,7 +764,7 @@ async function main() {
     renderer.setBlend(false);
 
     // ---- viewmodel in camera space, own depth range
-    if (!has(FLAG.dead)) {
+    if (eyes && !has(FLAG.dead)) {
       renderer.clearDepth();
       perspective(vmProj, fovY, aspect, 0.01, 10);
       renderer.setCamera(ident, vmProj, [0, 0, 0], false);
@@ -629,28 +777,47 @@ async function main() {
 
     // ---- HUD
     hud.update(playing ? dt : 0, {
-      health: pf(PLAYER, P.health),
-      maxHealth: pf(PLAYER, P.max_health),
-      mag: pf(PLAYER, P.mag),
+      health: pf(me, P.health),
+      maxHealth: pf(me, P.max_health),
+      mag: pf(me, P.mag),
       magSize: tun.mag_size,
-      reserve: pf(PLAYER, P.reserve),
+      reserve: pf(me, P.reserve),
       reloading: has(FLAG.reloading),
-      reloadProgress: pf(PLAYER, P.reload_progress),
-      dead: has(FLAG.dead),
-      respawnIn: pf(PLAYER, P.respawn_in),
-      spreadDeg: pf(PLAYER, P.spread),
+      reloadProgress: pf(me, P.reload_progress),
+      dead: eyes && has(FLAG.dead),
+      respawnIn: pf(me, P.respawn_in),
+      spreadDeg: pf(me, P.spread),
       vfov: fovY,
       ads,
-      hideCrosshair: has(FLAG.sprinting) || has(FLAG.sliding),
+      hideCrosshair: !eyes || has(FLAG.sprinting) || has(FLAG.sliding),
     });
+    hudEl.style.display = eyes ? "" : "none";
+    if (viewer) {
+      multiply(tmp, proj, view);
+      const w = canvas.clientWidth, hgt = canvas.clientHeight;
+      const project = (p: Vec3): [number, number] | null => {
+        const x = tmp[0] * p[0] + tmp[4] * p[1] + tmp[8] * p[2] + tmp[12];
+        const y = tmp[1] * p[0] + tmp[5] * p[1] + tmp[9] * p[2] + tmp[13];
+        const cw = tmp[3] * p[0] + tmp[7] * p[1] + tmp[11] * p[2] + tmp[15];
+        if (cw <= 0.05) return null;
+        return [(x / cw * 0.5 + 0.5) * w, (0.5 - y / cw * 0.5) * hgt];
+      };
+      const poses = Array.from({ length: host.actors }, (_, a) => ({
+        feet: feetOf(a),
+        height: pf(a, P.height),
+        yaw: pf(a, P.yaw),
+        dead: (pf(a, P.flags) & FLAG.dead) !== 0,
+      }));
+      viewer.updateTags(poses, project);
+    }
     if (showDebug) {
-      const vel: Vec3 = [pf(PLAYER, P.vx), pf(PLAYER, P.vy), pf(PLAYER, P.vz)];
+      const vel: Vec3 = [pf(me, P.vx), pf(me, P.vy), pf(me, P.vz)];
       hud.setDebug(
         `${fpsAvg.toFixed(0)} fps · tick ${host.sim.tick()} · overruns ${overruns} (${droppedTicks} dropped)\n` +
-          `speed ${pf(PLAYER, P.hspeed).toFixed(2)} m/s · vy ${vel[1].toFixed(2)} · ${MOVE_STATES[pf(PLAYER, P.move_state)] ?? "?"}\n` +
-          `pos ${ip(PLAYER, P.x).toFixed(2)} ${ip(PLAYER, P.y).toFixed(2)} ${ip(PLAYER, P.z).toFixed(2)} · height ${pf(PLAYER, P.height).toFixed(2)}\n` +
+          `speed ${pf(me, P.hspeed).toFixed(2)} m/s · vy ${vel[1].toFixed(2)} · ${MOVE_STATES[pf(me, P.move_state)] ?? "?"}\n` +
+          `pos ${ip(me, P.x).toFixed(2)} ${ip(me, P.y).toFixed(2)} ${ip(me, P.z).toFixed(2)} · height ${pf(me, P.height).toFixed(2)}\n` +
           `device ${input.device}${input.padConnected ? " (pad connected)" : ""} · input ${Array.from(cmd.slice(0, 4), (v) => v.toFixed(2)).join(" ")}\n` +
-          `spread ${pf(PLAYER, P.spread).toFixed(2)}° · ads ${ads.toFixed(2)} · fov ${(fovY / DEG).toFixed(1)}° v\n` +
+          `spread ${pf(me, P.spread).toFixed(2)}° · ads ${ads.toFixed(2)} · fov ${(fovY / DEG).toFixed(1)}° v\n` +
           `assist ${lastAssist.target ? `target s=${lastAssist.strength.toFixed(2)} slow=${lastAssist.slowdown.toFixed(2)}` : "none"}` +
           (botActive ? `\n${botLine()}` : ""),
       );
@@ -693,6 +860,11 @@ async function main() {
       return botActive ? JSON.parse(host.sim.bot_info(OPPONENT)) : null;
     },
     startRound,
+    openEpisode,
+    closeEpisode,
+    get viewer() {
+      return viewer;
+    },
   };
   document.getElementById("loading")!.remove();
 }

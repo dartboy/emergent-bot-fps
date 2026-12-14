@@ -36,6 +36,12 @@ export interface MenuHooks {
   configureBot(): void;
   /** One line about the current opponent. */
   currentOpponent(): string;
+  /** Open the file picker for an episode or recording to watch. */
+  watchEpisode(): void;
+  /** Close the episode viewer and go back to the game. */
+  exitEpisode(): void;
+  /** The episode viewer is open. */
+  watching(): boolean;
 }
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -117,11 +123,20 @@ export class Menus {
     };
     const mapLine = el("p", { className: "sub map-line" });
     this.refreshers.push(() => (mapLine.textContent = this.hooks.currentMap()));
+    const play = btn("Play", () => this.hooks.resume(), "primary");
+    const exitViewer = btn("Exit episode viewer", () => this.hooks.exitEpisode());
+    this.refreshers.push(() => {
+      const w = this.hooks.watching();
+      play.textContent = w ? "Back to the episode" : "Play";
+      exitViewer.style.display = w ? "" : "none";
+    });
     p.append(
       el("h1", { textContent: "Arena" }),
       mapLine,
       el("p", { className: "sub", textContent: "Click Play to capture the mouse. Gamepads work without capture." }),
-      btn("Play", () => this.hooks.resume(), "primary"),
+      play,
+      exitViewer,
+      btn("Watch episode…", () => this.hooks.watchEpisode()),
       btn("Settings", () => this.show("settings")),
       btn("Controls", () => this.show("controls")),
       btn("Dev tuning", () => this.show("dev")),
