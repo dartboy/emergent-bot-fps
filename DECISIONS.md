@@ -265,3 +265,120 @@ No simulation behaviour changed: still `sim-0.5.0`; parity fixtures identical.
 | Checks | Contract fields and tensor shapes must match (refused with every reason listed); `training` never blocks, but a different `sim_version` is shown when the model loads. A trial run must give 52 finite logits. |
 | Persistence | The last loaded model (manifest and ONNX bytes) is kept in IndexedDB and restored on reload. The runtime's worker takes ownership of the buffer it is given, so it gets a copy. |
 | Recordings | A model bot goes under `agents` (with `model_id`), never under `bots`: `replay verify` and `parity.mjs` re-run `bots`, and a model cannot run there. Its commands are recorded like every actor's, so the recording replays exactly without the model. |
+
+## Arena v3 (`gen_v3`, `sim-0.6.0`), 2026-12-13 to 2026-12-14
+
+Built as six silos (A–F, `docs/archive/plan-arena-v3.md`), merged on `v3/base`, then fixed per `docs/archive/plan-v3-fixup.md`. The silo decisions are folded in below, with rows the fix-up superseded rewritten.
+
+### Fix-up decisions
+
+| # | Topic | Decision |
+| --- | --- | --- |
+| D1 | Who codes | Claude in the main checkout, no silos for the fix-up. |
+| D2 | Branching | Merge the six silos as they are, then fix on `v3/base`. |
+| D3 | Encounter rate | Keep hidden spawn pairs; pick match length from a survey. The survey showed length wasn't the problem (see below); the user chose to improve the bots' search instead of capping path distance. |
+| D4 | Bot gate | A multi-map encounter survey with a threshold replaces the single-map bot test. |
+| D5 | Respawn | Hidden-first on every generated-map respawn (table A). |
+| D6 | Critic | Critic-only warm-up in PPO with `--init` (`ppo.critic_warmup_iters`, default 5). The BC value head stays frozen in BC. Warm-up doesn't advance the fade clock. |
+| D7 | Versions | Reject other sim versions everywhere (replay, extraction, client viewer, parity). |
+| D8 | Packaging and disk | Trainer is an installed package (`fps-extract`, `fps-bc`); vision shards are compressed. |
+| D9 | Assignment IDs | Per actor slot; worlds hold exactly two actors. |
+| D10 | Jitter | Preset-specific ranges that can make zero knobs nonzero (table B). |
+| D11 | Manual checks | Claude goes through browser checks in the built-in browser; the user spot-checks feel and F5. |
+
+### Encounter survey
+
+`sim::survey`: classic vs classic at temperature 0.5 on map seeds 100–123, world seeds 7–9. Before the search memory, contact was all-or-nothing and didn't depend on length. On standard, 19/24 maps (seed 7) had a shot at every length from 60 to 180 s; on training, 19–20/24; 59–64 of 72 matches overall. The stateless classic policy looped through one region, and on symmetric maps the two bots stayed 23–60 m apart all match. After the search memory:
+
+| Profile | 60 s | 90 s | 120 s | 180 s | Median first shot |
+| --- | --- | --- | --- | --- | --- |
+| standard, maps with a shot (seed 7) | 24/24 | 24/24 | 24/24 | 24/24 | 2.5 s |
+| training, maps with a shot (seed 7) | 24/24 | 24/24 | 24/24 | 24/24 | 1.8 s |
+
+Every one of the 72 matches on each profile had a kill within 60 s. Pool and league keep `match_seconds = 60`. The gate `scripted_bots_meet_on_most_maps` requires ≥ 20/24 standard maps at 60 s (release builds). Table: `cargo test --release -p sim --test encounter -- --ignored --nocapture`.
+
+**Tagger evidence** (report only): Tagger vs classic, 48 matches of 60 s on standard maps, averaged 1.67 tags (median 2, max 4). Five tags never happened, because classic kills the tagger and each death ends the round.
+
+### Measurements
+
+- **Reset cost** (`crates/arena-env/examples/reset_cost.rs`, one world, one thread): training 14.1 ms per episode reset (about 3.9 map generations including the size-band search), standard 11.1 ms (about 2.1). That is about 0.5% of a 60 s match's step time, so no optimisation was made.
+- **Shard compression** (a real 78 s human recording): raw vision is 7.96 GB per hour. zlib-6 gives 0.46, zstd-3 0.41 and zstd-9 0.32 GB per hour. Chunk size barely matters (32 rows 0.327, 256 rows 0.316 GB per hour); 64-row chunks decode in about 3 ms.
+- **Fixtures**: regenerated for `sim-0.6.0`. `gen_rotate_v1` moved to map seed 2 (seed 1 is mirror_z under gen_v3). `browser_session_v1` keeps its browser inputs and is rehashed (`replay rehash`).
+
+### A: procedural maps (`gen_v3`)
+
+| Topic | Decision |
+| --- | --- |
+| Identity | Use `gen_v3:<profile>:<hex16>`. Standard covers 40–80 m, Training 20–80 m. Keep gen_v2 in Git. The world seed and pair mode leave geometry unchanged. |
+| Geometry | Gate by shorter side. Through 32 m use only pillars and high and low walls. Count placed half-map pieces toward density. At 36 m allow 3 m mesas, at 44 m two tiers, at 52 m twin mesas with a 2 m wide bridge. Leave 2.5 m below the deck. Allow up to two crates on tops at least 5 m wide. |
+| Traversal | Keep 10°, 15° and 20° low ramps. Use 35° for the final rise to 3 m. Follow continuous ramp planes with capsule clearance corrected for slope. Require reachable tops and separate grid nodes under decks. |
+| Visibility | Keep the 30% open-lane cap. Reject a standing cell at 3 m if it sees at least 80% of the walkable floor samples on a 5 × 5 lattice. |
+| Starts | Store 6–16 candidates in adjacent symmetry pairs. Require 2 m clearance, cover at least 1 m high within min(6 m, width / 5), and 6 m pickup separation. Validate all eye fan combinations and max(10 m, 45% of diagonal) separation. Require at least two pairs including a mirrored one even on fallback. |
+| World selection | Filter pairs by mode and draw from `StreamKind::Spawn` (6), actor 0, indexed by tick; identical to the silo's local derivation (checked over 5,000 seeds). Swap the selected endpoints by side. Keep reference starts on Level. |
+| Respawns | (fix-up D5, supersedes the 2 m rule) Draw a pair for simultaneous returns. A single return takes the mirror of its last start if the living opponent can't see it, else a hidden candidate from the Spawn stream, else the farthest clear candidate. With no living opponent the last start is kept. Playground unchanged. |
+| Layout check | `Level::check_spawns` (even candidates, ≥ 2 in-range pairs, a mirrored pair) runs in `World::try_new`; `World::new` panics with its message. |
+
+### B: scripted bots
+
+| Topic | Decision |
+| --- | --- |
+| Policy contract v2 stand-ins | Keep the observation, action layout, sampler and 20 Hz schedule. Accept `scripted` as an alias for `scripted:classic`. The six canonical suffixes are classic, hesitant, overcorrector, tagger, camper and parkour. Exact classic defaults call the original pure function. |
+| Scripted settings | `ScriptedKnobs::values()` supplies all 20 effective numeric fields in recording order. The declarations in `bot/preset.rs` define inclusive bounds. Engage modes are fight 0, tag 1 and hold 2. Browser updates patch current values atomically. Jitter (fix-up D10) draws each knob in the preset's `jitter_ranges()` (common ranges plus the preset's own; each contains the preset value) by moving it from its value toward a uniform draw from the range, the whole range at amount 1, so a jittered classic can gain hesitation, bursts, noise and flourishes. Other nonzero settings are scaled by `1 ± amount`. Values are clamped, integer durations rounded and the delay endpoints ordered. Mode and the five-tag threshold stay fixed. |
+| Memory and randomness | Derive the private brain stream from the initial per-actor PolicyRandom state XOR 0x425241494e5f7633. Neither sampling nor random-policy draws advance it. Clear memory and queued commands on own respawn, policy change or knob application. RNG streams continue. Respawn keeps overrides and switching policies discards them. |
+| Aim and timing | Use screen displacement corrected by observed camera rotation, smoothed with the previous velocity estimate. Apply extra lateral gain for three decisions on reversal. Draw ADS and hesitation on acquisition. Burst timing follows continuous visible tracking in 50 ms increments. |
+| Tagger | Use visible mask depth at the spot or nearest visible opponent pixel. After each approach, sprint away and turn back. Require visible separation beyond range plus 0.5 m before another close approach. Clamp sampled fire off before tag five even at high temperature. Tag five immediately enables classic. Any public Died event ends the round: the brain forgets tags and modes and pending fire is dropped, while senses, hearing and the previous observation stay (fix-up step 4). No reward or world rule changes. |
+| Camper and parkour | Compare three proximity regions for side cover, exits and faces. Camper scans a 70 degree arc and relocates after 8 s, damage or hearing over 0.6. Parkour uses per-decision movement probabilities, a 300 ms jump hold and a release decision for traversal. |
+| Search memory | (fix-up step 3) Every preset dead-reckons its own position from its velocity and heading features, keeps 4 m coverage cells, heads along its spawn facing first, then to the least-covered nearby area, and abandons blocked or slow waypoints. It steers only when nothing is seen, heard or felt. Own stream (PolicyRandom state XOR 0x5345415243485f31). |
+
+### C: browser matches and recordings
+
+| Topic | Decision |
+| --- | --- |
+| Match identity | Procedural rounds keep the decimal u64 map seed, profile, resolved side and mirrored pair mode. Every fresh world draws 53 independent random bits for an exactly representable JSON seed. Rematch retains the resolved map. |
+| Match limits | Count kills and player deaths from all death events, then compare kills after the complete tick. Stop catch-up immediately at the first limit. Defaults are 5 kills and 18,000 ticks. Practice disables both limits. Playground stays open-ended. |
+| Opponents | Migrate scripted to scripted:classic. A policy, model or sampling change starts a fresh procedural round. Browser presets use their defaults. Save effective knobs, reaction ticks and temperature from bot_info. World seed and actor index reproduce the bot streams. Parity restores knobs before stepping. |
+| Models | Allowlist six original Fragger pairs in dev. Migrate the old IndexedDB current entry to its model_id and save imports by id. Preserve contract checks and the trial inference. Training version is informational. External commands replay directly, with identity in agents and meta. |
+| Capture | Start at tick zero and record stepped commands, actor-zero assists and state hashes. Automatic files need at least 1,200 ticks and a nonzero player command. Count devices on active input ticks. F5 takes over with a fresh manual round. Refuse unrecordable debug mutations during capture. |
+| Durability | Store JSON fragments under session id and starting tick in IndexedDB. Commit a matching header with each chunk every 300 ticks, on hide and on finalization. Export concatenates each field in tick order into one JSON file per session in a store-only ZIP32 archive. Warn at 80% of the configurable 256 MB budget and stop at capacity without evicting older data. |
+| Archive | Dev uploads completed sessions and removes the local copy after acknowledgment. Failed uploads remain available for retry or export. Server paths use UTC, sanitized policy and profile, with exclusive creation. Clear operates on selected local sessions only. |
+
+### D: training environment
+
+| Topic | Decision |
+| --- | --- |
+| Map sampling | Draw a shorter-side band, then try up to 32 deterministic seeds using the profile generator. Fall back to the first seed and report requested_band and size_miss. Skip impossible small draws on standard and bypass selection for fixed seeds. Save the exact map spec in summaries and recordings. |
+| Assignment | Configured actors start at episode and assignment zero. Queue replacements for the next start. Assignment IDs are tracked per actor slot (fix-up D9); `assignment_id` remains actor 1's for the league. Active IDs follow the observation through auto-reset. Completed IDs travel with stats. External actors share one interface and the trainer chooses learner rows. |
+| Scripted actors | Apply preset overrides before per-episode jitter using separate actor streams. Store effective knobs, temperature and reaction ticks in bots. The file seed and actor index seed bot execution. Preserve commands for both actors and the existing assist layout. |
+| Shaping | Scan plane B opponent flags once per capture. Count visible ticks and shots using that observation. Count newly visited cells after each living tick, clearing on respawn. Keep counters active at zero weight. Patches affect future events and preserve pending rewards. |
+| Match end | Preserve Fragger defaults. For v3 the trainer supplies signed event weights, positive win magnitude and 5 kills / 60 s. Finish all events on the terminal tick and add ±win once to base return before delivery, including dead slots. Equal kills draw. Report actual elapsed ticks. |
+
+### E: trainer
+
+| Topic | Decision |
+| --- | --- |
+| Learner identity | Resolve learner slots once from configured actors. In league play actor 0 learns. Actor 1 can become external for a frozen match. Queue after reset and each auto-reset, verify C4 IDs and rate the completed assignment. Batch valid frozen rows by snapshot and reset per-slot memory on first. |
+| Delayed rewards | Reserve rollout row zero for the previous open action per learner. Defer that action until valid or done, carrying its pre-action GRU state, observation, anchor logits, action, log probability, value and accumulated reward. Bootstrap preceding decisions at the deferred value. Death alone does not terminate GAE. |
+| Schedules | Count one step per world per decision period including dead time. Patch the two shaping weights before each rollout. Fade the independent frozen anchor on the same counter. Cache its no-gradient recurrent outputs on valid observations. PPO adds forward KL summed over pre-clamp Gaussian move, both categorical looks and six Bernoulli buttons. |
+| Metrics | Report base, shaping and total returns per completed match. Prefer env visibility and fall back to channel 6 at decision cadence. Correct the final period from elapsed ticks. Both simulation rates include rollout and update time. |
+| Pool and promotion | Start 32 worlds with equal map bands. Draw hesitant, overcorrector and tagger at twice the other presets' weights. Init loads weights only. Promotion starts a new run with the parent's latest model as the first snapshot, preserving optimizer, counters, schedule, rating history, RNG and SHA-256 anchor reference. Resume uses the saved config. Both restart worlds and memory. Compare policy contracts, treating training sim versions as informational. |
+| Snapshot sampling | Sample without replacement with 80% PFSP, 10% uniform and 10% weighted by loss rate. Use one virtual win and loss, draws worth half. Active and queued references share the cap. Use the pool while outgoing snapshots drain. Keep 16 recent, every 500th iteration, four highest Elo and four lowest smoothed win rates below half after at least five games. Protect the last committed snapshot set until latest.pt is replaced. |
+| Elo and evaluation | Online Elo uses K=16, fixed scripted ratings and a fixed random baseline. Classic is 1000. Import the other presets from a preset-only evaluation. With no calibration, ratings start provisionally at 1000. Evaluate A/B games on identical fixed seeds and mirrored starts, omitting the initial match so record_next captures both sides. Report literal wins per match and time-weighted no-target shots per minute. Evaluation data never enters snapshot discovery. |
+| Exports | Pass pool, league, calibration, schedule, init, anchor and parent provenance through the existing manifest training dictionary. No ONNX graph change. |
+
+### F: human imitation
+
+| Topic | Decision |
+| --- | --- |
+| Recording eligibility | Keep raw files. Extract verified C3 human sources regardless of outcome. Require current sim, level ID, default tuning, device, end reason, complete tick rows and matching hashes. Accept a Git prefix of HEAD (at least seven digits) or the C3 dev fallback. Use `--client-build SHA` to specify the expected revision when running a matching binary elsewhere. Replay in-sim opponents with recorded seed, actor, policy, temperature, delay and knob overrides. Replay model commands directly. |
+| Replay and storage | Two workers by default, configurable from 1 to 16. Verify before writing, then replay a second time with a passive external Bot on actor 0. Stream four C-order NPY arrays per match; `fps-extract` then replaces vision with zstd-9 chunks of 64 rows (fix-up step 7). The manifest maps numeric prefixes to source paths, full metadata, counts, versions and window settings. The arrays are packed v4 vision, 52 float state features, ten float action labels and integer flags [capture tick, first, alive, source ID]. The file boundary is the episode boundary. |
+| Timing and labels | Capture before tick t every three ticks. Reject any death, dead tick, gap or incomplete span through the final label tick. Exclude neutral runs of at least 20 seconds and start fresh chunks after gaps. Average movement and sum raw normalized look rates over three applied inputs starting at t+1. Assist affects replay only. ADS and sprint use majority, fire, jump, crouch and reload use any press. Short crouches survive, but holding them can extend a slide. A held action loses within-window timing, reversals and release/repress edges. |
+| Data split and augmentation | Group by level and world seed to keep duplicate exports together. Hold out about 10% of unique matches, at least one. Mirror half the training chunks in expectation, including burn-in. Reverse pixel columns, negate normal x and flow x, strafe and horizontal look. Negate state 0, 4, 6, 32, 42, 44 (right velocity, sin yaw, yaw change, damage direction sine, previous strafe and horizontal look). Map hearing sector k to (-k) mod 8 at 34–41. Keep cosine features, buttons and validation unchanged. |
+| Pretraining | Reset on first or gap, then warm each truncated sequence from zero with up to 16 preceding observations without gradients. Train up to 64 subsequent decisions. Mask padding. At temperature one, use applied movement as a proxy for unavailable pre-unit-disk Normal samples, without atanh. Divide summed look by the window length and interpolate the neighbouring contract bins. Use button BCE. Freeze the value head. AdamW, cosine schedule, CUDA bfloat16 and early stopping by validation NLL. Save best weights for fresh PPO initialization and anchoring. |
+
+### Known gaps carried forward
+
+- Map tuning (elevated visibility threshold, density) is initial; browser performance on gen_v3 is unmeasured.
+- A hard browser shutdown can lose the latest uncommitted chunk; recovery reaches the last committed tick.
+- Elo needs a preset calibration (`fps_trainer.eval`) before it means much.
+- Trainer restarts discard unfinished worlds and pending actions; checkpoints resume at saved counters.
+- Extraction accepts only recordings from the current client build (or `dev`); old recordings must be re-recorded, not rehashed, to be used for imitation.

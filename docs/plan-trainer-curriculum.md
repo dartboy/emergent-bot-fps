@@ -249,4 +249,5 @@ blend_weight = 0.5
 - One phase at a time, in order. Phases 1–3 are independent of the sim and can be done right after Phase 0. Phase 4 must land before 5.
 - Good Codex candidates: **2, 3, 8** (pure Python, clearly specified). Codex can't run `uv` or the venv Python in its sandbox (see memory: Codex delegation), so Claude reruns the Python checks and reviews the diff before committing.
 - Claude only: **0** (fixtures, browser checks), **4** (Rust plus version bump plus viewer), **6** (rehearsal and calibration with the user).
+- Lessons from v3: run the tests of every crate that depends on what you change (`cargo test --workspace --release`, `npm run parity`, `tests/check_league.py`), not just your own; Codex can't commit in linked worktrees or run `uv`, so Claude commits and reruns Python checks; `cargo fmt -p <crate>` rather than `--all` to keep diffs focused.
 - Every phase: keep the minimal-shaping rule (T3), keep the bot's perception human-plausible (no observed privileged information; privileged information only inside rewards), and stop and ask the user if a decision here turns out to be wrong in practice.

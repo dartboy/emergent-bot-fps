@@ -102,6 +102,8 @@ Each step ends with a commit on `v3/base`. Sim-affecting fixes (steps 2–4) all
 - Update `rebuild.md`: Level (spawn candidates, validation, respawn rule), Policy contract stand-ins, Training environment (per-actor IDs, actor limit, match length), Recording contract (version rejection, compressed shards).
 - Add the process lessons from the report to the v3 plan's process notes: run dependent-crate tests, check stubs against every "uses stream X / field Y" sentence, and the sandbox limits.
 
+**Done 2026-12-14:** the silo tables, fix-up decisions, survey, measurements and known gaps are in a new `DECISIONS.md` section, "Arena v3", with superseded rows rewritten (A respawn, B tagger, D assignment, F storage). `rebuild.md` is updated: Level (gen_v3 profiles, spawn candidates and pairs, check, Spawn stream, hidden-first respawn), stand-in policies (presets, knobs, jitter, search memory, Tagger), training environment (two actors, profiles and bands, 60 s matches, per-actor assignments, critic warm-up), and recording contract (version rejection, rehash, compressed shards). Process notes went into `plan-arena-v3.md` §6 and the trainer plan's executor notes.
+
 ### Step 9: Integration smokes (the v3 plan's lean Phase 2 list)
 
 - Workspace tests and client build, once.

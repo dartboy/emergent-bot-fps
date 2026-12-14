@@ -247,3 +247,10 @@ Shared files with two editors (`lib.rs` module lines, `browser/src/lib.rs`) get 
 - **Anchor vs emergence.** The KL anchor biases toward human style. Its weight fades to 0 by default, so late behaviour is driven by the permanent reward.
 - **Respawn proximity.** On generated maps flip away from a previous spawn within 2 m horizontally of a living opponent. A defines fallback. Playground stays fixed.
 - **Resource budget.** Target RTX 5080, Ryzen 9 and 32 GB DDR5. Start with 32 worlds, increase toward 96 if memory and throughput allow. Stream shards and bound batches. Report simulated seconds per wall second per world and aggregate separately. Use actual ticks including early finishes. No speed guarantee.
+
+## 6. Process notes (added 2026-12-14 from `report-v3-silo-review.md`)
+
+1. Codex in linked git worktrees on Windows can't write the index, even with `--add-dir <repo>\.git`: the orchestrator commits, or use full clones.
+2. `uv` and the venv Python are blocked in the Codex sandbox: pre-build the venv and have the orchestrator rerun every Python check.
+3. Run the tests of every crate that depends on the files you change (silo A broke a `sim` bot test it never ran).
+4. Before fan-out, check the Phase 0 stubs against every "uses stream X / field Y" sentence in the handoffs (`StreamKind::Spawn` was missed).
