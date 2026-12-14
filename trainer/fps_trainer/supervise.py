@@ -14,7 +14,7 @@ from collections import deque
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import config, robust, runs
+from . import config, robust, runs, status
 
 
 class Policy:
@@ -77,16 +77,18 @@ class Supervisor:
                     continue
                 if line is None:
                     break
+                if line.startswith("FPS_RUN "):
+                    if self.folder is None:
+                        self.folder = Path(line[8:].rstrip())
+                    continue
+                line = robust.plain(line)
                 print(line, end="", flush=True)
-                if self.folder is None and line.startswith("FPS_RUN "):
-                    self.folder = Path(line[8:].rstrip())
                 if match := re.match(r"it\s+(\d+)", line):
                     self.iteration = int(match[1])
                 if self.folder and log is None:
                     log = stack.enter_context((self.folder / "train.log").open("a", encoding="utf8", buffering=1))
                     if not self.tail:
-                        with (self.folder / "train.log").open(encoding="utf8", errors="replace") as old:
-                            self.tail.extend(x.rstrip() for x in old)
+                        self.tail.extend(status.tail(self.folder / "train.log", 50))
                     log.writelines(early)
                     self.tail.extend(x.rstrip() for x in early)
                 if log:
@@ -103,29 +105,45 @@ class Supervisor:
             if self.folder is None:
                 # A rejected new/fork command has no run to log or resume.
                 return 0 if self.stopping else code
+            data = status.read(self.folder)
+            self.iteration = data.get("iteration", self.iteration)
             details = dict(code=code, tail=list(self.tail))
-            robust.event(self.folder, self.iteration, "exit", **details)
-            if self.stopping:
-                return 0
-            if code in (0, 2, 3):
-                return code
-            if policy is None:
+            exit_event = robust.event(self.folder, self.iteration, "exit", **details)
+            delay = None
+            if not self.stopping and code not in (0, 2, 3) and policy is None:
                 path = self.folder / "run.json"
                 cfg = json.loads(path.read_text(encoding="utf8"))["config"] if path.exists() else {}
                 policy = Policy(cfg.get("supervisor", config.DEFAULTS["supervisor"])["max_restarts_per_hour"])
-            delay = policy.delay(code, clock())
+            if policy and not self.stopping:
+                delay = policy.delay(code, clock())
             if delay is None or not (self.folder / "checkpoints/latest.pt").is_file():
-                return code
-            print(f"! trainer exited {code}, restarting in {delay}s", flush=True)
+                if data:
+                    status.publish(self.folder, data, "finished" if code == 0 else "failed")
+                self.notice(robust.event_line(exit_event))
+                return 0 if self.stopping else code
+            if data:
+                data["pid"] = os.getpid()
+                status.publish(self.folder, data, "restarting")
+            self.notice(f"{robust.event_line(exit_event)}, restarting in {delay}s")
             sleep(delay)
             if self.stopping:
+                if data:
+                    status.publish(self.folder, data, "failed")
                 return 0
-            robust.event(self.folder, self.iteration, "restart", delay=delay, **details)
+            restart = robust.event(self.folder, self.iteration, "restart", delay=delay, **details)
+            self.notice(robust.event_line(restart))
             args = ["resume", str(self.folder)]
         return 0
 
+    def notice(self, message):
+        print(message, flush=True)
+        with (self.folder / "train.log").open("a", encoding="utf8") as log:
+            print(message, file=log)
+        self.tail.append(message)
+
 
 def main():
+    sys.stdout.reconfigure(encoding="utf8", errors="replace")
     parser = argparse.ArgumentParser(prog="fps-supervise", usage="%(prog)s REF | new CONFIG ... | fork REF CONFIG ...")
     parser.add_argument("args", nargs=argparse.REMAINDER)
     args = parser.parse_args().args

@@ -24,6 +24,7 @@ dependencies = [
 
 [project.scripts]
 fps-supervise = "fps_trainer.supervise:main"
+fps-status = "fps_trainer.status:main"
 fps-train = "fps_trainer.train:main"
 fps-runs = "fps_trainer.runs:main"
 fps-extract = "fps_trainer.dataset:extract"

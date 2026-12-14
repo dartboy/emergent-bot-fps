@@ -53,11 +53,26 @@ def prune(folder, recent, period, pinned):
             path.unlink(missing_ok=True)
 
 
+def plain(text):
+    return re.sub(r"\x1b\[[0-9;:]*m", "", text)
+
+
+def short(line):
+    line = plain(" ".join(line.splitlines()))
+    return line if len(line) <= 139 else line[:136] + "..."
+
+
+def event_line(row):
+    fields = " ".join(f"{k}={v}" for k, v in row["details"].items() if k != "tail")
+    return short(f"! {row['time'][11:19]} it {row['iteration']} {row['kind']} {fields}".rstrip())
+
+
 def event(folder, iteration, kind, **details):
     row = dict(time=dt.datetime.now(dt.timezone.utc).isoformat(), iteration=iteration,
                kind=kind, details=details)
     with (folder / "events.jsonl").open("a", encoding="utf8") as f:
         f.write(json.dumps(row) + "\n")
+    return row
 
 
 def faults(value):
@@ -96,8 +111,8 @@ class Recovery:
                         self.disabled.add(row["details"]["job"])
 
     def emit(self, kind, **details):
-        event(self.folder, self.iteration, kind, **details)
-        print(f"! {kind} {details}", flush=True)
+        row = event(self.folder, self.iteration, kind, **details)
+        print(event_line(row), flush=True)
 
     def fire(self, name):
         key = (name, self.iteration)

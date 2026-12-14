@@ -36,6 +36,7 @@ DEFAULTS: dict[str, Any] = {
         "calibration": "",
     },
     "supervisor": {"max_restarts_per_hour": 6},
+    "log": {"every": 1, "summary_every": 25},
     "run": {
         "checkpoint_minutes": 10,
         "keep_checkpoints": 10,
@@ -46,6 +47,7 @@ DEFAULTS: dict[str, Any] = {
         "seed": 1,
         # Training iterations (one rollout + one update each); 0 = until stopped.
         "iterations": 0,
+        "hours": 0.0,
         "device": "cuda",
         "checkpoint_every": 50,
         # Export ONNX + manifest with every checkpoint.
@@ -99,7 +101,7 @@ DEFAULTS: dict[str, Any] = {
 }
 
 # Sections checked key by key (env is checked by Rust).
-_CHECKED = ("supervisor", "run", "ppo", "record", "shaping", "anchor", "league")
+_CHECKED = ("supervisor", "log", "run", "ppo", "record", "shaping", "anchor", "league")
 
 
 def load(path: str | Path | None, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -142,7 +144,7 @@ def load(path: str | Path | None, overrides: dict[str, Any] | None = None) -> di
 def validate(cfg: dict[str, Any]) -> None:
     if cfg["run"].get("program", "misc") not in PROGRAMS or not isinstance(cfg["run"]["name"], str):
         raise ValueError(f"expected string run.name and run.program in {PROGRAMS}")
-    for section in ("run", "ppo", "record", "supervisor"):
+    for section in ("run", "ppo", "record", "supervisor", "log"):
         for key, default in DEFAULTS[section].items():
             value = cfg[section][key]
             if key == "checkpoint_minutes" or type(default) is float:

@@ -403,3 +403,13 @@ Every one of the 72 matches on each profile had a kill within 60 s. Pool and lea
 | World recovery | Retry the interrupted rollout with a new seed, fresh worlds, assignments, GRU histories and deferred transitions. Keep current weights. Five rebuilds per hour per trainer process, then exit 4. |
 | Side jobs and faults | Four consecutive exceptions disable a job. Recording requests and writes have separate counts. Replay fault and disable events on resume so a crash before the next save cannot repeatedly fire the same injection. |
 | Supervision (T9) | The trainer announces its actual run folder after name allocation. Restart with that folder, using a rolling six-restart hourly budget and 10/30/120/300 s delays. Exit 4 gets one retry per supervisor invocation with a minimum 120 s delay. Stop on 0, 2 and 3. Windows uses a child process group for Ctrl-Break forwarding and a thread-scoped keep-awake request. |
+
+## Trainer v4, Phase 3 (logs and status), 2026-12-14
+
+| Topic | Decision |
+| --- | --- |
+| Console (T11) | One writer appends UTF-8 output to `train.log`. The supervisor owns it when `FPS_SUPERVISED` is set. Print every iteration and summarize every 25 by default. Zero disables either cadence independently. |
+| Match summaries | Weight interval means by completed learner episodes. Compare mean reward with the previous interval. Reset the window and comparison on resume. Keep full PPO diagnostics in `metrics.jsonl`. |
+| Time budget | Count monotonic time in the training loop. Resume from the last published elapsed time, excluding downtime. Forks start at zero hours. Check both limits between iterations and checkpoint on clean exit. |
+| Status (T11) | Replace `status.json` atomically each iteration and on state changes. Keep ten events without embedded log tails. Full exit and restart details stay in `events.jsonl`. The supervisor publishes its PID during backoff. |
+| Progress queries | Rank registered folders by the newer of registry update and status modification time. Check a running PID immediately and warn independently after five minutes without an update. |

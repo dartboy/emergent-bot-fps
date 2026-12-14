@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from fps_trainer import cli, config, robust, supervise
+from fps_trainer import cli, config, robust, status, supervise
 
 
 def check_usage():
@@ -146,6 +146,7 @@ def check_loop(root):
             raise AssertionError("missed crash")
         saved = json.loads((root / "checkpoints/latest.pt").read_bytes())
         assert saved["iteration"] == 2 and t.iteration == 3
+        assert status.read(root)["state"] == "failed"
         t.resume, t.iteration, t.metrics_size = True, saved["iteration"], saved["metrics_size"]
         t.recovery = robust.Recovery(root, t.iteration, pending)
         t.update = MagicMock(side_effect=[Rollback("loss"), {}, {}, {}])
@@ -159,6 +160,23 @@ def check_loop(root):
         lr = t.cfg["ppo"]["lr"]
         assert rows[2]["rollback"] and rows[3]["lr"] == lr / 2 and rows[4]["lr"] == lr
         assert len(robust.Recovery(root, 6, set()).rollbacks) == 1
+
+        # Cross the time limit mid-update, between scheduled checkpoints.
+        t.cfg["run"].update(hours=1, iterations=0)
+        t.metrics_size = (root / "metrics.jsonl").stat().st_size
+        with patch("time.monotonic", return_value=100.) as clock:
+            def update():
+                clock.return_value += 3601
+                return {}
+
+            t.update = update
+            t.run()
+            assert t.iteration == 7 and status.read(root)["state"] == "finished"
+            assert status.read(root)["last_checkpoint"] == "checkpoints/it000007.pt"
+            assert json.loads((root / "checkpoints/latest.pt").read_bytes())["iteration"] == 7
+            t.metrics_size = (root / "metrics.jsonl").stat().st_size
+            t.run()
+            assert t.iteration == 7 and status.read(root)["seconds_left"] == 0
 
         t.env = MagicMock()
         t.env.reset.side_effect = ValueError("broken reset")
@@ -207,13 +225,25 @@ print('it     7  done')
     from io import StringIO
     with chdir(root), redirect_stdout(StringIO()) as output:
         assert supervise.Supervisor().run(["new", "example.toml"], sleep=sleeps.append) == 0
-    assert sleeps == [10] and (root / "train.log").read_text() in output.getvalue().replace(
-        "! trainer exited 1, restarting in 10s\n", "")
+    assert sleeps == [10] and (root / "train.log").read_text() == output.getvalue()
+    assert output.getvalue().count("restarting in 10s") == 1
     events = [json.loads(x) for x in (root / "events.jsonl").read_text().splitlines()[-3:]]
     assert [e["kind"] for e in events] == ["exit", "restart", "exit"]
     assert events[-1]["iteration"] == 7
     for e in events[:2]:
         assert len(e["details"]["tail"]) == 50 and e["details"]["tail"][-1] == "crashed"
+
+    status.Progress(root, "misc/test", config.DEFAULTS["run"], 42, False)
+    supervisor = supervise.Supervisor(root)
+    supervisor.child = MagicMock(side_effect=[1, 3])
+
+    def backoff(delay):
+        data = status.read(root)
+        assert delay == 10 and data["state"] == "restarting" and data["iteration"] == 42
+        assert data["events"][-1]["kind"] == "exit"
+
+    assert supervisor.run([], sleep=backoff) == 3
+    assert status.read(root)["state"] == "failed"
 
 
 if __name__ == "__main__":

@@ -38,7 +38,7 @@ from torch import nn
 
 from arena_env import ArenaEnv
 
-from . import robust, runs
+from . import console, robust, runs, status
 from .robust import guarded
 from .league import League, learner_slots, schedule, settle
 from .model import MOVE_MEAN, MOVE_SPREAD, LOOK_X, LOOK_Y, BUTTONS, LOG_SPREAD_MIN, LOG_SPREAD_MAX
@@ -581,6 +581,7 @@ class Trainer:
         robust.copy(path, folder / "latest.pt")
         self.last_save = time.monotonic()
         self.saved_iteration = self.iteration
+        self.progress.data["last_checkpoint"] = path.relative_to(self.run_dir).as_posix()
         self.cleanup(folder)
         print(f"  checkpoint: {path.relative_to(self.run_dir)}")
         if not baseline:
@@ -604,7 +605,7 @@ class Trainer:
         net.load_state_dict({k: v.cpu() for k, v in self.net.state_dict().items()})
         path = export(net, self.run_dir / "export" / self.model_id(), self.spec,
                       self.model_id(), self.training_info())
-        print(f"  export: {path.relative_to(self.run_dir)}")
+        print(robust.short(f"  export: {path.relative_to(self.run_dir)}"))
 
     @guarded("snapshot")
     def snapshot(self):
@@ -666,6 +667,20 @@ class Trainer:
     # -- main loop -----------------------------------------------------------
 
     def run(self) -> None:
+        self.progress = status.Progress(self.run_dir, self.run_id, self.cfg["run"], self.iteration, self.resume)
+        self.console = console.Console(self.cfg["log"])
+        try:
+            self.train()
+        except BaseException:
+            self.progress.update(self.iteration, "failed")
+            raise
+        self.progress.update(self.iteration, "finished")
+
+    def banner(self, reason, stage=None):
+        console.banner(reason, self.run_id, self.iteration, self.progress.elapsed,
+                       self.progress.data["decisions_per_s"], stage)
+
+    def train(self) -> None:
         r, p = self.cfg["run"], self.cfg["ppo"]
         self.commit = trainer_commit()
         info = {
@@ -682,8 +697,9 @@ class Trainer:
         }
         name = "run.json" if not (self.run_dir / "run.json").exists() else f"run-resume-it{self.iteration:06d}.json"
         robust.write_text(self.run_dir / name, json.dumps(info, indent=2) + "\n")
+        self.banner("resume" if self.resume else "start")
         print(
-            f"run {self.run_dir}\n{self.spec['sim_version']}, {self.env.worlds} worlds, {self.n} learner slots, "
+            f"{self.spec['sim_version']}, {self.env.worlds} worlds, {self.n} learner slots, "
             f"{self.spec['threads']} env threads, device {self.device}, T={self.temperature:g}"
         )
         for sig in {signal.SIGINT, getattr(signal, "SIGBREAK", signal.SIGINT)}:
@@ -709,8 +725,9 @@ class Trainer:
                     metrics.seek(0, 2)
             else:
                 self.checkpoint(baseline=True)
+                self.progress.update(self.iteration)
             out = self.reset_env()
-            while not self.stop and (total == 0 or self.iteration < total):
+            while not self.stop and (total == 0 or self.iteration < total) and not self.progress.expired():
                 self.recovery.iteration = self.iteration + 1
                 if self.recovery.fire("crash"):
                     raise RuntimeError("injected crash")
@@ -754,6 +771,7 @@ class Trainer:
                     self.checkpoint()
                 if ("export", self.iteration) in self.recovery.pending:
                     self.export_model()
+                self.progress.update(self.iteration)
             if self.saved_iteration != self.iteration:
                 self.checkpoint()
             self.save_recordings()
@@ -792,17 +810,8 @@ class Trainer:
             }
         f.write(json.dumps(row) + "\n")
         f.flush()
-        line = (
-            f"it {self.iteration:5d}  dec {self.decisions / 1e6:7.2f}M  {row['decisions_per_s']:5.0f}/s "
-            f"(roll {t_roll:4.1f}s upd {t_upd:4.1f}s)  pi {stats['policy_loss']:+.3f} v {stats['value_loss']:.3f} "
-            f"ent {stats['entropy']:6.2f} kl {stats['approx_kl']:.4f} clip {stats['clip_frac']:.2f} ev {stats['explained_var']:+.2f}"
-        )
-        if stats.get("critic_warmup"):
-            line += "  [critic warm-up]"
-        if eps:
-            e = row["episode"]
-            line += f" | {len(eps)} eps: R {e['reward']:+.2f} K {e['kills']:.2f} D {e['deaths']:.2f} acc {e['accuracy']:.2f}"
-        print(line, flush=True)
+        self.progress.data["decisions_per_s"] = row["decisions_per_s"]
+        self.console.log(row)
 
 
 def main() -> None:

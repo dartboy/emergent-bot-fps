@@ -31,8 +31,12 @@ uv run fps-runs tree
 uv run fps-runs show misc/early
 ```
 
-Training stops at `run.iterations` (zero means unlimited) or Ctrl-C and
-checkpoints on exit. Resume uses the saved config and latest checkpoint.
+Training stops at the first of `run.iterations`, `run.hours` or Ctrl-C.
+Both limits default to zero (unlimited). Fractional hours are allowed.
+The trainer finishes the current iteration and checkpoints on clean exit.
+Resume uses the saved config and latest checkpoint. Elapsed time carries
+over from the last status update, excluding downtime and restart delays.
+A fork gets a fresh time budget even with `--keep counters`.
 Choose a new name for each fork. `--name` overrides `run.name`. Without
 either, the first free `<config-stem>-<n>` is used, starting at 1.
 Names are unique within `run.program` (`foundation`, `selfplay`, `exp`,
@@ -68,10 +72,14 @@ syntax with `--init`, `--anchor`, `--worlds`, `--iterations` or standalone
 `--resume <folder>` prints a deprecation note for one release.
 Use `fork --keep` in place of `--promote`.
 
-Each iteration prints one line: total learner decisions, throughput, rollout
-and update time, PPO losses, entropy, approximate KL, clip fraction and
-explained variance, then the matches that finished in that iteration (mean
-reward, kills, deaths and accuracy of the learner).
+Every `log.every` iterations (default 1), the trainer prints learner
+decisions in millions, decisions per second, rollout and update times,
+policy and value losses, approximate KL and any completed episodes.
+Every `log.summary_every` iterations (default 25), a match table shows
+episode count and mean reward, kills, deaths and accuracy. Change is
+the difference in mean reward from the previous interval. A dash means
+no data. Summary windows restart on resume. Set either cadence to zero
+to disable that output. Metrics and status still update every iteration.
 
 The index `runs/registry.jsonl` stores one row per run with its parent,
 fork point, config path, status and UTC times. Each ignored run folder
@@ -85,7 +93,34 @@ fork point, config path, status and UTC times. Each ignored run folder
 | `export/<model_id>/` | ONNX file and manifest, e.g. `export/misc/base@it6/base@it6.onnx` and its sibling `manifest.json` |
 | `episodes/` | Sample episodes for the game's episode viewer |
 | `events.jsonl` | UTC time, iteration, kind and details for faults, recovery and supervisor actions |
-| `train.log` | Combined child stdout and stderr, appended under supervision |
+| `train.log` | Console output and warnings, appended by the trainer or its supervisor |
+| `status.json` | Atomic snapshot of run, PID, state, iteration, throughput, elapsed time, remaining budgets, last checkpoint and ten recent events. Stage, gates and review are empty until curriculum training. |
+
+## Asking Claude for progress
+
+From `trainer/`, start a supervised run with a fresh name.
+
+```powershell
+uv run fps-supervise new configs/pool.toml --name day --set run.hours=6 run.iterations=0
+```
+
+Ask Claude “How’s training going?” Claude runs `uv run fps-status --latest`
+from `trainer/` to read the most recently updated registered run. Omit
+`--latest` for the same default or name a run explicitly.
+
+```powershell
+uv run fps-status misc/day --events 5 --tail 15
+```
+
+Those counts are the defaults. Zero hides the corresponding section.
+For a running trainer, a missing PID triggers an immediate warning.
+An update older than five minutes also triggers a warning, even if
+the PID is still alive. Check for a long rollout or export before
+assuming the trainer has died. During backoff the state is `restarting`.
+Clean exits including Ctrl-C show `finished`. Other exits show `failed`
+unless the supervisor schedules another attempt.
+
+Run `python tests/check_status.py` for the standard-library status checks.
 
 ## Unattended training
 
@@ -158,7 +193,7 @@ Run `python tests/check_robust.py` for the standard-library recovery checks.
 ## Config
 
 A TOML file merged over the defaults in `fps_trainer/config.py`:
-`[run]`, `[ppo]`, `[record]`, `[env]` (passed to arena-env: worlds, match
+`[run]`, `[log]`, `[supervisor]`, `[ppo]`, `[record]`, `[env]` (passed to arena-env: worlds, match
 length, actors, map, tuning, jitter, reward weights) and `[[opponents]]`
 (the pool the non-learning actor draws from after each match). Unknown keys
 are refused.

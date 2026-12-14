@@ -6,14 +6,14 @@ import os
 import sys
 from pathlib import Path
 
-from . import config, robust, runs
+from . import config, console, robust, runs, status
 
 
 def arguments(argv):
     parser = argparse.ArgumentParser(prog="fps-train")
     parser.set_defaults(config=None, name=None, anchor=None, keep=set(), overrides=[], ref=None)
     if argv and argv[0] not in ("new", "resume", "fork", "-h", "--help"):
-        print("Deprecated trainer syntax. Use fps-train new, resume or fork and --set.", file=sys.stderr)
+        print("! Deprecated trainer syntax. Use fps-train new, resume or fork and --set.", file=sys.stderr)
         parser.add_argument("config", nargs="?")
         parser.add_argument("--name")
         parser.add_argument("--iterations", type=int)
@@ -64,7 +64,7 @@ def launch(args, trainer):
                 raise ValueError("checkpoint lacks schedule counters, use fork for compatible weights")
             state = saved
             cfg = saved["config"]
-            for section in ("run", "ppo", "supervisor"):
+            for section in ("run", "ppo", "supervisor", "log"):
                 cfg[section] = config.DEFAULTS[section] | cfg.get(section, {})
             config.validate(cfg)
             folder = ref.folder
@@ -113,11 +113,17 @@ def launch(args, trainer):
     if tracked:
         runs.register(run_id, "running", args.config, parent)
     try:
-        instance = trainer(cfg, folder, run_id, state, resume=resume, parent=parent, diff=diff, source=source)
-        del state
-        args.training = True
-        with robust.awake():
-            instance.run()
+        with console.capture(folder):
+            try:
+                instance = trainer(cfg, folder, run_id, state, resume=resume, parent=parent, diff=diff, source=source)
+            except BaseException:
+                start = state.get("iteration", 0)
+                status.Progress(folder, run_id, cfg["run"], start, resume).update(start, "failed")
+                raise
+            del state
+            args.training = True
+            with robust.awake():
+                instance.run()
     except BaseException:
         if tracked:
             runs.register(run_id, "failed")
