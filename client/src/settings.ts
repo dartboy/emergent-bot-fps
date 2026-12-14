@@ -33,8 +33,15 @@ export const DEFAULTS = {
   map_seed: "",
   /** Player side on procedural maps: "A", "B" or "Random". */
   map_side: "A",
-  /** Opponent on procedural maps: "dummy" (scripted strafe) or a bot: "scripted", "random" or "model" (a loaded ONNX model). */
-  opponent: "scripted",
+  /** Opponent on procedural maps: "dummy" (scripted strafe) or a bot: "scripted:<preset>", "random" or "model" (a loaded ONNX model). */
+  opponent: "scripted:classic",
+  model_id: "",
+  map_profile: "standard",
+  kill_limit: 5,
+  match_seconds: 300,
+  practice: false,
+  auto_record: import.meta.env.DEV,
+  recording_mb: 256,
   /** Bot sampling temperature: 0 = always its most likely action. */
   bot_temperature: 0,
   /** Extra delay before the bot acts on a decision, in ms (rounded to ticks). */
@@ -55,6 +62,10 @@ function load(): Settings {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? "{}");
     for (const k of Object.keys(DEFAULTS) as SettingKey[]) {
       if (typeof raw[k] === typeof DEFAULTS[k]) (s as Record<string, unknown>)[k] = raw[k];
+    }
+    if (raw.opponent === "scripted") {
+      s.opponent = "scripted:classic";
+      localStorage.setItem(KEY, JSON.stringify({ ...raw, opponent: s.opponent }));
     }
   } catch {
     // Corrupt storage: fall back to defaults.

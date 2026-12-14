@@ -6,10 +6,17 @@ import { ACTIONS, BindAction, actionLabel, canBind, capture, clearBinding, codeL
 import { LiveTarget, SETTING_SLIDERS } from "./liveadjust";
 import { MapChoice, MapMode, SideChoice, parseSeed } from "./maps";
 import { DEFAULTS, SettingKey, resetSettings, setSetting, settings } from "./settings";
+import { originals, savedIds } from "./model";
+import { archive, clearLocal, eligible, entries, exportLocal } from "./recordings";
 import { TuningMeta } from "./sim";
 
 export interface MenuHooks {
   resume(): void;
+  ended(): string;
+  session(): string | undefined;
+  restart(): void;
+  quit(): void;
+  chooseModel(id: string): void;
   getTuning(name: string): number;
   setTuning(name: string, v: number): number;
   tuningJson(): string;
@@ -128,17 +135,22 @@ export class Menus {
     const mapLine = el("p", { className: "sub map-line" });
     this.refreshers.push(() => (mapLine.textContent = this.hooks.currentMap()));
     const play = btn("Play", () => this.hooks.resume(), "primary");
+    const next = btn("New Map", () => this.hooks.newMap());
+    const quit = btn("End match", () => this.hooks.quit());
     const exitViewer = btn("Exit episode viewer", () => this.hooks.exitEpisode());
     this.refreshers.push(() => {
       const w = this.hooks.watching();
-      play.textContent = w ? "Back to the episode" : "Play";
+      const result = this.hooks.ended();
+      play.textContent = w ? "Back to the episode" : result ? result + " · Rematch" : "Play";
+      next.style.display = result ? "" : "none";
+      quit.style.display = !result && !this.hooks.mapLocked() && settings.map_mode === "procedural" ? "" : "none";
       exitViewer.style.display = w ? "" : "none";
     });
     p.append(
       el("h1", { textContent: "Arena" }),
       mapLine,
       el("p", { className: "sub", textContent: "Click Play to capture the mouse. Gamepads work without capture." }),
-      play,
+      play, next, quit,
       exitViewer,
       btn("Watch episode…", () => this.hooks.watchEpisode()),
       btn("Settings", () => this.show("settings")),
@@ -298,15 +310,80 @@ export class Menus {
     }
     const back = el("button", { textContent: "Back" });
     back.addEventListener("click", () => this.show("paused"));
-    p.append(this.buildMapGroup(), this.buildOpponentGroup());
+    p.append(this.buildMapGroup(), this.buildOpponentGroup(), this.buildMatches());
     const controls = el("button", { textContent: "Controls…" });
     controls.addEventListener("click", () => this.show("controls"));
     const reset = el("button", { textContent: "Reset to defaults" });
     reset.addEventListener("click", () => {
+      if (this.hooks.mapLocked()) return this.hooks.toast(this.hooks.mapLocked()!);
       resetSettings();
+      this.hooks.applyMap({ mode: "playground", side: "A", profile: "standard", seed: "" });
       this.refreshers.forEach((f) => f());
     });
     p.append(grid, el("div", { className: "btnrow" }, controls, reset, back));
+  }
+
+  private buildMatches() {
+    const h = this.hooks;
+    const group = el("div", { className: "map-group" }, el("h3", { textContent: "Matches & recordings" }));
+    for (const [key, label] of [["practice", "Unlimited practice"], ["kill_limit", "Kill limit"],
+      ["match_seconds", "Time limit (seconds)"], ["auto_record", "Record matches vs bots"],
+      ["recording_mb", "Local quota (MB)"]] as const) {
+      const flag = typeof settings[key] === "boolean";
+      const field = el("input", { type: flag ? "checkbox" : "number", min: "1", step: "1" });
+      field.onchange = () => {
+        if (flag) setSetting(key, field.checked);
+        else if (field.checkValidity() && Number.isSafeInteger(field.valueAsNumber)) setSetting(key, field.valueAsNumber);
+        else return field.value = String(settings[key]);
+        if (key !== "recording_mb" && settings.map_mode === "procedural") h.restart();
+        this.show(this.mode);
+      };
+      this.refreshers.push(() => {
+        if (flag) field.checked = Boolean(settings[key]);
+        else field.value = String(settings[key]);
+        field.disabled = key !== "recording_mb" && (!!h.mapLocked() ||
+          (settings.practice && (key === "kill_limit" || key === "match_seconds")));
+      });
+      group.append(el("label", { className: "row" }, el("span", { textContent: label }), field));
+    }
+    const select = el("select", { ariaLabel: "Local recordings" });
+    const status = el("p", { className: "sub" });
+    const refresh = async () => {
+      const list = await entries();
+      const used = list.reduce((n, x) => n + x.bytes, 0) / 1024 ** 2;
+      status.textContent = used.toFixed(2) + " / " + settings.recording_mb + " MB local · active match excluded";
+      const selected = select.value;
+      select.replaceChildren(el("option", { value: "", textContent: "All local recordings" }));
+      for (const e of list) if (e.id !== h.session()) select.append(el("option", {
+        value: e.id, textContent: [e.header.meta.opponent.policy, Math.floor(e.ticks / 60) + "s", e.id.slice(0, 8),
+          !eligible(e) ? "excluded" : e.final ? "" : "prefix"].join(" · "),
+      }));
+      if ([...select.options].some(o => o.value === selected)) select.value = selected;
+    };
+    const error = (e: unknown) => h.toast(String(e));
+    this.refreshers.push(() => { if (this.mode === "settings") refresh().catch(error); });
+    const buttons = el("div", { className: "btnrow" });
+    for (const action of ["Export recordings (.zip)", "Clear", "Retry saves", "Refresh"]) {
+      if (action === "Retry saves" && !import.meta.env.DEV) continue;
+      const button = el("button", { textContent: action });
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          const selected = select.value;
+          const list = (await entries()).filter(e => e.id !== h.session() && (!selected || e.id === selected));
+          if (action === "Clear") {
+            if (list.length && confirm("Clear " + list.length + " selected local recordings? Archived files stay on disk.")) await clearLocal(list);
+          } else if (action === "Retry saves") {
+            for (const e of list) if (e.final && eligible(e)) await archive(e);
+          } else if (action !== "Refresh") await exportLocal(list);
+          await refresh();
+        } catch (err) { error(err); }
+        finally { button.disabled = false; }
+      };
+      buttons.append(button);
+    }
+    group.append(status, select, buttons);
+    return group;
   }
 
   /** Settings → Map: mode, seed, side, New Map. Locked while recording. */
@@ -316,11 +393,13 @@ export class Menus {
     mode.append(el("option", { value: "playground", textContent: "Playground (arena_v1)" }), el("option", { value: "procedural", textContent: "Procedural" }));
     const seed = el("input", { type: "text", className: "text seed", placeholder: "seed (decimal or 0x hex)", spellcheck: false });
     const apply = el("button", { textContent: "Apply", title: "Generate this seed and start a round" });
+    const profile = el("select", {}, el("option", { value: "standard", textContent: "Standard" }),
+      el("option", { value: "training", textContent: "Training" }));
     const side = el("select");
     for (const [v, t] of [["A", "Side A"], ["B", "Side B"], ["Random", "Random side"]]) side.append(el("option", { value: v, textContent: t }));
     const newMap = el("button", { textContent: "New Map", className: "primary" });
     const note = el("p", { className: "sub" });
-    const choice = (): MapChoice => ({ mode: mode.value as MapMode, seed: seed.value, side: side.value as SideChoice });
+    const choice = (): MapChoice => ({ profile: profile.value, mode: mode.value as MapMode, seed: seed.value, side: side.value as SideChoice });
     const refresh = () => {
       mode.value = settings.map_mode;
       seed.value = settings.map_seed;
@@ -328,7 +407,8 @@ export class Menus {
       const locked = h.mapLocked();
       const procedural = settings.map_mode === "procedural";
       for (const c of [mode, side, newMap]) c.disabled = locked !== null;
-      seed.disabled = apply.disabled = locked !== null || !procedural;
+      profile.value = settings.map_profile;
+      profile.disabled = seed.disabled = apply.disabled = locked !== null || !procedural;
       seed.classList.remove("bad");
       note.textContent = locked ?? h.currentMap();
       note.classList.toggle("locked", locked !== null);
@@ -338,6 +418,7 @@ export class Menus {
       h.applyMap(c);
       this.refreshers.forEach((f) => f());
     };
+    profile.onchange = () => start(choice());
     mode.addEventListener("change", () => start(choice()));
     side.addEventListener("change", () => {
       // On a procedural map the side change restarts the round on the same seed.
@@ -371,6 +452,7 @@ export class Menus {
       { className: "map-group" },
       el("h3", { textContent: "Map" }),
       el("label", { className: "row" }, el("span", { textContent: "Mode" }), mode),
+      el("label", { className: "row" }, el("span", { textContent: "Profile" }), profile),
       el("label", { className: "row" }, el("span", { textContent: "Seed" }), seed, apply),
       el("label", { className: "row" }, el("span", { textContent: "Side" }), side),
       el("div", { className: "btnrow" }, newMap),
@@ -384,7 +466,7 @@ export class Menus {
     const kind = el("select");
     for (const [v, t] of [
       ["dummy", "Strafing dummy (doesn't shoot)"],
-      ["scripted", "Bot · scripted"],
+      ...["Classic", "Hesitant", "Overcorrector", "Tagger", "Camper", "Parkour"].map(t => ["scripted:" + t.toLowerCase(), t]),
       ["random", "Bot · random"],
       ["model", "Bot · trained model (ONNX)"],
     ]) kind.append(el("option", { value: v, textContent: t }));
@@ -392,14 +474,18 @@ export class Menus {
     const temp = sliderRow("Bot temperature", 0, 2, 0.05, () => settings.bot_temperature, (v) => {
       setSetting("bot_temperature", v);
       h.configureBot();
+      note.textContent = h.currentOpponent();
     }, DEFAULTS.bot_temperature);
     const react = sliderRow("Bot reaction delay (ms)", 0, 500, 10, () => settings.bot_reaction_ms, (v) => {
       setSetting("bot_reaction_ms", v);
       h.configureBot();
+      note.textContent = h.currentOpponent();
     }, DEFAULTS.bot_reaction_ms);
     for (const r of [temp, react]) r.row.classList.add("slider");
     const loadModel = el("button", { textContent: "Load model…", title: "Pick manifest.json and the .onnx file from an export folder" });
     loadModel.addEventListener("click", () => h.loadModel());
+    const models = el("select", { ariaLabel: "Trained model" });
+    models.onchange = () => { if (models.value) h.chooseModel(models.value); };
     const modelLine = el("span", { className: "sub" });
     const refresh = () => {
       kind.value = settings.opponent;
@@ -411,7 +497,14 @@ export class Menus {
       note.textContent = locked ?? h.currentOpponent();
       note.classList.toggle("locked", locked !== null);
       modelLine.textContent = h.modelLabel();
-      loadModel.disabled = locked !== null;
+      models.disabled = loadModel.disabled = locked !== null;
+      models.replaceChildren(el("option", { value: "", textContent: "Choose a model…" }));
+      for (const o of originals) models.append(el("option", { value: o.id, textContent: "Original Fragger · iteration " + o.iteration }));
+      models.value = settings.opponent === "model" ? settings.model_id : "";
+      savedIds().then(ids => {
+        for (const id of ids) if (![...models.options].some(o => o.value === id)) models.append(el("option", { value: id, textContent: id }));
+        if (settings.opponent === "model") models.value = settings.model_id;
+      }).catch(console.warn);
     };
     kind.addEventListener("change", () => {
       setSetting("opponent", kind.value);
@@ -425,6 +518,7 @@ export class Menus {
       { className: "map-group" },
       el("h3", { textContent: "Opponent" }),
       el("label", { className: "row" }, el("span", { textContent: "Procedural maps" }), kind),
+      models,
       el("div", { className: "btnrow" }, loadModel, modelLine),
       temp.row,
       react.row,

@@ -34,6 +34,7 @@ export interface EpisodeFile {
   assist: number[][];
   hashes: string[];
   episode?: { world: number; episode: number; stats: Record<string, number>[] };
+  meta?: Record<string, unknown>;
   training?: Record<string, unknown>;
 }
 
@@ -50,6 +51,8 @@ export function parseEpisode(text: string, layout: Layout): EpisodeFile {
     throw new Error(`Made with ${rec.sim_version}, this game runs ${layout.sim_version}: it would not replay the same match`);
   const map = rec.map ?? ARENA_MAP;
   if (map.kind === "generated") {
+    map.profile ??= "standard";
+    map.pair_mode ??= "mirrored";
     const gen = rec.mapgen_version ?? rec.level_id.split(":")[0];
     if (gen !== layout.mapgen_version)
       throw new Error(`Map generator ${gen}, this game has ${layout.mapgen_version}: the map would differ`);
@@ -328,6 +331,9 @@ export class EpisodeViewer {
       $("div", { className: "vtitle", textContent: this.describe() }),
       $("div", { className: "vrow" }, play, timeline, time, speed, camera, actor, status, exit),
       score,
+      ...(this.rec.meta ? [$("details", {},
+        $("summary", { textContent: "Recording metadata" }),
+        $("pre", { textContent: JSON.stringify(this.rec.meta, null, 2) }))] : []),
       help,
     );
     const tags = Array.from({ length: this.rec.actors }, (_, a) => $("div", { className: "vtag", textContent: `${a} · ${this.agentName(a)}` }));

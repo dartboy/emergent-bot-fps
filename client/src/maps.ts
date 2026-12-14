@@ -12,6 +12,7 @@ export interface MapChoice {
   /** Decimal or 0x-hex seed text; empty means "pick one". */
   seed: string;
   side: SideChoice;
+  profile: string;
 }
 
 const U64_MAX = (1n << 64n) - 1n;
@@ -35,7 +36,7 @@ export function resolveMap(c: MapChoice): MapSpec {
   if (c.mode === "playground") return ARENA_MAP;
   const seed = parseSeed(c.seed) ?? randomSeed();
   const side = c.side === "Random" ? (crypto.getRandomValues(new Uint8Array(1))[0] & 1 ? "B" : "A") : c.side;
-  return { kind: "generated", map_seed: seed.toString(), side, profile: "standard", pair_mode: "mirrored" };
+  return { kind: "generated", map_seed: seed.toString(), side, profile: c.profile === "training" ? "training" : "standard", pair_mode: "mirrored" };
 }
 
 /** One line for toasts and the pause menu. */

@@ -4,7 +4,7 @@
 // for the scripted bot; this file only turns (vision, state, memory) into
 // logits and carries the GRU memory between decisions.
 //
-// The last loaded model is kept in IndexedDB, so it survives a reload.
+// Imported pairs are kept by model_id. Dev exports can be reopened from disk.
 
 import type * as Ort from "onnxruntime-web/wasm";
 import { Layout } from "./sim";
@@ -45,6 +45,7 @@ const TENSORS: Record<string, number[]> = {
 export function checkManifest(m: Manifest, layout: Layout): string[] {
   const bad: string[] = [];
   if (m?.manifest_version !== 1) return [`manifest_version ${m?.manifest_version}, expected 1`];
+  if (!m.model_id?.trim()) bad.push("missing model_id");
   const want = {
     observation_format: layout.observation_format,
     state_layout: layout.state_layout,
@@ -77,7 +78,7 @@ export function describeModel(m: Manifest) {
   const t = m.training ?? {};
   const it = t.iteration !== undefined ? ` · iteration ${t.iteration}` : "";
   const dec = typeof t.decisions === "number" ? ` · ${(t.decisions / 1e6).toFixed(1)} M decisions` : "";
-  return `${m.model_id}${it}${dec}`;
+  return `${m.model_id}${it}${dec} · trained on ${t.sim_version ?? "unknown version"}`;
 }
 
 export class ModelPolicy {
@@ -131,8 +132,18 @@ const KEY = "current";
 
 function db(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const r = indexedDB.open(DB, 1);
-    r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+    const r = indexedDB.open(DB, 2);
+    r.onupgradeneeded = (e) => {
+      if (!e.oldVersion) return void r.result.createObjectStore(STORE);
+      const store = r.transaction!.objectStore(STORE);
+      const old = store.get(KEY);
+      old.onsuccess = () => {
+        if (old.result) {
+          store.delete(KEY);
+          store.put(old.result, old.result.manifest.model_id);
+        }
+      };
+    };
     r.onsuccess = () => resolve(r.result);
     r.onerror = () => reject(r.error);
   });
@@ -140,20 +151,22 @@ function db(): Promise<IDBDatabase> {
 
 export async function saveModel(manifest: Manifest, onnx: Uint8Array) {
   const d = await db();
-  await new Promise<void>((resolve, reject) => {
+  const done = new Promise<void>((resolve, reject) => {
     const tx = d.transaction(STORE, "readwrite");
-    tx.objectStore(STORE).put({ manifest, onnx }, KEY);
+    tx.objectStore(STORE).put({ manifest, onnx }, manifest.model_id);
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
   });
   d.close();
+  await done;
 }
 
-export async function loadSavedModel(): Promise<{ manifest: Manifest; onnx: Uint8Array } | null> {
+export async function loadSavedModel(id: string): Promise<{ manifest: Manifest; onnx: Uint8Array } | null> {
   try {
     const d = await db();
     const v = await new Promise<{ manifest: Manifest; onnx: Uint8Array } | undefined>((resolve, reject) => {
-      const r = d.transaction(STORE).objectStore(STORE).get(KEY);
+      const store = d.transaction(STORE).objectStore(STORE);
+      const r = store.get(id || IDBKeyRange.lowerBound(""));
       r.onsuccess = () => resolve(r.result);
       r.onerror = () => reject(r.error);
     });
@@ -177,4 +190,34 @@ export async function readModelFiles(files: File[]): Promise<{ manifest: Manifes
   }
   if (manifest.onnx_file && manifest.onnx_file !== of.name) throw new Error(`the manifest names ${manifest.onnx_file}, not ${of.name}`);
   return { manifest, onnx: new Uint8Array(await of.arrayBuffer()) };
+}
+
+export const originals = [50, 100, 150, 200, 250, 300].map(iteration => ({
+  iteration, id: "fragger-20261213-150517-it" + String(iteration).padStart(6, "0"),
+}));
+
+export async function savedIds(): Promise<string[]> {
+  const d = await db();
+  const keys = d.transaction(STORE).objectStore(STORE).getAllKeys();
+  d.close();
+  return new Promise((resolve, reject) => {
+    keys.onsuccess = () => resolve(keys.result.map(String));
+    keys.onerror = () => reject(keys.error);
+  });
+}
+
+export async function selectModel(id: string) {
+  const saved = await loadSavedModel(id);
+  if (saved) return saved;
+  const original = originals.find(o => o.id === id);
+  if (original && import.meta.env.DEV) {
+    const url = "/__fragger/" + original.iteration;
+    const [json, binary] = await Promise.all([fetch(url + "/manifest.json"), fetch(url + "/model.onnx")]);
+    if (json.ok && binary.ok) {
+      const manifest: Manifest = await json.json();
+      if (manifest.model_id !== id || manifest.onnx_file !== id + ".onnx") throw new Error("Unexpected Fragger manifest");
+      return { manifest, onnx: new Uint8Array(await binary.arrayBuffer()) };
+    }
+  }
+  throw new Error("Missing export. Use Load model… to import manifest.json and ONNX");
 }
