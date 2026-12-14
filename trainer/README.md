@@ -50,6 +50,66 @@ length, actors, map, tuning, jitter, reward weights) and `[[opponents]]`
 (the pool the non-learning actor draws from after each match). Unknown keys
 are refused.
 
+## Arena v3 workflow
+
+Run these commands in `trainer/` after integration. Keep the original
+recordings and their matching source revision. Collect roughly 2–4 hours
+of human games across the six presets and both map profiles. Substitute
+your recordings directory, checkpoint paths and timestamped run names.
+
+```powershell
+uv run fps-extract ../recordings data/human
+uv run fps-bc --data data/human --out runs/bc-human
+```
+
+Extraction verifies human replays and drops invalid or inactive spans.
+Keep whole matches together when splitting validation data. BC trains
+the policy with 16 burn-in decisions and 64 decisions of truncated BPTT
+per chunk. Half the training chunks are mirrored on average. Look labels
+average the held turn across three ticks before soft binning. Observed
+movement approximates the original sample after the unit-disk clamp.
+Button aggregation loses some short edges. Assist is excluded from labels.
+Check held-out NLL, look accuracy, fire precision/recall and move cosine.
+A single-file smoke test has no held-out score. Play against the BC export
+before starting PPO. The value head learns during PPO.
+
+```powershell
+uv run python -m fps_trainer.eval --matches 20 --out runs/calibration
+uv run python -m fps_trainer.train configs/pool.toml --init runs/bc-human/bc.pt --anchor runs/bc-human/bc.pt
+uv run python -m fps_trainer.train configs/league.toml --promote runs/pool-TIMESTAMP
+uv run python -m fps_trainer.train --resume runs/league-TIMESTAMP
+uv run python -m fps_trainer.eval runs/pool-TIMESTAMP/checkpoints/latest.pt runs/league-TIMESTAMP/checkpoints/latest.pt --matches 10 --out runs/comparison
+```
+
+After calibration, set `calibration = "runs/calibration/results.json"` under
+`[league]` in both configs (add the section in pool.toml). Without that
+file all scripted ratings are provisional at 1000. Evaluation accepts
+`--presets classic tagger` to restrict opponents. Use an even match count
+and a new output folder. Each pair gets mirrored side swaps, two viewer
+episodes, and entries in `results.md` and `results.json`. Keep evaluation
+seeds and held-out models separate from training.
+
+The v3 configs start 32 worlds with 5-kill or 60-second matches. Adjust
+`env.map.size_weights` for the 20–35, 36–51 and 52–80 m bands. Opponent
+entries accept weight, temperature, jitter and a flat `knobs` table.
+Episode zero uses configured actors. Each later match uses a queued draw.
+Increase worlds toward 96 only if memory and measured throughput allow.
+
+`--init` starts fresh optimizer state. Keep the file used for `--anchor`
+unchanged at its original path for hash verification. Global world steps
+drive both fades, with zero duration meaning permanent. Promotion inherits
+optimizer, counters, RNG and anchor. Keep the same shaping and anchor
+schedules. `--iterations` is a global target including parent iterations.
+`--resume` accepts only the run directory and reuses the saved config.
+Both operations restart worlds and GRU histories.
+
+Inspect `metrics.jsonl` for base and shaping returns, visible seconds,
+episode duration, learner Elo, weights and aggregate and per-world
+simulation rates including updates. League runs store local snapshots
+and `league/elo.json`. The default is a 50% chance of a frozen opponent
+when available, with at most four distinct active or queued snapshots.
+Run `uv run python -m configs.check_league` for the fake environment checks.
+
 ## Watching
 
 Sample episodes are saved every `record.every` iterations and at each

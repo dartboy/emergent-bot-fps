@@ -8,7 +8,8 @@ Sections:
 - `[env]`: passed to arena-env verbatim (crates/arena-env/src/config.rs:
   worlds, threads, match_seconds, actors, map, tuning, jitter, reward).
 - `[[opponents]]`: the opponent pool. Each world draws an opponent per
-  episode by weight (policy `scripted` or `random`, and a temperature).
+  episode by weight (preset, temperature, jitter and optional knobs).
+- `[shaping]`, `[anchor]` and `[league]`: world-step fades and frozen opponents.
 
 Every key is optional; unknown keys are an error, so a typo cannot silently
 fall back to a default.
@@ -17,11 +18,21 @@ fall back to a default.
 from __future__ import annotations
 
 import copy
+import math
 import tomllib
 from pathlib import Path
 from typing import Any
 
+PRESETS = ("classic", "hesitant", "overcorrector", "tagger", "camper", "parkour")
 DEFAULTS: dict[str, Any] = {
+    "shaping": {"no_target_shot": 0.0, "explore": 0.0, "fade_steps": 50_000_000},
+    "anchor": {"beta": 0.5, "fade_steps": 30_000_000},
+    "league": {
+        "enabled": False, "snapshot_every": 25, "active_snapshots": 4,
+        "league_fraction": 0.5, "uniform": 0.1, "hard": 0.1,
+        "recent": 16, "top": 4, "weaknesses": 4, "milestone_every": 500,
+        "calibration": "",
+    },
     "run": {
         "name": "run",
         "seed": 1,
@@ -74,7 +85,7 @@ DEFAULTS: dict[str, Any] = {
 }
 
 # Sections checked key by key (env is checked by Rust).
-_CHECKED = ("run", "ppo", "record")
+_CHECKED = ("run", "ppo", "record", "shaping", "anchor", "league")
 
 
 def load(path: str | Path | None, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -112,10 +123,34 @@ def validate(cfg: dict[str, Any]) -> None:
     for a in learners:
         if not a.get("temperature", 1.0) > 0:
             raise ValueError("a learning actor needs a temperature > 0 (PPO scores sampled actions)")
+    league = cfg["league"]
+    if type(league["enabled"]) is not bool or not isinstance(league["calibration"], str):
+        raise ValueError("league.enabled must be boolean and league.calibration a path string")
+    if league["enabled"] and (actors[0]["policy"] != "external" or len(learners) != 1
+                              or not cfg["opponents"]):
+        raise ValueError("league requires learner 0, an internal opponent and a nonempty pool")
+    for key in ("snapshot_every", "active_snapshots", "recent", "top", "weaknesses", "milestone_every"):
+        if type(league[key]) is not int or league[key] < int(key in ("snapshot_every", "active_snapshots", "recent")):
+            raise ValueError(f"invalid league.{key}")
+    if any(not 0 <= league[k] <= 1 for k in ("league_fraction", "uniform", "hard")) or league["uniform"] + league["hard"] > 1:
+        raise ValueError("invalid league sampling fractions")
+    for section in ("shaping", "anchor"):
+        fade = cfg[section]["fade_steps"]
+        if type(fade) is not int or fade < 0 or not all(map(math.isfinite, cfg[section].values())):
+            raise ValueError(f"invalid {section} schedule")
+    if cfg["anchor"]["beta"] < 0:
+        raise ValueError("anchor.beta must be nonnegative")
     for o in cfg["opponents"]:
-        if o.get("policy") not in ("scripted", "random"):
+        extra = o.keys() - {"policy", "temperature", "weight", "jitter", "knobs"}
+        if extra:
+            raise ValueError(f"unknown opponent keys {extra}")
+        if not 0 <= o.get("jitter", 0) <= 1 or not 0 <= o.get("temperature", 1) < math.inf:
+            raise ValueError("invalid opponent jitter or temperature")
+        if not isinstance(o.get("knobs", {}), dict) or not all(map(math.isfinite, o.get("knobs", {}).values())):
+            raise ValueError("knobs must be a flat numeric table")
+        if o.get("policy") not in {"scripted", "random", *("scripted:" + s for s in PRESETS)}:
             raise ValueError(f"opponent policy must be scripted or random, got {o.get('policy')!r}")
-        if not o.get("weight", 1.0) > 0:
+        if not 0 < o.get("weight", 1.0) < math.inf:
             raise ValueError("opponent weights must be > 0")
     p = cfg["ppo"]
     if p["rollout_steps"] < 1 or p["epochs"] < 1 or p["minibatches"] < 1:
