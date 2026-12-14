@@ -18,6 +18,8 @@ export interface Layout {
   sim_version: string;
   mapgen_version: string;
   policy_contract: number;
+  state_layout: number;
+  action_layout: number;
   level_id: string;
   rng: string;
 }
@@ -139,6 +141,14 @@ export class SimHost {
   /** Raw commands of the last step, ten floats per actor (bots' slots included). */
   commands() {
     return this.view(this.sim.commands_ptr(), this.sim.commands_len());
+  }
+  /** A bot's decoded vision tensor [10,96,96] of its latest capture (copy it: valid until the next sim call). */
+  botVision(actor: number) {
+    return this.view(this.sim.bot_vision_ptr(actor), 10 * 96 * 96);
+  }
+  /** A bot's state vector [52] of its latest capture. */
+  botState(actor: number) {
+    return this.view(this.sim.bot_state_ptr(actor), 52);
   }
   /** A bot's latest observation planes A, B, C (RGBA8, 96x96 each); valid until the next sim call. */
   botPlanes(actor: number) {

@@ -251,3 +251,17 @@ No simulation behaviour changed: still `sim-0.5.0`; parity fixtures identical.
 | Cameras | Chase (default: behind and above the followed actor, orbit and zoom), Eyes (the normal first-person rig, viewmodel, HUD and bot vision panel for that actor) and Free. Name tags are DOM labels projected from the head, drawn through walls on purpose so the actors can always be found. |
 | Locks | While viewing, tuning, map changes, recording, snapshots, respawn and self-damage are refused: each would change the world under the replay. The pointer is not captured; the mouse drives the panel and the camera. |
 | Opening | A hidden file input behind "Watch episode…" and drag-and-drop on the page. No dev-server endpoint for run folders: the file picker works the same for local runs and files copied back from a cloud GPU. |
+
+## Model bot in the browser, 2026-12-13 (step 8 of `docs/bot-plan.md`)
+
+No simulation behaviour changed: still `sim-0.5.0`; parity fixtures identical.
+
+| Topic | Decision |
+| --- | --- |
+| Runtime | ONNX Runtime Web 1.31, WASM backend only (`onnxruntime-web/wasm`), one thread so no cross-origin isolation headers are needed, `proxy` on so inference runs in a worker and the game loop never waits. Loaded with a dynamic import on first use: the game's startup bundle stays small and the 15 MB runtime `.wasm` is fetched only when a model is loaded. WebGPU is not used: the network is small (about 2 ms per decision after warm-up). |
+| Where the bot runs | Unchanged from step 4: the Rust `Bot` in the WASM adapter captures, samples (temperature from Settings), schedules and applies; the page only answers `external` captures with logits. So the model bot obeys the same timing rules as every other bot, and the recorded commands are what was applied. |
+| Timing | The page starts inference right after the step that captured, at most one in flight. A late answer (after the bot's next capture, 50 ms later) is dropped by the runtime and the bot holds its last command (neutral after 250 ms). Drops happen only when a frame runs several ticks (a heavily throttled tab). |
+| Memory | The page owns the GRU state: zeroed on `first_of_life` (respawn, new round), on a new round and on a model change; committed only when `bot_submit` accepts the answer. |
+| Checks | Contract fields and tensor shapes must match (refused with every reason listed); `training` never blocks, but a different `sim_version` is shown when the model loads. A trial run must give 52 finite logits. |
+| Persistence | The last loaded model (manifest and ONNX bytes) is kept in IndexedDB and restored on reload. The runtime's worker takes ownership of the buffer it is given, so it gets a copy. |
+| Recordings | A model bot goes under `agents` (with `model_id`), never under `bots`: `replay verify` and `parity.mjs` re-run `bots`, and a model cannot run there. Its commands are recorded like every actor's, so the recording replays exactly without the model. |

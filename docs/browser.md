@@ -38,6 +38,19 @@ controls are locked while recording. A reload restores the last procedural map.
 `window.__game.map` reports the current spec and level info.
 
 
+
+## Playing against a trained model
+
+Settings → **Opponent** → **Bot · trained model (ONNX)**, then **Load model…**
+and pick both files from a trainer export folder,
+`trainer/runs/<run>/export/<model_id>/`: `manifest.json` and
+`<model_id>.onnx`. Dropping both on the page works too. The bot then plays on
+procedural maps with the temperature and reaction delay sliders. Temperature
+1 is how it was trained; 0 always takes its most likely action. A model whose
+manifest doesn't match the game's contracts is refused, with the reasons. The
+last model loaded comes back after a reload. The debug readout (F3) shows the
+model's time per decision and how many answers came too late.
+
 ## Watching episodes
 
 Pause menu → **Watch episode…** (or drop a `.json` file on the page) opens a

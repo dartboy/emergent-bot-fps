@@ -36,5 +36,7 @@ function saveRecordings(): Plugin {
 export default defineConfig({
   plugins: [saveRecordings()],
   server: { port: 5173, strictPort: true },
+  // ONNX Runtime Web finds its .wasm next to its own module; pre-bundling would move it.
+  optimizeDeps: { exclude: ["onnxruntime-web"] },
   build: { target: "es2022", sourcemap: true },
 });

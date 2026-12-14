@@ -33,7 +33,7 @@ export const DEFAULTS = {
   map_seed: "",
   /** Player side on procedural maps: "A", "B" or "Random". */
   map_side: "A",
-  /** Opponent on procedural maps: "dummy" (scripted strafe) or a bot policy, "scripted" or "random". */
+  /** Opponent on procedural maps: "dummy" (scripted strafe) or a bot: "scripted", "random" or "model" (a loaded ONNX model). */
   opponent: "scripted",
   /** Bot sampling temperature: 0 = always its most likely action. */
   bot_temperature: 0,

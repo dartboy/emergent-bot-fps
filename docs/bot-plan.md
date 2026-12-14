@@ -410,6 +410,11 @@ scope for now.
    seeking (a whole 2-minute match fast-forwards in about 1 s), name tags and
    live score. Game recordings open the same way.
 8. ONNX Runtime Web in the browser, running exported models.
+   **Done 2026-12-13:** Settings → Opponent → trained model, Load model…
+   (manifest + ONNX, or drop both). Manifest contract checks refuse
+   mismatches. The iteration-300 fragger model runs in about 2 ms per decision
+   in a worker; in a production build 119 of 119 decisions arrived in time.
+   Recordings against it replay natively and in the viewer.
 
 Steps 1–4 are the bot I/O phase from `docs/handoff-bot-io.md`. Steps 5–8 are
 the training program. Imitation learning comes after step 8: the human

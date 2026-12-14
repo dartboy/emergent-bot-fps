@@ -58,6 +58,13 @@ Open one in the game: pause menu → Watch episode…, or drop the file on the
 page (`docs/browser.md`, "Watching episodes"). `cargo run --release -p replay
 -- verify <file>` checks one natively.
 
+## Playing against a model
+
+Each checkpoint exports `export/<model_id>/` with the ONNX file and its
+manifest. In the game: Settings → Opponent → Bot · trained model (ONNX) →
+Load model…, and pick both files (`docs/browser.md`, "Playing against a
+trained model").
+
 ## Other tools
 
 ```powershell

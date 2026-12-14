@@ -29,7 +29,7 @@ export interface EpisodeFile {
   opponent?: string;
   bots?: { actor: number; policy: string; temperature: number; reaction_ticks: number }[];
   /** Every actor's policy source (training episodes). */
-  agents?: { actor: number; policy: string; temperature: number }[];
+  agents?: { actor: number; policy: string; temperature: number; model_id?: string }[];
   commands: number[][];
   assist: number[][];
   hashes: string[];
@@ -151,7 +151,8 @@ export class EpisodeViewer {
   agentName(a: number) {
     const ag = this.rec.agents?.find((x) => x.actor === a);
     const bot = this.rec.bots?.find((x) => x.actor === a);
-    if (ag?.policy === "external") return this.rec.training ? "learner" : "model";
+    if (ag?.policy === "external") return this.rec.training ? "learner" : ag.model_id ? `model ${ag.model_id}` : "model";
+    if (ag?.policy === "player") return "player";
     if (ag) return `${ag.policy}@${ag.temperature}`;
     if (bot) return `${bot.policy}@${bot.temperature}`;
     if (a === 0) return "player";

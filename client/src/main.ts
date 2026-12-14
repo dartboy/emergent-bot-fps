@@ -15,6 +15,7 @@ import { Renderer } from "./renderer";
 import { onSettingsChanged, setSetting, settings } from "./settings";
 import { ARENA_MAP, EV, FLAG, MapSpec, P, PK, SimHost, TRAVERSAL_MOVE_STATES } from "./sim";
 import { EpisodeViewer, parseEpisode } from "./viewer";
+import { Manifest, ModelPolicy, checkManifest, describeModel, loadSavedModel, manifestNotes, readModelFiles, saveModel } from "./model";
 import { Viewmodel } from "./viewmodel";
 
 const DT = 1 / 60;
@@ -109,6 +110,14 @@ async function main() {
   let mapBeforeViewer: MapSpec = ARENA_MAP;
   /** The actor the camera, HUD and viewmodel belong to. */
   const pov = () => (viewer ? viewer.actor : PLAYER);
+  /** The loaded ONNX model (Settings → Opponent → Load model…), if any. */
+  let model: ModelPolicy | null = null;
+  let modelBusy = false;
+  /** Bumped whenever the world is replaced, so a late model answer is thrown away. */
+  let worldGen = 0;
+  const modelStats = { runs: 0, ms: 0, dropped: 0 };
+  /** The bot policy source for the opponent setting ("model" needs a loaded model). */
+  const botPolicy = () => (settings.opponent === "model" ? (model ? "external" : "scripted") : settings.opponent);
   /** Rendering from an actor's own eyes (always, outside the viewer). */
   const eyesView = () => !viewer || viewer.camera === "eyes";
 
@@ -198,10 +207,9 @@ async function main() {
       applyOpponent: () => {
         if (mapLocked()) return hud.showToast(mapLocked()!);
         if (mapSpec.kind !== "generated") return hud.showToast("Bots play on procedural maps", 2.5);
-        const wantBot = settings.opponent !== "dummy";
-        if (wantBot && botActive) host.sim.bot_set_policy(OPPONENT, settings.opponent);
-        else startRound(mapSpec);
-        hud.showToast(describeOpponent(), 2.5);
+        applyOpponent();
+        if (settings.opponent === "model" && !model) hud.showToast("No model loaded: the scripted bot plays. Load one with Load model…", 3.5);
+        else hud.showToast(describeOpponent(), 2.5);
       },
       configureBot: () => {
         // Locked while recording: the recording names the bot's settings so a replay can re-run it.
@@ -209,6 +217,8 @@ async function main() {
         if (botActive) host.sim.bot_configure(OPPONENT, settings.bot_temperature, reactionTicks());
       },
       currentOpponent: () => describeOpponent(),
+      loadModel: () => modelPicker.click(),
+      modelLabel: () => (model ? describeModel(model.manifest) : "No model loaded"),
     },
     host.tuningMeta,
     live.targets,
@@ -220,10 +230,20 @@ async function main() {
   });
 
   // ---- rounds and maps
+  /** Switch the running bot's policy, or start a round when a bot has to be added or removed. */
+  function applyOpponent() {
+    const wantBot = settings.opponent !== "dummy";
+    if (wantBot && botActive) {
+      host.sim.bot_set_policy(OPPONENT, botPolicy());
+      model?.reset();
+    } else startRound(mapSpec);
+  }
+
   function describeOpponent() {
     if (botActive) {
       const b = JSON.parse(host.sim.bot_info(OPPONENT));
-      return `Bot (${b.policy}) · temperature ${b.temperature} · reaction ${b.reaction_ticks} ticks`;
+      const who = b.policy === "external" && model ? `model ${describeModel(model.manifest)}` : b.policy;
+      return `Bot (${who}) · temperature ${b.temperature} · reaction ${b.reaction_ticks} ticks`;
     }
     if (mapSpec.kind !== "generated") return "Playground: five scripted dummies. Bots play on procedural maps.";
     return "Strafing dummy";
@@ -240,13 +260,15 @@ async function main() {
     const wantBot = spec.kind === "generated" && settings.opponent !== "dummy";
     host.reset(seed, host.sim.tuning_json(), spec, wantBot ? "external" : null);
     botActive = wantBot;
-    if (wantBot) host.sim.bot_add(OPPONENT, settings.opponent, settings.bot_temperature, reactionTicks());
+    if (wantBot) host.sim.bot_add(OPPONENT, botPolicy(), settings.bot_temperature, reactionTicks());
+    model?.reset();
     mapSpec = spec;
     worldChanged();
   }
 
   /** Refresh everything that depends on the world after it was replaced. */
   function worldChanged() {
+    worldGen++;
     levelInfo = host.levelInfo();
     commands = new Float32Array(host.actors * 10);
     assists = new Float32Array(host.actors * 2);
@@ -275,7 +297,10 @@ async function main() {
   window.addEventListener("dragover", (e) => e.preventDefault());
   window.addEventListener("drop", (e) => {
     e.preventDefault();
-    const f = e.dataTransfer?.files?.[0];
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    // An .onnx file (with its manifest) is a model; a lone .json is an episode.
+    if (files.some((f) => f.name.toLowerCase().endsWith(".onnx"))) return void loadModelFiles(files);
+    const f = files[0];
     if (f) f.text().then((t) => openEpisode(t, f.name));
   });
 
@@ -490,12 +515,7 @@ async function main() {
         sim_version: host.layout.sim_version,
         level_id: levelInfo.level_id,
         map: mapSpec,
-        ...(botActive
-          ? {
-              opponent: "external",
-              bots: [{ actor: OPPONENT, policy: settings.opponent, temperature: settings.bot_temperature, reaction_ticks: reactionTicks() }],
-            }
-          : {}),
+        ...(botActive ? botRecordingFields() : {}),
         seed: Number(seed),
         actors: host.actors,
         tuning: JSON.parse(host.sim.tuning_json()),
@@ -506,6 +526,103 @@ async function main() {
       hud.showToast("Recording: world reset");
     }
     hud.setRecording(recording !== null);
+  }
+
+  /** Recording fields for the bot. A model bot is listed under `agents`, not `bots`:
+   *  `replay verify` re-runs `bots`, and a model cannot run there (its commands are recorded). */
+  function botRecordingFields() {
+    const policy = botPolicy();
+    if (policy === "external") {
+      return {
+        opponent: "external",
+        bots: [],
+        agents: [
+          { actor: PLAYER, policy: "player", temperature: 0 },
+          { actor: OPPONENT, policy: "external", temperature: settings.bot_temperature, reaction_ticks: reactionTicks(), model_id: model!.manifest.model_id },
+        ],
+      };
+    }
+    return {
+      opponent: "external",
+      bots: [{ actor: OPPONENT, policy, temperature: settings.bot_temperature, reaction_ticks: reactionTicks() }],
+    };
+  }
+
+  // ---- the model bot: run the network when the bot waits for a decision
+  function driveModel() {
+    if (!botActive || !model || modelBusy || viewer) return;
+    const t = host.sim.tick() - 1; // the tick just stepped; bots capture on multiples of 3
+    if (t % 3 !== 0) return;
+    const info = JSON.parse(host.sim.bot_info(OPPONENT));
+    if (info.policy !== "external" || info.awaiting !== t) return;
+    // Copies: WASM memory views die on the next sim call, and the inputs go to a worker.
+    const vision = host.botVision(OPPONENT).slice();
+    const state = host.botState(OPPONENT).slice();
+    const m = model;
+    if (info.first_of_life) m.reset();
+    const gen = worldGen;
+    const t0 = performance.now();
+    modelBusy = true;
+    m.run(vision, state, m.hidden.slice())
+      .then(({ logits, hidden }) => {
+        if (gen !== worldGen || m !== model) return; // the world or the model changed meanwhile
+        // Applies on the next tick; dropped if the bot has captured again (too slow).
+        if (host.sim.bot_submit(OPPONENT, t, logits)) m.hidden.set(hidden);
+        else modelStats.dropped++;
+      })
+      .catch((e) => {
+        console.error(e);
+        hud.showToast(`Model error: ${(e as Error).message}`, 4);
+      })
+      .finally(() => {
+        modelBusy = false;
+        modelStats.runs++;
+        modelStats.ms = lerp(modelStats.ms || performance.now() - t0, performance.now() - t0, 0.1);
+      });
+  }
+
+  // ---- loading a model (file picker, drop, or the copy saved in IndexedDB)
+  const modelPicker = Object.assign(document.createElement("input"), { type: "file", multiple: true, accept: ".json,.onnx" });
+  modelPicker.addEventListener("change", () => {
+    const files = Array.from(modelPicker.files ?? []);
+    modelPicker.value = "";
+    if (files.length) loadModelFiles(files);
+  });
+
+  async function loadModelFiles(files: File[]) {
+    try {
+      const { manifest, onnx } = await readModelFiles(files);
+      const ok = await useModel(manifest, onnx, true);
+      if (ok) await saveModel(manifest, onnx);
+    } catch (e) {
+      hud.showToast(`Cannot load the model: ${(e as Error).message}`, 5);
+    }
+  }
+
+  /** Check, load and switch to a model; returns whether it is now the model. */
+  async function useModel(manifest: Manifest, onnx: Uint8Array, announce: boolean): Promise<boolean> {
+    const bad = checkManifest(manifest, host.layout);
+    if (bad.length) {
+      hud.showToast(`Model ${manifest?.model_id ?? "?"} refused: ${bad.join("; ")}`, 6);
+      return false;
+    }
+    if (announce) hud.showToast("Loading model…", 2);
+    // A copy: the runtime's worker takes ownership of the buffer it is given (it is saved afterwards).
+    const next = await ModelPolicy.create(manifest, onnx.slice());
+    const old = model;
+    model = next;
+    modelStats.runs = modelStats.dropped = modelStats.ms = 0;
+    old?.release();
+    if (announce) {
+      setSetting("opponent", "model");
+      if (!mapLocked() && mapSpec.kind === "generated") applyOpponent();
+      const notes = manifestNotes(manifest, host.layout);
+      hud.showToast(`Model loaded: ${describeModel(manifest)}${notes.length ? ` (${notes.join("; ")})` : ""}`, 4);
+    } else if (botActive && settings.opponent === "model" && !recording) {
+      host.sim.bot_set_policy(OPPONENT, "external");
+    }
+    menus.show(menus.mode);
+    return true;
   }
 
   // ---- per-tick event handling
@@ -563,6 +680,7 @@ async function main() {
     commands.set(cmd, PLAYER * 10);
     assists.set(assistOut, PLAYER * 2);
     host.sim.step(commands, assists);
+    driveModel();
     if (recording) {
       // With a bot, record every actor's stepped command so a replay needs no bot.
       recording.commands.push(botActive ? Array.from(host.commands()) : Array.from(cmd));
@@ -829,7 +947,8 @@ async function main() {
     const b = JSON.parse(host.sim.bot_info(OPPONENT));
     const hp = pf(OPPONENT, P.health).toFixed(0);
     const st = MOVE_STATES[pf(OPPONENT, P.move_state)] ?? "?";
-    return `bot ${b.policy} T=${b.temperature} · ${st} · hp ${hp} · mag ${pf(OPPONENT, P.mag)} · decisions ${b.decisions} (${b.dropped} dropped)`;
+    const m = b.policy === "external" && model ? ` · model ${modelStats.ms.toFixed(1)} ms/decision, ${modelStats.dropped} late` : "";
+    return `bot ${b.policy} T=${b.temperature} · ${st} · hp ${hp} · mag ${pf(OPPONENT, P.mag)} · decisions ${b.decisions} (${b.dropped} dropped)${m}`;
   }
 
   // Developer hook for automated browser checks.
@@ -862,11 +981,19 @@ async function main() {
     startRound,
     openEpisode,
     closeEpisode,
+    useModel,
+    get model() {
+      return model ? { manifest: model.manifest, stats: { ...modelStats } } : null;
+    },
     get viewer() {
       return viewer;
     },
   };
   document.getElementById("loading")!.remove();
+  // The last loaded model comes back from IndexedDB.
+  loadSavedModel().then((saved) => {
+    if (saved) useModel(saved.manifest, saved.onnx, false).catch((e) => console.warn("saved model not loaded:", e));
+  });
 }
 
 function fatal(msg: string) {

@@ -42,6 +42,10 @@ export interface MenuHooks {
   exitEpisode(): void;
   /** The episode viewer is open. */
   watching(): boolean;
+  /** Open the file picker for a model (manifest.json + .onnx). */
+  loadModel(): void;
+  /** One line about the loaded model. */
+  modelLabel(): string;
 }
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -382,6 +386,7 @@ export class Menus {
       ["dummy", "Strafing dummy (doesn't shoot)"],
       ["scripted", "Bot · scripted"],
       ["random", "Bot · random"],
+      ["model", "Bot · trained model (ONNX)"],
     ]) kind.append(el("option", { value: v, textContent: t }));
     const note = el("p", { className: "sub" });
     const temp = sliderRow("Bot temperature", 0, 2, 0.05, () => settings.bot_temperature, (v) => {
@@ -393,6 +398,9 @@ export class Menus {
       h.configureBot();
     }, DEFAULTS.bot_reaction_ms);
     for (const r of [temp, react]) r.row.classList.add("slider");
+    const loadModel = el("button", { textContent: "Load model…", title: "Pick manifest.json and the .onnx file from an export folder" });
+    loadModel.addEventListener("click", () => h.loadModel());
+    const modelLine = el("span", { className: "sub" });
     const refresh = () => {
       kind.value = settings.opponent;
       const locked = h.mapLocked();
@@ -402,6 +410,8 @@ export class Menus {
       for (const i of [temp.row, react.row].flatMap((r) => Array.from(r.querySelectorAll("input")))) i.disabled = locked !== null;
       note.textContent = locked ?? h.currentOpponent();
       note.classList.toggle("locked", locked !== null);
+      modelLine.textContent = h.modelLabel();
+      loadModel.disabled = locked !== null;
     };
     kind.addEventListener("change", () => {
       setSetting("opponent", kind.value);
@@ -415,6 +425,7 @@ export class Menus {
       { className: "map-group" },
       el("h3", { textContent: "Opponent" }),
       el("label", { className: "row" }, el("span", { textContent: "Procedural maps" }), kind),
+      el("div", { className: "btnrow" }, loadModel, modelLine),
       temp.row,
       react.row,
       note,

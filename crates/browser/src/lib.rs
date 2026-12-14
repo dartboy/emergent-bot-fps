@@ -256,7 +256,7 @@ impl Sim {
              \"box\":{{\"stride\":{},\"fields\":[{}],\"kinds\":[\"floor\",\"wall\",\"cover\"]}},\
              \"pickup\":{{\"stride\":{},\"fields\":[{}],\"kinds\":[\"ammo\"]}},\
              \"observation_format\":{},\
-             \"sim_version\":{},\"mapgen_version\":{},\"policy_contract\":{},\"level_id\":{},\"rng\":{}}}",
+             \"sim_version\":{},\"mapgen_version\":{},\"policy_contract\":{},\"state_layout\":{},\"action_layout\":{},\"level_id\":{},\"rng\":{}}}",
             sim::TICK_RATE,
             PAWN_FIELDS.len(),
             list(PAWN_FIELDS),
@@ -270,6 +270,8 @@ impl Sim {
             json_str(sim::SIM_VERSION),
             json_str(sim::MAPGEN_VERSION),
             sim::bot::POLICY_CONTRACT,
+            sim::bot::STATE_LAYOUT,
+            sim::bot::ACTION_LAYOUT,
             json_str(sim::level::ARENA_LEVEL_ID),
             json_str(sim::rng::RNG_STREAM_VERSION),
         )
