@@ -89,6 +89,8 @@ trainer/runs/
 
 **Done when:** you can create a smoke run, fork it twice from different iterations with changed configs, resume a fork, and `fps-runs tree` shows the lineage. Unit tests cover reference parsing, the config diff and the `--keep` combinations.
 
+**Done 2026-12-14** (`d9df893`, Codex + Claude review). Smoke: new run, forks from it6 and latest with `--set`/`--keep`, resume of a fork, `fps-runs tree`. `--keep league` works only from checkpoints whose league snapshots are still on disk (pruned ones are deleted).
+
 ---
 
 ## Phase 2: Robustness (Python)
@@ -111,6 +113,8 @@ trainer/runs/
 
 **Done when:** a 10-minute smoke under `fps-supervise` with all four faults injected ends with a continuous `metrics.jsonl`, the right events, no lost progress beyond one checkpoint interval, and a non-restart on exit codes 2 and 3. Tests cover the exit-code policy and atomic writes.
 
+**Done 2026-12-14** (`383b206`, Codex + Claude review). Supervised smoke with export, crash, env and three NaN bursts: restart from checkpoint, three rollbacks then exit 3 without restart, continuous metrics; bad config exits 2. Not yet exercised live: Ctrl-C forwarding under the supervisor and keep-awake (check in the Phase 6 rehearsal).
+
 ---
 
 ## Phase 3: Logs and status (Python)
@@ -123,6 +127,8 @@ The aim is that Claude can start a run in a Terminal tab or detached, and later 
 - Add an "Asking Claude for progress" section to `trainer/README.md`: start with `fps-supervise`, ask Claude, Claude runs `fps-status --latest`.
 
 **Done when:** a smoke run's console, `train.log` and `fps-status` output are readable, and `fps-status` detects a killed process.
+
+**Done 2026-12-14** (`7bf7386`, Codex + Claude review). Live smoke: readable console/train.log, `fps-status --latest` while running, dead pid reported after a hard kill.
 
 ---
 
