@@ -37,7 +37,10 @@ pub struct ActorStats {
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct EpisodeSummary {
     pub episode_id: u64,
+    /// Actor 1's assignment (the opponent slot); see `assignment_ids`.
     pub assignment_id: u64,
+    /// Assignment per actor slot, as queued for this episode (0 = none).
+    pub assignment_ids: Vec<u64>,
     pub elapsed_ticks: u64,
     pub winner: i32,
     pub world: usize,
@@ -96,8 +99,9 @@ pub struct Arena {
     size_miss: bool,
     match_ticks: u64,
     episode: u64,
-    pub assignment_id: u64,
-    next_assignment_id: u64,
+    /// Assignment per actor slot for the running episode (0 = none).
+    pub assignment_ids: Vec<u64>,
+    next_assignment_ids: Vec<u64>,
     world: World,
     bots: Vec<Bot>,
     map: MapSpec,
@@ -139,8 +143,8 @@ impl Arena {
             size_miss: false,
             match_ticks: config.match_ticks(),
             episode: 0,
-            assignment_id: 0,
-            next_assignment_id: 0,
+            assignment_ids: vec![0; config.actors.len()],
+            next_assignment_ids: vec![0; config.actors.len()],
             world: World::new(WorldConfig::default()),
             bots: Vec::new(),
             map: MapSpec::Arena,
@@ -193,11 +197,14 @@ impl Arena {
         );
     }
 
+    /// Actor 1's assignment (the opponent slot), as the league reads it.
+    pub fn assignment_id(&self) -> u64 {
+        self.assignment_ids.get(1).copied().unwrap_or(0)
+    }
+
     pub(crate) fn queue(&mut self, actor: usize, spec: ActorSpec, assignment_id: Option<u64>) {
         self.config.actors[actor] = spec;
-        if actor == 1 {
-            self.next_assignment_id = assignment_id.unwrap_or(0);
-        }
+        self.next_assignment_ids[actor] = assignment_id.unwrap_or(0);
     }
 
     /// Seeds of episode `episode` of this world.
@@ -245,7 +252,7 @@ impl Arena {
     }
 
     fn begin_episode(&mut self) {
-        self.assignment_id = self.next_assignment_id;
+        self.assignment_ids.clone_from(&self.next_assignment_ids);
         let c = &self.config;
         // Below 2^53 so the recording's JSON seed is exact in JavaScript too.
         self.world_seed = self.episode_seed(1) & ((1 << 53) - 1);
@@ -332,6 +339,8 @@ impl Arena {
     fn reward_tick(&mut self) {
         let w: &RewardWeights = &self.config.reward;
         let n = self.stats.len();
+        // Two-actor arrays below; config validation enforces two actors.
+        assert_eq!(n, 2, "reward_tick assumes two actors");
         let mut r = [0.0; 2];
         let mut shaping = [0.0; 2];
         for (a, s) in self.stats.iter_mut().enumerate() {
@@ -560,7 +569,8 @@ impl Arena {
         }
         self.finished.push(EpisodeSummary {
             episode_id: self.episode,
-            assignment_id: self.assignment_id,
+            assignment_id: self.assignment_id(),
+            assignment_ids: self.assignment_ids.clone(),
             elapsed_ticks: self.world.tick(),
             winner,
             map: serde_json::from_str(&self.map.to_json()).unwrap(),
@@ -629,7 +639,8 @@ impl Arena {
             "hashes": r.hashes,
             "episode": {
                 "world": self.index, "episode": self.episode, "episode_id": self.episode,
-                "assignment_id": self.assignment_id, "elapsed_ticks": ticks,
+                "assignment_id": self.assignment_id(), "assignment_ids": self.assignment_ids,
+                "elapsed_ticks": ticks,
                 "winner": winner, "stats": self.stats
             },
             "training": r.meta,

@@ -74,6 +74,8 @@ Each step ends with a commit on `v3/base`. Sim-affecting fixes (steps 2–4) all
 - Config validation rejects more than two actors, with a test.
 - Measure reset cost on large training maps (time per auto-reset, number of `generate_profile` calls). Note it in DECISIONS. Optimize only if it is a noticeable fraction of step time.
 
+**Done 2026-12-14:** `Arena` keeps `assignment_ids` per actor slot (queued per slot, applied at the next episode). `assignment_id()` (actor 1, the opponent) remains for the league. Episode summaries and recordings carry both. The Python `Step` gains `assignment_ids [worlds, actors]`. `reward_tick` asserts two actors. Validation already refused anything but two actors; a three-actor case is now in `bad_configs_are_refused`. **Reset cost** (`examples/reset_cost.rs`, one world and one thread): training 14.1 ms per reset (one generation 3.6 ms, so about 3.9 generations including the size-band search); standard 11.1 ms (about 2.1). That is about 0.5% of a 60 s match's step time, so no optimisation.
+
 ### Step 6: Version bump, fixtures, version handling (issue 9, D7)
 
 - Bump `SIM_VERSION` to `sim-0.6.0`.

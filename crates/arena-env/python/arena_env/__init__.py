@@ -27,7 +27,8 @@ class Step:
     """One decision period's outputs, slot-major (slot = world * actors + actor)."""
 
     episode_id: np.ndarray  # uint64 [worlds], active observation
-    assignment_id: np.ndarray  # uint64 [worlds], active opponent
+    assignment_id: np.ndarray  # uint64 [worlds], active opponent (actor 1)
+    assignment_ids: np.ndarray  # uint64 [worlds, actors], per actor slot
     vision: np.ndarray  # float32 [S, 10, 96, 96], valid rows only
     state: np.ndarray  # float32 [S, 52], valid rows only
     valid: np.ndarray  # uint8 [S]: an observation to answer with logits next step
@@ -67,6 +68,7 @@ class Episode(TypedDict):
     episode: int
     episode_id: int
     assignment_id: int
+    assignment_ids: list[int]
     world_seed: int
     level_id: str
     map: dict[str, Any]
@@ -94,6 +96,7 @@ class ArenaEnv:
         self._out = Step(
             episode_id=np.zeros(self.worlds, np.uint64),
             assignment_id=np.zeros(self.worlds, np.uint64),
+            assignment_ids=np.zeros((self.worlds, self.actors), np.uint64),
             vision=np.zeros((s, c, h, w), np.float32),
             state=np.zeros((s, self.spec["state_size"]), np.float32),
             valid=np.zeros(s, np.uint8),
@@ -138,9 +141,10 @@ class ArenaEnv:
         return self._active_step()
 
     def _active_step(self) -> Step:
-        ids = np.asarray(self._env.active_ids(), dtype=np.uint64)
-        self._out.episode_id[:] = ids[:, 0]
-        self._out.assignment_id[:] = ids[:, 1]
+        ids = self._env.active_ids()
+        self._out.episode_id[:] = [e for e, _ in ids]
+        self._out.assignment_ids[:] = [a for _, a in ids]
+        self._out.assignment_id[:] = self._out.assignment_ids[:, 1]
         return self._out
 
     def set_reward_weights(self, weights: dict[str, float]) -> None:

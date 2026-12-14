@@ -32,6 +32,7 @@ def main() -> None:
         assert stats["episode_id"] == episode
         assert stats["assignment_id"] == (17 if episode else 0)
         assert out.episode_id[0] == episode + 1 and out.assignment_id[0] == 17
+        assert out.assignment_ids.shape == (1, 2) and list(out.assignment_ids[0]) == [0, 17]
         assert stats["map"]["profile"] == "training" and not stats["size_miss"]
         assert stats["requested_band"] is None
         if episode == 0:

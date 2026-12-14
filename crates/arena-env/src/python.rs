@@ -215,11 +215,12 @@ impl NativeEnv {
             .map_err(err)
     }
 
-    fn active_ids(&self) -> Vec<(u64, u64)> {
+    /// Per world: the running episode and its assignment per actor slot.
+    fn active_ids(&self) -> Vec<(u64, Vec<u64>)> {
         self.env
             .arenas()
             .iter()
-            .map(|a| (a.episode(), a.assignment_id))
+            .map(|a| (a.episode(), a.assignment_ids.clone()))
             .collect()
     }
 

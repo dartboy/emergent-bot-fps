@@ -98,11 +98,14 @@ fn contract_patches_and_active_ids() {
     assert_eq!(env.config().reward.explore, 0.002);
     let p = PolicySource::Scripted(ScriptedPreset::Tagger);
     env.set_policy_with_assignment(0, 1, p, 0.25, Some(17));
+    env.set_policy_with_assignment(0, 0, PolicySource::External, 1.0, Some(5));
     env.step(&[0.0; 2 * LOGITS_SIZE], out.outputs());
     let finished = env.take_episodes().pop().unwrap();
     assert_eq!((finished.episode_id, finished.assignment_id), (0, 0));
+    assert_eq!(finished.assignment_ids, [0, 0]);
     let active = &env.arenas()[0];
-    assert_eq!((active.episode(), active.assignment_id), (1, 17));
+    assert_eq!((active.episode(), active.assignment_id()), (1, 17));
+    assert_eq!(active.assignment_ids, [5, 17], "tracked per actor slot");
     assert_eq!(active.bots()[1].config.temperature, 0.25);
     assert_eq!(active.bots()[1].config.policy, p);
 }
@@ -269,6 +272,7 @@ fn bad_configs_are_refused() {
         r#"{"actors":[{"policy":"external","jitter":0.3},{"policy":"external"}]}"#,
         r#"{"worlds": 0}"#,
         r#"{"actors": [{"policy": "external"}]}"#,
+        r#"{"actors": [{"policy": "external"}, {"policy": "scripted"}, {"policy": "random"}]}"#,
         r#"{"actors": [{"policy": "external"}, {"policy": "smart"}]}"#,
         r#"{"tuning": {"no_such_param": 1}}"#,
         r#"{"map": {"side": "C"}}"#,
