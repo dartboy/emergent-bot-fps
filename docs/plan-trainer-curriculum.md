@@ -203,6 +203,7 @@ blend_weight = 0.5
 | 1 | `move` | `move_goal`, small room, beacon in view, 5–15 m | goal_reached, goal_approach | success ≥ 0.85 |
 | 2 | `move_search` | `move_goal`, beacon at any bearing, light cover | same | success ≥ 0.80 |
 | 3 | `navigate` | `navigate_goal` on small/medium generated maps, `hidden` goals; `explore` 30% | same + explore | success ≥ 0.70, median time-to-goal ≤ 25 s |
+| 4a | `aim_visible` | `dummy` static, room, on screen (bearing ±35°), 5–15 m, 20 HP (one body hit) | damage_dealt, kill | dummy killed within 6 s ≥ 0.80 |
 | 4 | `aim_static` | `dummy` static, room, bearings ±180°, 5–25 m | damage_dealt, kill | dummy killed within 6 s ≥ 0.80 |
 | 5 | `track` | `dummy` strafe/jump/random, then in generated maps | same | kills/min against a strafing dummy ≥ target from rehearsal |
 | 6 | `engage_passive` | `bot` passive, then weak, on generated maps | kill, damage_dealt (game reward) | find-and-kill within 30 s ≥ 0.70 |

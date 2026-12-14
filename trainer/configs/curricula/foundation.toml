@@ -3,9 +3,9 @@
 # the focus on each stage: move/move_search ~3,370, navigate ~3,010,
 # aim_static ~3,140, track ~3,280 (drills ~3.8 s/iteration), engage_passive
 # ~2,290 (5.4 s/iteration), full_game blend ~2,400.
-# Worst case (every stage times out): 5 x 420 x 3.8 s + 340 x 5.4 s
-# = ~9,820 s (2.7 h), plus ~6 reviews of about a minute each, so every
-# stage is unlocked by about 3 h and the rest of the 6 h run blends (T7).
+# Worst case (every stage times out): 6 x 420 x 3.8 s + 340 x 5.4 s
+# = ~11,410 s (3.2 h), plus ~7 reviews of about a minute each, so every
+# stage is unlocked by about 3.5 h and the rest of the 6 h run blends (T7).
 # Gates: move and move_search reached 1.0 and 0.91 in review after only 19
 # focus iterations each, so their thresholds stay. The other stages saw too
 # few focus iterations to set a curve; their draft thresholds stay and the
@@ -40,30 +40,39 @@ kind = "explore"
 params = { seconds = 20, size_weights = [1, 1, 0] }
 reward = { explore = 0.01 }
 
+# One body hit (20 damage) kills; the dummy starts on screen. Added after
+# found-a timed out on aim_static at 0.0: the no-target-shot penalty taught it
+# to stop firing before a 5-hit kill was ever found (DECISIONS, Phase 6 day run).
+# Dummy drills also switch the no-target-shot penalty off (matches keep it).
+[scenarios.visible_dummy]
+kind = "dummy"
+params = { seconds = 6, kills = 1, motion = "static", room_size = 56, distance = [5, 15], bearing = [-35, 35], placement = "visible", health = 20 }
+reward = { damage_dealt = 0.01, kill = 1.0, no_target_shot = 0 }
+
 [scenarios.static]
 kind = "dummy"
 params = { seconds = 6, kills = 1, motion = "static", room_size = 56, distance = [5, 25], bearing = [-180, 180] }
-reward = { damage_dealt = 0.01, kill = 1.0 }
+reward = { damage_dealt = 0.01, kill = 1.0, no_target_shot = 0 }
 
 [scenarios.strafe]
 kind = "dummy"
 params = { seconds = 20, kills = 4, motion = "strafe", room_size = 56, distance = [5, 25] }
-reward = { damage_dealt = 0.01, kill = 1.0 }
+reward = { damage_dealt = 0.01, kill = 1.0, no_target_shot = 0 }
 
 [scenarios.jump]
 kind = "dummy"
 params = { seconds = 20, kills = 4, motion = "jump", room_size = 56, distance = [5, 25] }
-reward = { damage_dealt = 0.01, kill = 1.0 }
+reward = { damage_dealt = 0.01, kill = 1.0, no_target_shot = 0 }
 
 [scenarios.random]
 kind = "dummy"
 params = { seconds = 20, kills = 4, motion = "random", room_size = 56, distance = [5, 25] }
-reward = { damage_dealt = 0.01, kill = 1.0 }
+reward = { damage_dealt = 0.01, kill = 1.0, no_target_shot = 0 }
 
 [scenarios.generated]
 kind = "dummy"
 params = { seconds = 20, kills = 4, motion = "strafe", map = "generated", room_size = 56, distance = [5, 25] }
-reward = { damage_dealt = 0.01, kill = 1.0 }
+reward = { damage_dealt = 0.01, kill = 1.0, no_target_shot = 0 }
 
 [scenarios.passive]
 kind = "bot"
@@ -104,6 +113,14 @@ conditions = [
   { metric = "success", min = 0.70 },
   { metric = "time_to_goal", aggregation = "median", max = 25 },
 ]
+
+[[stage]]
+id = "aim_visible"
+scenarios = { visible_dummy = 1 }
+gate = { metric = "success", min = 0.80, window = 512 }
+min_iters = 30
+max_iters = 420
+blend_weight = 0.5
 
 [[stage]]
 id = "aim_static"

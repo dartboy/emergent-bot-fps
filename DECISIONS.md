@@ -479,3 +479,12 @@ Excludes initial world creation, Python, neural inference and PPO.
 | Gates | Random floor (early training episodes, near-uniform policy): move 3%, static dummy 1%, passive bot 3%, weak bot 1%, strafe 0.4 kills/min. Learning is fast on movement: after 19 focus iterations each plus blending, review success was 1.0 on move and 0.91 on move_search (gates 0.85 and 0.80 kept). Navigate reached 0.52 success with a median time-to-goal of 17 s (gate 0.70 and ≤ 25 s kept). The aim, track and engage stages had too few focus iterations to show a curve, so their draft gates stay. The timeout path keeps them in the mix with extra weight. Recalibrate them from the day run. `kills_per_minute` counts dummy kills (actor kills equal `dummy_kills` in dummy drills). |
 | Reviews | Raised the review env from 8 to 32 worlds after a six-stage review with 64 episodes each took about 3 minutes on 8 worlds. |
 | Open | The keep-awake request could not be checked: `powercfg /requests` needs an elevated prompt. |
+
+## Trainer v4, Phase 6 (day run `found-a`, aim_static timeout), 2026-12-14
+
+| Topic | Decision |
+| --- | --- |
+| Diagnosis | `aim_static` timed out at success 0.0 (iterations 190–610, 21,273 episodes, no dummy kills). The scenario works (`dummy_kill_records_hit_and_ends_early`; hits were logged early on). The policy stopped firing: shots per episode fell from 3.7 to 0.0 by about iteration 380. The dummy was on screen for only about 0.8 s of 6 s, so about 85% of shots paid the `no_target_shot` penalty (−0.017 after fading), while a hit paid +0.2 and only about 2% of shots hit. A kill needs 5 body hits, so the +1 kill reward was never seen. With no shots there was no aiming signal, and `track` inherited the non-firing policy. |
+| New stage `aim_visible` | Placed before `aim_static`: static dummy on screen (`placement = "visible"`, bearing ±35°, 5–15 m), `health = 20`, so one body hit kills. Same rewards, gate success ≥ 0.80 over 512 episodes, `max_iters` 420, blend weight 0.5. Random-policy floor 2.0% (196 episodes) against 0.0% for `static` (384 episodes). Worst-case stage time rises to about 3.2 h. |
+| Drill-only `no_target_shot` | Possible without code changes: `Scenario::weights` patches the scenario's `reward` table over the annealed base weights at every episode reset, so `reward = { no_target_shot = 0 }` on a dummy scenario turns the penalty off there only. Matches keep the annealed value. Applied to all six dummy drills (`visible_dummy`, `static`, `strafe`, `jump`, `random`, `generated`); bot scenarios and matches keep the penalty. |
+
