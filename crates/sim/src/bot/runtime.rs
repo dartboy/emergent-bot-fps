@@ -434,4 +434,57 @@ mod tests {
         observe(&mut b, 0.5);
         assert_eq!(b.logits[46], -6.0);
     }
+
+    /// The search memory's dead-reckoned position tracks the real
+    /// displacement from the spawn (bot::search).
+    #[test]
+    fn search_dead_reckoning_tracks_the_body() {
+        use crate::mapgen::{MapProfile, PairMode};
+        use crate::{ControllerSpec, MapSpec, Side, WorldConfig};
+        let mut checked = 0;
+        for map_seed in 0..6 {
+            let mut w = World::new(WorldConfig {
+                seed: 3,
+                map: MapSpec::Generated {
+                    map_seed,
+                    player_side: Side::A,
+                    profile: MapProfile::Training,
+                    pair_mode: PairMode::Mirrored,
+                },
+                opponent: ControllerSpec::External,
+                ..Default::default()
+            });
+            let cfg = || BotConfig {
+                temperature: 0.5,
+                ..BotConfig::default()
+            };
+            // The opponent stands idle, so only the bot's own walk matters.
+            let mut bots = vec![Bot::new(3, 0, cfg())];
+            let start = w.pawn(0).position();
+            let mut cmd = vec![0f32; 2 * INPUT_FLOATS];
+            for _ in 0..600 {
+                for b in bots.iter_mut() {
+                    b.capture(&w);
+                }
+                cmd.fill(0.0);
+                step_world(&mut w, &mut bots, &mut cmd);
+                if w.pawn(0).dead {
+                    break;
+                }
+            }
+            if w.pawn(0).dead {
+                continue;
+            }
+            let real = (w.pawn(0).position() - start).horizontal().length();
+            let [x, y] = bots[0].brain.search_position();
+            let est = x.hypot(y);
+            assert!(real > 5.0, "map {map_seed}: moved only {real:.1} m");
+            assert!(
+                (est - real).abs() < 0.15 * real + 1.0,
+                "map {map_seed}: estimated {est:.1} m, real {real:.1} m"
+            );
+            checked += 1;
+        }
+        assert!(checked >= 5);
+    }
 }

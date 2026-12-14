@@ -30,17 +30,28 @@ fn culled_raycast_is_identical() {
     let mut rng = Rng::stream(5, StreamKind::PolicyRandom, 99);
     let mut hits = 0;
     for map in maps {
-        let w = World::new(WorldConfig { map, ..Default::default() });
+        let w = World::new(WorldConfig {
+            map,
+            ..Default::default()
+        });
         for o in 0..60 {
             // Origins from pawn eyes and random points inside and above the level.
             let from = if o < w.pawns().len() {
                 w.pawns()[o].eye_position()
             } else {
-                Vec3::new(rng.randf_range(-35.0, 35.0), rng.randf_range(0.2, 6.0), rng.randf_range(-35.0, 35.0))
+                Vec3::new(
+                    rng.randf_range(-35.0, 35.0),
+                    rng.randf_range(0.2, 6.0),
+                    rng.randf_range(-35.0, 35.0),
+                )
             };
             let origin = w.ray_origin(from);
             for _ in 0..400 {
-                let dir = Vec3::new(rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 1.0));
+                let dir = Vec3::new(
+                    rng.randf_range(-1.0, 1.0),
+                    rng.randf_range(-1.0, 1.0),
+                    rng.randf_range(-1.0, 1.0),
+                );
                 if dir.length() < 1e-3 {
                     continue;
                 }

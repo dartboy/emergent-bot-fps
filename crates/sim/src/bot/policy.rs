@@ -30,6 +30,19 @@ const PLANE: usize = N * N;
 /// toward the last hit or the loudest sound, or wander forward and steer
 /// away from walls. Reloads when empty, or below half when idle.
 pub fn scripted_logits(vision: &[f32], state: &[f32; STATE_SIZE], out: &mut [f32; LOGITS_SIZE]) {
+    scripted_logits_guided(vision, state, None, out)
+}
+
+/// [`scripted_logits`] with a search hint: when wandering (nothing seen,
+/// felt or heard), steer toward `hint` (degrees, positive = right) and turn
+/// away from walls on the hint's side. The scripted bots get the hint from
+/// their search memory (`bot::search`).
+pub fn scripted_logits_guided(
+    vision: &[f32],
+    state: &[f32; STATE_SIZE],
+    hint: Option<f64>,
+    out: &mut [f32; LOGITS_SIZE],
+) {
     assert!(vision.len() >= VISION_SIZE);
     let ads = state[26] as f64;
     let vfov = SENSOR_VFOV_DEG + (SENSOR_ADS_VFOV_DEG - SENSOR_VFOV_DEG) * ads;
@@ -96,7 +109,12 @@ pub fn scripted_logits(vision: &[f32], state: &[f32; STATE_SIZE], out: &mut [f32
             Some(deg) if deg.abs() > 10.0 => look[0] = deg / DEG_PER_DECISION,
             _ => {
                 let wall = centre > WALL_AHEAD;
-                look[0] = if wall { 0.17 } else { 0.0 };
+                look[0] = match hint {
+                    Some(h) if wall => 0.17f64.copysign(h),
+                    Some(h) => h.clamp(-30.0, 30.0) / DEG_PER_DECISION,
+                    None if wall => 0.17,
+                    None => 0.0,
+                };
                 mv = [0.0, 0.9];
                 buttons[4] = !wall;
                 // Bumping into something while walking: try to get over it.
@@ -106,6 +124,11 @@ pub fn scripted_logits(vision: &[f32], state: &[f32; STATE_SIZE], out: &mut [f32
         buttons[5] = mag_fraction < 0.5 && reserve > 0.0;
     }
     intent_logits(mv, look, buttons, out);
+}
+
+/// Whether the central view shows a wall closer than ~4 m.
+pub(super) fn wall_ahead(vision: &[f32]) -> bool {
+    proximity_ahead(vision) > WALL_AHEAD
 }
 
 /// Mean proximity over the central part of the view.

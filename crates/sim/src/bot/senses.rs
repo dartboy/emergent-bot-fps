@@ -13,7 +13,10 @@ pub const DAMAGE_DIR_TIME: f64 = 1.0;
 
 /// Bot-frame right and forward (yaw only) of a world yaw.
 pub fn yaw_axes(yaw: f64) -> (Vec3, Vec3) {
-    (Vec3::X.rotated_y(yaw), Vec3::new(0.0, 0.0, -1.0).rotated_y(yaw))
+    (
+        Vec3::X.rotated_y(yaw),
+        Vec3::new(0.0, 0.0, -1.0).rotated_y(yaw),
+    )
 }
 
 /// Angle (radians) of a horizontal world direction relative to `yaw`,

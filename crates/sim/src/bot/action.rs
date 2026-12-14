@@ -147,7 +147,11 @@ pub fn sample(logits: &[f32], temperature: f64, rng: &mut Rng) -> Option<Sampled
     let mut buttons = [false; BUTTON_COUNT];
     for (k, b) in buttons.iter_mut().enumerate() {
         let x = l(BUTTONS_AT + k);
-        *b = if t <= 0.0 { x > 0.0 } else { rng.randf() < sigmoid(x / t) };
+        *b = if t <= 0.0 {
+            x > 0.0
+        } else {
+            rng.randf() < sigmoid(x / t)
+        };
     }
     Some(Sampled {
         move_raw: mv,
@@ -204,12 +208,20 @@ mod tests {
     #[test]
     fn temperature_zero_is_the_intent_and_draws_nothing() {
         let mut l = [0f32; LOGITS_SIZE];
-        intent_logits([0.3, -0.6], [0.17, -0.01], [true, false, true, false, false, true], &mut l);
+        intent_logits(
+            [0.3, -0.6],
+            [0.17, -0.01],
+            [true, false, true, false, false, true],
+            &mut l,
+        );
         let mut rng = Rng::stream(1, StreamKind::Policy, 0);
         let before = rng.clone();
         let c = decode(&l, 0.0, &mut rng).unwrap();
         assert_eq!(rng, before, "no draws at temperature 0");
-        assert!((c[0] - 0.3).abs() < 1e-5 && (c[1] + 0.6).abs() < 1e-5, "{c:?}");
+        assert!(
+            (c[0] - 0.3).abs() < 1e-5 && (c[1] + 0.6).abs() < 1e-5,
+            "{c:?}"
+        );
         assert_eq!(c[2], 0.17);
         assert_eq!(c[3], -0.01);
         assert_eq!(&c[4..], &[1.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
@@ -220,13 +232,17 @@ mod tests {
         let l = [0.7f32; LOGITS_SIZE];
         let run = || {
             let mut rng = Rng::stream(9, StreamKind::Policy, 3);
-            (0..200).map(|_| decode(&l, 1.0, &mut rng).unwrap()).collect::<Vec<_>>()
+            (0..200)
+                .map(|_| decode(&l, 1.0, &mut rng).unwrap())
+                .collect::<Vec<_>>()
         };
         let a = run();
         assert_eq!(a, run());
         for c in &a {
             assert!(c[0] * c[0] + c[1] * c[1] <= 1.0 + 1e-6);
-            assert!(LOOK_BINS.contains(&(c[2] as f64)) || LOOK_BINS.iter().any(|b| *b as f32 == c[2]));
+            assert!(
+                LOOK_BINS.contains(&(c[2] as f64)) || LOOK_BINS.iter().any(|b| *b as f32 == c[2])
+            );
             assert!(c[4..].iter().all(|&b| b == 0.0 || b == 1.0));
         }
         // Uniform look logits spread over many bins.

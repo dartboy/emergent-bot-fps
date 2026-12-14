@@ -546,12 +546,14 @@ fn respawn_is_hidden_from_a_nearby_opponent() {
             let spot = (0..16).find_map(|k| {
                 let a = k as f64 * std::f64::consts::TAU / 16.0;
                 let p = last + Vec3::new(a.cos() * d, 0.0, a.sin() * d);
-                (p.x.abs() < hx && p.z.abs() < hz && mapgen::visible(&boxes, last, p, &t)).then_some(p)
+                (p.x.abs() < hx && p.z.abs() < hz && mapgen::visible(&boxes, last, p, &t))
+                    .then_some(p)
             });
             let Some(enemy) = spot else { continue };
             let candidates = w.level().spawn_candidates.clone();
             let any_hidden = candidates.iter().any(|s| {
-                (s.pos - enemy).horizontal().length() > 0.8 && !mapgen::visible(&boxes, s.pos, enemy, &t)
+                (s.pos - enemy).horizontal().length() > 0.8
+                    && !mapgen::visible(&boxes, s.pos, enemy, &t)
             });
             assert!(w.apply_damage(1, 1000.0, None));
             w.set_pawn_position(0, enemy);
@@ -566,7 +568,10 @@ fn respawn_is_hidden_from_a_nearby_opponent() {
             }
         }
     }
-    assert!(checked >= 12, "only {checked} cases had line of sight and a hidden candidate");
+    assert!(
+        checked >= 12,
+        "only {checked} cases had line of sight and a hidden candidate"
+    );
 }
 
 #[test]
@@ -587,5 +592,8 @@ fn level_rejects_bad_spawn_layouts() {
     assert!(odd.check_spawns().is_err());
     let mut out_of_range = good;
     out_of_range.spawn_pairs.push((0, 99));
-    assert!(out_of_range.check_spawns().unwrap_err().contains("out of range"));
+    assert!(out_of_range
+        .check_spawns()
+        .unwrap_err()
+        .contains("out of range"));
 }

@@ -49,6 +49,16 @@ Each step ends with a commit on `v3/base`. Sim-affecting fixes (steps 2–4) all
 3. Set `match_seconds` in `configs/pool.toml` and `configs/league.toml` to the shortest length that reaches about 21/24 maps with contact on the training profile. If no length up to 180 s gets there, stop and bring it back to the user. That would mean revisiting a path-distance cap after all.
 4. Replace `scripted_bots_find_and_shoot_each_other` with the gate: the survey at the chosen length on standard, asserting **≥ 20/24 maps with a shot** (one under the target, to absorb noise). If it is too slow in debug builds, mark it `#[cfg_attr(debug_assertions, ignore)]` and note that the release run is the authoritative one.
 
+**Done 2026-12-14 (user decision: improve bot search instead of a path cap):** the first survey (`sim::survey`, classic vs classic at temperature 0.5, map seeds 100–123, world seeds 7–9) showed contact was all-or-nothing and independent of length: standard 19/24 maps (seed 7) at every length 60–180 s, training 19–20/24; 59–64 of 72 matches. The stateless classic policy wandered forward and always turned the same way at walls, so on symmetric maps the bots looped through separate regions (23–60 m apart for the whole match). Fix: `bot::search`, a search memory for every scripted preset. It dead-reckons from the bot's own velocity and heading features, keeps 4 m coverage cells, heads first along the spawn facing, then to the least-covered nearby area, and abandons blocked or slow waypoints. It only steers when nothing is seen, heard or felt. After the fix:
+
+| Profile | 60 s | 90 s | 120 s | 180 s | Median first shot |
+| --- | --- | --- | --- | --- | --- |
+| standard, maps with a shot (seed 7) | 24/24 | 24/24 | 24/24 | 24/24 | 2.5 s |
+| training, maps with a shot (seed 7) | 24/24 | 24/24 | 24/24 | 24/24 | 1.8 s |
+| matches with a kill (72 per profile) | 72 / 72 | 72 / 72 | 72 / 72 | 72 / 72 | |
+
+`match_seconds = 60` stays in pool.toml and league.toml. Gate `scripted_bots_meet_on_most_maps` (standard, seed 7, 60 s, ≥ 20/24) replaces `scripted_bots_find_and_shoot_each_other`, which became `scripted_bots_decide_every_period`. Table: `cargo test --release -p sim --test encounter -- --ignored --nocapture`.
+
 ### Step 4: Scripted bots (issue 8, D10) in `crates/sim/src/bot`
 
 - **Tagger reset.** On a `Died` event in Tag mode, call `brain.reset()` and clear pending fire only. Senses, hearing memory and the previous observation stay. Test with the multi-dummy playground: one dummy dying doesn't wipe another bot's senses.

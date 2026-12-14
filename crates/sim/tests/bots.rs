@@ -58,8 +58,10 @@ fn play(w: &mut World, bots: &mut [Bot], ticks: usize) -> Tally {
     tally
 }
 
+/// Every decision period is answered and none is dropped. Whether bots meet
+/// on generated maps is the encounter gate (`tests/encounter.rs`).
 #[test]
-fn scripted_bots_find_and_shoot_each_other() {
+fn scripted_bots_decide_every_period() {
     let mut w = duel_map("3", 7);
     assert_eq!(w.pawns().len(), 2);
     let mut b = bots(
@@ -72,8 +74,9 @@ fn scripted_bots_find_and_shoot_each_other() {
         "scripted vs scripted: {:?} {:?} {:?}",
         t.shots, t.hits, t.kills
     );
-    assert!(t.hits[0] + t.hits[1] > 0, "someone lands a hit: {t:?}");
-    assert!(b.iter().all(|b| b.decisions() > 900 && b.dropped() == 0));
+    // 1,200 periods in 60 s, fewer while dead and waiting to respawn.
+    assert!(t.kills.iter().sum::<u32>() > 0, "bots fight: {t:?}");
+    assert!(b.iter().all(|b| b.decisions() > 600 && b.dropped() == 0));
 }
 
 #[test]

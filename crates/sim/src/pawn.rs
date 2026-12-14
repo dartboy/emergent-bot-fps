@@ -588,8 +588,7 @@ impl Pawn {
             TraversalKind::Vault => tr.dir * tr.exit_speed,
             _ => {
                 let wish = Vec3::new(s.move_x, 0.0, -s.move_y).rotated_y(self.yaw);
-                tr.dir * (t.mantle_exit_speed * clamp(wish.dot(tr.dir), 0.0, 1.0))
-                    + Vec3::UP * -2.0
+                tr.dir * (t.mantle_exit_speed * clamp(wish.dot(tr.dir), 0.0, 1.0)) + Vec3::UP * -2.0
             }
         };
         self.body.velocity = v;

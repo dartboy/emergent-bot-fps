@@ -10,7 +10,12 @@ fn solo() -> World {
         populate: false,
         ..Default::default()
     });
-    w.add_pawn(PawnKind::Player, ControllerSpec::External, Vec3::new(-14.0, 0.05, 16.0), 0.0);
+    w.add_pawn(
+        PawnKind::Player,
+        ControllerSpec::External,
+        Vec3::new(-14.0, 0.05, 16.0),
+        0.0,
+    );
     w
 }
 
@@ -155,8 +160,8 @@ fn damage_from_a_shot_carries_the_shooters_eye() {
 
     // Damage with no position has no origin.
     w.apply_damage(1, 1.0, None);
-    assert!(w.events().iter().any(|e| matches!(
-        e.kind,
-        EventKind::Damaged { from: None, .. }
-    )));
+    assert!(w
+        .events()
+        .iter()
+        .any(|e| matches!(e.kind, EventKind::Damaged { from: None, .. })));
 }

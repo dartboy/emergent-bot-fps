@@ -9,7 +9,12 @@ fn solo() -> World {
         populate: false,
         ..Default::default()
     });
-    w.add_pawn(PawnKind::Player, ControllerSpec::External, Vec3::new(-14.0, 0.05, 16.0), 0.0);
+    w.add_pawn(
+        PawnKind::Player,
+        ControllerSpec::External,
+        Vec3::new(-14.0, 0.05, 16.0),
+        0.0,
+    );
     w
 }
 
@@ -28,14 +33,22 @@ fn step(w: &mut World, c: Cmd) -> Vec<EventKind> {
     a[7] = c.crouch as u8 as f32;
     a[8] = c.sprint as u8 as f32;
     w.step(&a, &[]);
-    w.events().iter().filter(|e| e.actor == 0).map(|e| e.kind).collect()
+    w.events()
+        .iter()
+        .filter(|e| e.actor == 0)
+        .map(|e| e.kind)
+        .collect()
 }
 
 /// Run up, jump, press crouch in the air and keep holding it through the
 /// landing. Returns whether a slide started on landing.
 fn jump_then_crouch(sprint: bool) -> bool {
     let mut w = solo();
-    let run = Cmd { fwd: 1.0, sprint, ..Default::default() };
+    let run = Cmd {
+        fwd: 1.0,
+        sprint,
+        ..Default::default()
+    };
     for _ in 0..40 {
         step(&mut w, run);
     }
@@ -43,7 +56,13 @@ fn jump_then_crouch(sprint: bool) -> bool {
     let mut slid = false;
     for i in 0..60 {
         // Crouch pressed mid-air (after the take-off ticks), held to the end.
-        let ev = step(&mut w, Cmd { crouch: i > 5, ..run });
+        let ev = step(
+            &mut w,
+            Cmd {
+                crouch: i > 5,
+                ..run
+            },
+        );
         slid |= ev.contains(&EventKind::SlideStarted);
     }
     slid
@@ -64,9 +83,20 @@ fn crouch_sprint_reaches_tuned_speed() {
     let mut w = solo();
     // Crouch first (no slide: standing still), then add sprint.
     for _ in 0..20 {
-        step(&mut w, Cmd { crouch: true, ..Default::default() });
+        step(
+            &mut w,
+            Cmd {
+                crouch: true,
+                ..Default::default()
+            },
+        );
     }
-    let c = Cmd { fwd: 1.0, crouch: true, sprint: true, ..Default::default() };
+    let c = Cmd {
+        fwd: 1.0,
+        crouch: true,
+        sprint: true,
+        ..Default::default()
+    };
     for _ in 0..60 {
         step(&mut w, c);
     }
@@ -114,7 +144,9 @@ fn ammo_pickup_refills_reserve_only_and_respawns() {
 
     w.set_pawn_position(0, k.base + Vec3::UP * 0.05);
     let ev = step(&mut w, Cmd::default());
-    assert!(ev.iter().any(|e| matches!(e, EventKind::PickedUp { pickup: 0, .. })));
+    assert!(ev
+        .iter()
+        .any(|e| matches!(e, EventKind::PickedUp { pickup: 0, .. })));
     let p = w.pawn(0);
     assert_eq!(p.weapon.reserve, full);
     assert_eq!(p.weapon.mag, mag, "the magazine is not reloaded");

@@ -17,6 +17,7 @@ pub mod math;
 pub mod pawn;
 pub mod pickup;
 pub mod rng;
+pub mod survey;
 pub mod traversal;
 pub mod tuning;
 pub mod vision;
@@ -29,7 +30,8 @@ pub use math::Vec3;
 pub use pawn::{MoveState, Pawn, PawnKind};
 pub use tuning::{Tuning, PARAMS};
 pub use world::{
-    ControllerSpec, Event, EventKind, RayOrigin, Snapshot, SoundKind, World, WorldConfig, DT, TICK_RATE,
+    ControllerSpec, Event, EventKind, RayOrigin, Snapshot, SoundKind, World, WorldConfig, DT,
+    TICK_RATE,
 };
 
 pub use mapgen::{MapProfile, PairMode, MAPGEN_VERSION};

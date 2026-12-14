@@ -150,7 +150,11 @@ impl MapSpec {
 
     /// Build a spec from its parts as `to_json` writes them (`map_seed` as a
     /// decimal or `0x` hex string, side `A` or `B`).
-    pub fn from_parts(kind: &str, map_seed: Option<&str>, side: Option<&str>) -> Result<MapSpec, String> {
+    pub fn from_parts(
+        kind: &str,
+        map_seed: Option<&str>,
+        side: Option<&str>,
+    ) -> Result<MapSpec, String> {
         Self::from_options(kind, map_seed, side, None, None)
     }
 
@@ -176,8 +180,10 @@ impl MapSpec {
                     x => return Err(format!("bad side {x:?}")),
                 };
                 Ok(MapSpec::Generated {
-                    profile: MapProfile::from_name(profile.unwrap_or("standard")).ok_or("bad map profile")?,
-                    pair_mode: PairMode::from_name(pair_mode.unwrap_or("mirrored")).ok_or("bad pair_mode")?,
+                    profile: MapProfile::from_name(profile.unwrap_or("standard"))
+                        .ok_or("bad map profile")?,
+                    pair_mode: PairMode::from_name(pair_mode.unwrap_or("mirrored"))
+                        .ok_or("bad pair_mode")?,
                     map_seed,
                     player_side,
                 })
@@ -255,10 +261,17 @@ impl Level {
         }
         let n = self.spawn_candidates.len();
         if n < 2 || n % 2 != 0 {
-            return Err(format!("{}: {n} spawn candidates (need an even number >= 2)", self.id));
+            return Err(format!(
+                "{}: {n} spawn candidates (need an even number >= 2)",
+                self.id
+            ));
         }
         if self.spawn_pairs.len() < 2 {
-            return Err(format!("{}: {} spawn pairs (need >= 2)", self.id, self.spawn_pairs.len()));
+            return Err(format!(
+                "{}: {} spawn pairs (need >= 2)",
+                self.id,
+                self.spawn_pairs.len()
+            ));
         }
         if let Some(&(i, j)) = self
             .spawn_pairs
@@ -289,20 +302,21 @@ impl Level {
     /// The 40 x 40 m test arena with cover, crawlspace and ramp.
     pub fn arena() -> Level {
         let mut boxes = Vec::new();
-        let mut add_box = |center: Vec3, size: Vec3, kind: SurfaceKind, basis: Basis, no_mantle: bool| {
-            let id = boxes.len() as u32;
-            let half = size * 0.5;
-            boxes.push(Obb {
-                id,
-                center,
-                half,
-                basis,
-                convex_radius: convex_radius(half),
-                kind,
-                flags: sensor_flags(kind, no_mantle),
-                no_mantle,
-            });
-        };
+        let mut add_box =
+            |center: Vec3, size: Vec3, kind: SurfaceKind, basis: Basis, no_mantle: bool| {
+                let id = boxes.len() as u32;
+                let half = size * 0.5;
+                boxes.push(Obb {
+                    id,
+                    center,
+                    half,
+                    basis,
+                    convex_radius: convex_radius(half),
+                    kind,
+                    flags: sensor_flags(kind, no_mantle),
+                    no_mantle,
+                });
+            };
         // Outer walls are never traversable; everything else is by default.
         let mut add = |center: Vec3, size: Vec3, kind: SurfaceKind, basis: Basis| {
             add_box(center, size, kind, basis, kind == SurfaceKind::Wall)
@@ -398,13 +412,44 @@ impl Level {
         // rail, a 1.5 m mantle ledge, a 2.0 m climb, a 1 m step in front of a
         // 2.6 m wall (out of reach from the floor, a mantle from the step)
         // and a 1.5 m block (too tall to jump onto) marked no_mantle.
-        add(Vec3::new(16.0, 0.45, 18.0), Vec3::new(0.2, 0.9, 2.5), Cover, id);
-        add(Vec3::new(17.0, 0.75, 14.5), Vec3::new(2.0, 1.5, 2.5), Cover, id);
-        add(Vec3::new(17.0, 1.0, 11.0), Vec3::new(2.0, 2.0, 2.5), Cover, id);
-        add(Vec3::new(15.0, 0.5, 7.0), Vec3::new(2.0, 1.0, 2.5), Cover, id);
-        add(Vec3::new(17.0, 1.3, 7.0), Vec3::new(2.0, 2.6, 2.5), Cover, id);
+        add(
+            Vec3::new(16.0, 0.45, 18.0),
+            Vec3::new(0.2, 0.9, 2.5),
+            Cover,
+            id,
+        );
+        add(
+            Vec3::new(17.0, 0.75, 14.5),
+            Vec3::new(2.0, 1.5, 2.5),
+            Cover,
+            id,
+        );
+        add(
+            Vec3::new(17.0, 1.0, 11.0),
+            Vec3::new(2.0, 2.0, 2.5),
+            Cover,
+            id,
+        );
+        add(
+            Vec3::new(15.0, 0.5, 7.0),
+            Vec3::new(2.0, 1.0, 2.5),
+            Cover,
+            id,
+        );
+        add(
+            Vec3::new(17.0, 1.3, 7.0),
+            Vec3::new(2.0, 2.6, 2.5),
+            Cover,
+            id,
+        );
         drop(add);
-        add_box(Vec3::new(17.0, 0.75, 3.0), Vec3::new(2.0, 1.5, 2.5), Cover, id, true);
+        add_box(
+            Vec3::new(17.0, 0.75, 3.0),
+            Vec3::new(2.0, 1.5, 2.5),
+            Cover,
+            id,
+            true,
+        );
 
         let face_player = |pos: Vec3| {
             let to = PLAYER_SPAWN - pos;
@@ -439,11 +484,20 @@ impl Level {
             dummy_spawns,
             pickup_spawns: vec![
                 // Right of the spawn, in view from the start.
-                PickupSpawn { kind: PickupKind::Ammo, base: Vec3::new(4.0, 0.0, 10.0) },
+                PickupSpawn {
+                    kind: PickupKind::Ammo,
+                    base: Vec3::new(4.0, 0.0, 10.0),
+                },
                 // Behind the tall cover on the left flank.
-                PickupSpawn { kind: PickupKind::Ammo, base: Vec3::new(-15.0, 0.0, 6.0) },
+                PickupSpawn {
+                    kind: PickupKind::Ammo,
+                    base: Vec3::new(-15.0, 0.0, 6.0),
+                },
                 // On the step-up platform (top at 0.8 m).
-                PickupSpawn { kind: PickupKind::Ammo, base: Vec3::new(14.0, 0.8, -14.0) },
+                PickupSpawn {
+                    kind: PickupKind::Ammo,
+                    base: Vec3::new(14.0, 0.8, -14.0),
+                },
             ],
             symmetry: None,
             spawns: None,

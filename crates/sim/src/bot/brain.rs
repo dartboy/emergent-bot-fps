@@ -2,8 +2,9 @@
 use super::{
     action::intent_logits,
     features::HEARING_AT,
-    policy::scripted_logits,
+    policy::{scripted_logits_guided, wall_ahead},
     preset::{HOLD, TAG},
+    search::{heading as search_heading, Search},
     ScriptedKnobs as Knobs, LOGITS_SIZE, STATE_SIZE,
 };
 use crate::{
@@ -113,6 +114,7 @@ struct Memory {
 pub(super) struct ScriptedBrain {
     rng: Rng,
     m: Memory,
+    search: Search,
 }
 
 impl ScriptedBrain {
@@ -121,22 +123,30 @@ impl ScriptedBrain {
         Self {
             rng: Rng::from_state(stream.state() ^ 0x4252_4149_4e5f_7633),
             m: Memory::default(),
+            // Its own stream, so search draws never shift the brain's.
+            search: Search::new(Rng::from_state(stream.state() ^ 0x5345_4152_4348_5f31)),
         }
     }
     pub fn reset(&mut self) {
         self.m = Memory::default();
+        self.search.reset();
+    }
+    #[cfg(test)]
+    pub fn search_position(&self) -> [f64; 2] {
+        self.search.position()
     }
     pub fn hunter(&self) -> bool {
         self.m.hunter
     }
 
     pub fn decide(&mut self, k: Knobs, v: &[f32], s: &State, out: &mut [f32; LOGITS_SIZE]) {
+        let hint = self.search.update(s, wall_ahead(v));
         if k == Knobs::default() || self.m.hunter {
-            return scripted_logits(v, s, out);
+            return scripted_logits_guided(v, s, Some(hint), out);
         }
         let m = &mut self.m;
         let seen = target(v, s);
-        let heading = -rad_to_deg(atan2(s[4] as f64, s[5] as f64));
+        let heading = search_heading(s);
         let [left, front, right] = lanes(v);
         let open = if left.min(right) >= front {
             0.0
@@ -167,7 +177,7 @@ impl ScriptedBrain {
                     m.needs_distance = true;
                     if m.tags >= k.tags_to_hunt {
                         m.hunter = true;
-                        return scripted_logits(v, s, out);
+                        return scripted_logits_guided(v, s, Some(hint), out);
                     }
                     m.mode = Mode::Flee {
                         left: k.flee_ms,
@@ -247,7 +257,8 @@ impl ScriptedBrain {
                 } else if volume > 0.05 {
                     wrapf(sector as f64 * 45.0, -180.0, 180.0)
                 } else {
-                    0.0
+                    // The search waypoint; gentle so wall steering still works.
+                    hint.clamp(-30.0, 30.0)
                 };
                 look[0] = if cue.abs() > 10.0 {
                     cue

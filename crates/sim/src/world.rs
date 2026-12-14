@@ -745,8 +745,15 @@ impl World {
                 let victim = &mut self.pawns[actor as usize];
                 if !victim.dead {
                     let dmg = t.damage * if head { t.headshot_mult } else { 1.0 };
-                    let killed =
-                        damage(victim, dmg, Some(id), Some(from), tick, &t, &mut self.events);
+                    let killed = damage(
+                        victim,
+                        dmg,
+                        Some(id),
+                        Some(from),
+                        tick,
+                        &t,
+                        &mut self.events,
+                    );
                     self.events.push(Event {
                         actor: id,
                         kind: EventKind::Hit {
@@ -851,7 +858,8 @@ impl World {
             }
             let oc = ob.center - from;
             let tca = oc.dot(dir);
-            if tca + ob.radius < 0.0 || oc.dot(oc) - tca * tca > ob.radius * ob.radius + CULL_MARGIN {
+            if tca + ob.radius < 0.0 || oc.dot(oc) - tca * tca > ob.radius * ob.radius + CULL_MARGIN
+            {
                 continue;
             }
             let b = &self.level.boxes[ob.index];
@@ -1151,7 +1159,14 @@ fn hash_pawn(h: &mut StateHasher, p: &Pawn) {
             h.v(tr.waypoint);
             h.v(tr.end);
             h.v(tr.dir);
-            for v in [tr.apex_y, tr.height, tr.elapsed, tr.duration, tr.capsule_height, tr.exit_speed] {
+            for v in [
+                tr.apex_y,
+                tr.height,
+                tr.elapsed,
+                tr.duration,
+                tr.capsule_height,
+                tr.exit_speed,
+            ] {
                 h.f(v);
             }
         }

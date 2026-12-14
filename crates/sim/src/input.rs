@@ -136,8 +136,10 @@ mod tests {
         let r = InputState::from_array(&s.to_array());
         assert_eq!(r.buttons_bits(), s.buttons_bits());
         let z = InputState::from_array(&[-0.0; 10]).with_assist(-0.0, -0.0);
-        assert!([z.move_x, z.move_y, z.look_x, z.look_y, z.assist_x, z.assist_y]
-            .iter()
-            .all(|v| v.to_bits() == 0));
+        assert!(
+            [z.move_x, z.move_y, z.look_x, z.look_y, z.assist_x, z.assist_y]
+                .iter()
+                .all(|v| v.to_bits() == 0)
+        );
     }
 }

@@ -197,7 +197,11 @@ pub fn build_state(
     raw[21] = w.mag as f64;
     raw[22] = w.reserve as f64;
     raw[23] = w.reserve as f64;
-    raw[24] = if w.reloading { w.reload_t.max(0.0) } else { 0.0 };
+    raw[24] = if w.reloading {
+        w.reload_t.max(0.0)
+    } else {
+        0.0
+    };
     raw[25] = w.cooldown.max(0.0);
     raw[26] = w.ads_amount;
     raw[27] = w.bloom;

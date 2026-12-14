@@ -23,6 +23,7 @@ mod preset;
 pub mod senses;
 pub use preset::{ScriptedKnobs, ScriptedPreset};
 mod runtime;
+mod search;
 
 pub use runtime::{step_world, Bot, BotConfig, PolicySource};
 

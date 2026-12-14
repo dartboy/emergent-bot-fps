@@ -18,8 +18,8 @@
 
 use crate::body::floor_max_angle;
 use crate::level::{flags, object_class};
-use crate::pickup::PickupKind;
 use crate::math::{cos, deg_to_rad, lerp, tan, Vec3};
+use crate::pickup::PickupKind;
 use crate::world::{RayTarget, World};
 
 pub const SENSOR_SIZE: usize = 96;
@@ -267,13 +267,16 @@ impl VisionSensor {
                             f |= flags::MOVING;
                         }
                         // Rigid translation; hitboxes are symmetric about yaw.
-                        (prev_pose(id, pw.position()).map(|pp| p - (pw.position() - pp)), f)
+                        (
+                            prev_pose(id, pw.position()).map(|pp| p - (pw.position() - pp)),
+                            f,
+                        )
                     }
                 };
                 let flow = match (&self.prev, prev_point) {
-                    (Some((pc, _)), Some(pp)) => pc.project(pp).map(|(px, py)| {
-                        ((i as f64 + 0.5) - px, (j as f64 + 0.5) - py)
-                    }),
+                    (Some((pc, _)), Some(pp)) => pc
+                        .project(pp)
+                        .map(|(px, py)| ((i as f64 + 0.5) - px, (j as f64 + 0.5) - py)),
                     _ => None,
                 };
                 let (fx, fy) = flow.unwrap_or((0.0, 0.0));
@@ -395,7 +398,11 @@ mod tests {
         w
     }
 
-    const OPEN: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 1000.0 };
+    const OPEN: Vec3 = Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 1000.0,
+    };
 
     fn px(s: &VisionSensor, plane: usize, i: usize, j: usize) -> [u8; 4] {
         let o = plane * PLANE_BYTES + (j * SENSOR_SIZE + i) * 4;
@@ -421,8 +428,14 @@ mod tests {
         let (hx, hy, hv) = head.expect("head spot");
         assert!(bv >= 150 && hv >= 150, "spots peak near 1: {bv} {hv}");
         assert!((bx as i32 - 48).abs() <= 1, "body spot centred: {bx}");
-        assert!(hy < by && (hx as i32 - bx as i32).abs() <= 1, "head above body");
-        assert!(body_n > 9 && head_n > 9, "spots wider than the minimum up close");
+        assert!(
+            hy < by && (hx as i32 - bx as i32).abs() <= 1,
+            "head above body"
+        );
+        assert!(
+            body_n > 9 && head_n > 9,
+            "spots wider than the minimum up close"
+        );
         // The reserved bytes stay zero.
         assert!(plane(&s, 2).chunks(4).all(|c| c[2] == 0 && c[3] == 0));
     }
@@ -434,7 +447,10 @@ mod tests {
         s.observe(&w, 0);
         let (n, best) = spot_stats(&s, 0);
         if let Some((_, _, v)) = best {
-            assert!(v >= 128 && (9..=16).contains(&n), "min spot: {n} px, peak {v}");
+            assert!(
+                v >= 128 && (9..=16).contains(&n),
+                "min spot: {n} px, peak {v}"
+            );
         } else {
             panic!("no spot for a distant, visible opponent");
         }
