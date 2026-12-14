@@ -62,7 +62,7 @@ uv run fps-extract ../recordings data/human
 uv run fps-bc --data data/human --out runs/bc-human
 ```
 
-Extraction verifies human replays and drops invalid or inactive spans.
+Extraction verifies human replays and drops invalid or inactive spans. Vision is stored as zstd-compressed 64-row chunks (`<id>-vision.zst` plus `<id>-vision-index.npy`, `vision_codec` in the manifest), about 0.32 GB per hour of play instead of 8 GB; loading streams chunks and never reads a whole shard.
 Keep whole matches together when splitting validation data. BC trains
 the policy with 16 burn-in decisions and 64 decisions of truncated BPTT
 per chunk. Half the training chunks are mirrored on average. Look labels
@@ -95,7 +95,7 @@ entries accept weight, temperature, jitter and a flat `knobs` table.
 Episode zero uses configured actors. Each later match uses a queued draw.
 Increase worlds toward 96 only if memory and measured throughput allow.
 
-`--init` starts fresh optimizer state. Keep the file used for `--anchor`
+`--init` starts fresh optimizer state and a critic warm-up: for `ppo.critic_warmup_iters` iterations (default 5) only the value head trains, the policy and trunk stay frozen, the fades don't advance, and the iteration line shows `[critic warm-up]`. Keep the file used for `--anchor`
 unchanged at its original path for hash verification. Global world steps
 drive both fades, with zero duration meaning permanent. Promotion inherits
 optimizer, counters, RNG and anchor. Keep the same shaping and anchor
@@ -108,7 +108,7 @@ episode duration, learner Elo, weights and aggregate and per-world
 simulation rates including updates. League runs store local snapshots
 and `league/elo.json`. The default is a 50% chance of a frozen opponent
 when available, with at most four distinct active or queued snapshots.
-Run `uv run python -m configs.check_league` for the fake environment checks.
+Run `uv run python -m tests.check_league` for the fake environment checks.
 
 ## Watching
 

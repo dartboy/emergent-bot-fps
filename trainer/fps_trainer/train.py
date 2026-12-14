@@ -277,7 +277,8 @@ class Trainer:
                 self.league.infer(out, self.logits_np, self.frozen_h)
             seen = out.vision[rows, 6].any(axis=(1, 2))
             self.visible[rows] += seen * cadence
-            self.env_steps += self.env.worlds
+            if not self.warming_up():
+                self.env_steps += self.env.worlds
             out = self.env.step(self.logits_np)
             if not (out.acted[rows] == 1).all():
                 raise RuntimeError("the environment refused some logits")
@@ -397,8 +398,13 @@ class Trainer:
         logits, value = self.net.heads(hv)
         return logits, value, k, slot
 
+    def warming_up(self) -> bool:
+        """Critic warm-up: an --init run's first `ppo.critic_warmup_iters` iterations."""
+        return self.init_ref is not None and self.iteration < self.cfg["ppo"]["critic_warmup_iters"]
+
     def update(self) -> dict[str, float]:
         b, p = self.buf, self.cfg["ppo"]
+        warm = self.warming_up()
         valid = b.valid
         adv_all = b.adv[valid]
         if not adv_all.numel():
@@ -428,13 +434,21 @@ class Trainer:
                 v_loss = 0.5 * v_loss.mean()
                 entropy = ent.mean()
                 loss = pg + p["value_coef"] * v_loss - p["entropy_coef"] * entropy
-                if self.beta:
+                if warm:
+                    loss = p["value_coef"] * v_loss
+                elif self.beta:
                     kl = policy_kl(logits, b.anchor[k, slot], self.temperature).mean()
                     loss = loss + self.beta * kl
                     stats["anchor_kl"].append(kl.item())
                 self.opt.zero_grad(set_to_none=True)
                 loss.backward()
-                grad_norm = nn.utils.clip_grad_norm_(self.net.parameters(), p["max_grad_norm"])
+                if warm:
+                    # Value head only: the policy and the shared trunk stay put.
+                    for name, param in self.net.named_parameters():
+                        if not name.startswith("v."):
+                            param.grad = None
+                grad_norm = nn.utils.clip_grad_norm_(
+                    [q for q in self.net.parameters() if q.grad is not None], p["max_grad_norm"])
                 self.opt.step()
                 with torch.no_grad():
                     approx_kl = ((ratio - 1) - log_ratio).mean()
@@ -444,13 +458,14 @@ class Trainer:
                     stats["approx_kl"].append(approx_kl.item())
                     stats["clip_frac"].append(((ratio - 1).abs() > p["clip"]).float().mean().item())
                     stats["grad_norm"].append(float(grad_norm))
-                if p["target_kl"] and approx_kl.item() > p["target_kl"]:
+                if not warm and p["target_kl"] and approx_kl.item() > p["target_kl"]:
                     stop = True
                     break
             if stop:
                 break
         out = {key: float(np.mean(v)) for key, v in stats.items()}
         out["epochs"] = epoch + 1
+        out["critic_warmup"] = float(warm)
         with torch.no_grad():
             y, v = b.ret[valid], b.value[valid]
             var = y.var(unbiased=False)
@@ -620,6 +635,8 @@ class Trainer:
             f"(roll {t_roll:4.1f}s upd {t_upd:4.1f}s)  pi {stats['policy_loss']:+.3f} v {stats['value_loss']:.3f} "
             f"ent {stats['entropy']:6.2f} kl {stats['approx_kl']:.4f} clip {stats['clip_frac']:.2f} ev {stats['explained_var']:+.2f}"
         )
+        if stats.get("critic_warmup"):
+            line += "  [critic warm-up]"
         if eps:
             e = row["episode"]
             line += f" | {len(eps)} eps: R {e['reward']:+.2f} K {e['kills']:.2f} D {e['deaths']:.2f} acc {e['accuracy']:.2f}"

@@ -61,6 +61,10 @@ DEFAULTS: dict[str, Any] = {
         "max_grad_norm": 0.5,
         # Stop an update's epochs early once approx KL passes this (0 = never).
         "target_kl": 0.05,
+        # With --init: train only the value head for this many iterations
+        # (policy and trunk frozen; fades don't advance) so the critic of a
+        # BC-initialised policy catches up before PPO moves the policy.
+        "critic_warmup_iters": 5,
     },
     "record": {
         # Save one sample episode every N iterations (0 = off) ...
@@ -153,5 +157,7 @@ def validate(cfg: dict[str, Any]) -> None:
         if not 0 < o.get("weight", 1.0) < math.inf:
             raise ValueError("opponent weights must be > 0")
     p = cfg["ppo"]
+    if type(p["critic_warmup_iters"]) is not int or p["critic_warmup_iters"] < 0:
+        raise ValueError("ppo.critic_warmup_iters must be a nonnegative integer")
     if p["rollout_steps"] < 1 or p["epochs"] < 1 or p["minibatches"] < 1:
         raise ValueError("rollout_steps, epochs and minibatches must be >= 1")

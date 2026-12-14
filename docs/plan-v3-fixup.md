@@ -94,6 +94,8 @@ Each step ends with a commit on `v3/base`. Sim-affecting fixes (steps 2–4) all
 4. **Move `configs/check_league.py`** into the trainer's tests and update any references.
 5. **`--promote` counters.** Keep the pool run's iteration and env-step counters on promote (continuous fades). Write this down in DECISIONS.
 
+**Done 2026-12-14:** (1) `ppo.critic_warmup_iters` (default 5, only with `--init`). The value loss trains the value head alone; other gradients are dropped, there is no KL early stop, and `env_steps` (the fade clock) doesn't advance. Metrics carry `critic_warmup`. A smoke run from a BC smoke checkpoint showed KL 0 for five iterations, env steps held at 0, then normal PPO. (2) Packaging: hatchling build, `package = true`; `fps-extract --help` and `fps-bc --help` work. (3) Shards: benchmarked on a real 78 s human recording (rehashed to sim-0.6.0 in a scratch copy). Raw is 7.96 GB per hour; zlib-6 gives 0.46, zstd-3 0.41 and zstd-9 0.32 GB per hour (25×), with decoding at about 2 GB/s. Chunk size barely changes the ratio (32 rows 0.327, 256 rows 0.316 GB per hour), so chunks are 64 rows (3 ms to decode). `fps-extract` compresses after the Rust pass, verifies a round trip and deletes the raw shard. `ChunkedVision` streams with small LRU caches. BC smoke trains on it. `replay rehash` now accepts an empty `bots` list. (4) `configs/check_league.py` moved to `tests/check_league.py` (`uv run python -m tests.check_league`). (5) `--promote` already loads the parent checkpoint's iteration and env-step counters, so the fades are continuous; no change.
+
 ### Step 8: Docs
 
 - Fold `docs/decisions-v3-*.md` into `DECISIONS.md`, along with the decisions above, the survey table, the Spawn-stream equivalence result and the reset cost.

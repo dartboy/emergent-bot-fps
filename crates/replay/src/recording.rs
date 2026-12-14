@@ -96,7 +96,7 @@ pub(crate) fn step(w: &mut World, cmd: &[f32], assist: &[f32; 2]) -> String {
 pub fn rehash(path: &str, out: &str) -> Result<usize, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let mut v: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
-    if v.get("bots").is_some_and(|b| !b.is_null()) {
+    if v["bots"].as_array().is_some_and(|b| !b.is_empty()) {
         return Err(format!(
             "{path}: bot recordings must be regenerated, not rehashed"
         ));

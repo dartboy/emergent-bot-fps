@@ -19,6 +19,7 @@ dependencies = [
   "onnx>=1.19",
   "onnxscript>=0.5",
   "onnxruntime>=1.23",
+  "zstandard>=0.23",
 ]
 
 [project.scripts]
@@ -26,7 +27,15 @@ fps-extract = "fps_trainer.dataset:extract"
 fps-bc = "fps_trainer.bc:main"
 
 [tool.uv]
-package = false
+# Installed (editable) so the scripts above exist in the venv.
+package = true
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["fps_trainer"]
 
 [tool.uv.sources]
 arena-env = { path = "../crates/arena-env" }
