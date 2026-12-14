@@ -28,6 +28,8 @@ Each step ends with a commit on `v3/base`. Sim-affecting fixes (steps 2–4) all
 - Run `cargo test --workspace --release --no-fail-fast` once. Expect only the two known failures: the replay fixtures (gen_v2) and the bot encounter test. Anything else is new and gets fixed before moving on.
 - `uv sync` in `trainer/` so D's Python bindings are built into the venv (report, issue 10).
 
+**Done 2026-12-13:** merges `f52e33e`…`825c26e`, tree identical to `v3/trial-merge`. Workspace tests: only the two expected failures. Client build passes. `uv sync` needs `--system-certs` on this machine (PyPI TLS fails otherwise). `configs.check_league` and `crates/arena-env/tests/smoke.py` pass against the rebuilt bindings.
+
 ### Step 2: Spawn and respawn (issues 2, 3, 4) in `crates/sim`
 
 1. **`StreamKind::Spawn` (issue 3).** Add the variant to `rng.rs`. Switch `World::spawn_index` to `Rng::stream(seed, StreamKind::Spawn, 0)`. Before deleting A's hand-rolled SplitMix stream, write a throwaway check comparing the two over a few thousand draws and note in DECISIONS whether they matched. Draws may differ, since fixtures are regenerated anyway.
@@ -97,7 +99,7 @@ Each step ends with a commit on `v3/base`. Sim-affecting fixes (steps 2–4) all
 
 ## Still open
 
-These don't block starting, but should be settled during the work:
+The user agreed to the proposals on 2026-12-13: warm-up iterations don't advance the fades (1), and Elo calibration waits for Phase 3 (4). Items 2 and 3 get settled with data during steps 3 and 9.
 
 1. **Warm-up and fade counters.** Step 7.1 proposes that warm-up iterations don't count toward shaping/anchor fades. Confirm or override.
 2. **Survey threshold.** "About 21/24 maps" is based on the gen_v2 baseline. If the training profile is naturally sparser (bigger maps), is a lower bar acceptable there, or does it set the match length on its own?
