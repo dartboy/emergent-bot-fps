@@ -88,6 +88,34 @@ pub(crate) fn step(w: &mut World, cmd: &[f32], assist: &[f32; 2]) -> String {
     format!("{:016x}", w.state_hash())
 }
 
+/// Re-run an old recording's commands in this sim and write it with this
+/// version's hashes (`replay rehash`). The inputs are kept as recorded
+/// (frame timing, look preview, assist); only the hashes and version change.
+/// Recordings driven by bots (`bots`) can't be rehashed: their commands
+/// depend on the bots, so regenerate those with `gen-fixture --bots`.
+pub fn rehash(path: &str, out: &str) -> Result<usize, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut v: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    if v.get("bots").is_some_and(|b| !b.is_null()) {
+        return Err(format!(
+            "{path}: bot recordings must be regenerated, not rehashed"
+        ));
+    }
+    let old = v["sim_version"].clone();
+    v["sim_version"] = Value::from(sim::SIM_VERSION);
+    let r = parse(&v, path)?;
+    let mut w = world_for(r.seed, &r.tuning, r.map, r.opponent);
+    let mut hashes = Vec::with_capacity(r.commands.len());
+    for (cmd, assist) in r.commands.iter().zip(&r.assist) {
+        hashes.push(Value::from(step(&mut w, cmd, assist)));
+    }
+    v["hashes"] = Value::Array(hashes);
+    v["rehashed_from"] = old;
+    let n = r.commands.len();
+    std::fs::write(out, serde_json::to_string(&v).unwrap()).map_err(|e| format!("{out}: {e}"))?;
+    Ok(n)
+}
+
 pub fn load(path: &str) -> Result<Recording, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
@@ -734,12 +762,8 @@ mod tests {
         let browser = format!("{dir}browser_session_v1.json");
         let file: Value =
             serde_json::from_str(&std::fs::read_to_string(&browser).unwrap()).unwrap();
-        if file["sim_version"] == "sim-0.4.0" {
-            let reason = verify(&browser).unwrap_err();
-            assert!(reason.contains("sim-0.4.0") && reason.contains(sim::SIM_VERSION));
-        } else {
-            assert_eq!(verify(&browser), Ok(237));
-        }
+        assert_eq!(file["sim_version"], sim::SIM_VERSION);
+        assert_eq!(verify(&browser), Ok(237));
         // Generated maps, one per symmetry.
         assert_eq!(verify(&format!("{dir}gen_rotate_v1.json")), Ok(1800));
         assert_eq!(verify(&format!("{dir}gen_mirror_v1.json")), Ok(1800));

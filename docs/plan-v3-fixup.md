@@ -84,6 +84,8 @@ Each step ends with a commit on `v3/base`. Sim-affecting fixes (steps 2–4) all
 - Client: reject recordings with a mismatched `sim_version` in the viewer and the replay path, with a message that names both versions. `parity.mjs` adds a case asserting that an old-version recording is rejected.
 - `cargo test --workspace --release` and `node tests/parity.mjs` must both be fully green from here on.
 
+**Done 2026-12-14:** `SIM_VERSION = sim-0.6.0` (history line added). Fixtures regenerated with `replay gen-fixture` (same seeds and lengths). `gen_rotate_v1` moved to map seed 2, because under gen_v3 seed 1 is mirror_z and seed 2 is rotate180. `browser_session_v1` keeps its browser-recorded inputs and is rehashed with the new `replay rehash` command (`rehashed_from: sim-0.4.0`); a bot recording can't be rehashed and must be regenerated. F's `sim-0.4.0` branch is gone. The client viewer (`parseEpisode`) already refused other versions, naming both, and it is the client's only replay path. `parity.mjs` now refuses mismatched fixtures and checks a synthetic `sim-0.5.0` case. `cargo test --workspace --release`, `npm run parity`, `tests/client-v3.mjs` and `tsc` are all green.
+
 ### Step 7: Trainer (issues 5, 6, 10, D6, D8)
 
 1. **Critic warm-up.** New config key `critic_warmup_iters` (default 5, used only with `--init`). During warm-up the policy and the GRU trunk are frozen, and only the value loss is applied. Proposed: warm-up iterations don't advance the shaping and anchor fade counters, so the fade schedule starts when the policy starts learning. Log the value loss / explained variance so the warm-up length can be checked.

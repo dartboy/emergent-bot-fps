@@ -6,6 +6,9 @@
 //!       Print tuning defaults, ranges and steps as JSON.
 //!   replay verify FILE...
 //!       Rerun browser recordings (fps-recording-v1) and check every tick's hash.
+//!   replay rehash FILE --out FILE
+//!       Re-run an older recording's commands in this sim and write it with
+//!       this version's hashes (inputs unchanged; not for bot recordings).
 //!   replay extract FILE... --out DIR [--workers N] [--label-shift T] [--idle-seconds S]
 //!       Verify human recordings and stream observation and action arrays.
 //!   replay gen-fixture [--out FILE] [--ticks N] [--seed S] [--map-seed M [--side A|B]]
@@ -72,6 +75,20 @@ fn main() {
             }
             std::process::exit(if ok { 0 } else { 1 });
         }
+        "rehash" => {
+            let file = rest
+                .iter()
+                .find(|a| !a.starts_with("--"))
+                .expect("rehash FILE --out FILE");
+            let out = opt("--out").expect("--out FILE");
+            match recording::rehash(file, &out) {
+                Ok(n) => println!("wrote {out}: {n} ticks rehashed for {}", sim::SIM_VERSION),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         "gen-fixture" if args.iter().any(|a| a == "--bots") => {
             let out = opt("--out").unwrap_or_else(|| "fixtures/parity/bots_v1.json".into());
             let ticks = opt("--ticks").and_then(|s| s.parse().ok()).unwrap_or(3600);
@@ -136,7 +153,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: replay [bench|tuning|verify|extract|gen-fixture|mapgen] ...");
+            eprintln!("usage: replay [bench|tuning|verify|rehash|extract|gen-fixture|mapgen] ...");
             std::process::exit(2);
         }
     }

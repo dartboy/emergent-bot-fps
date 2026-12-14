@@ -43,4 +43,7 @@ pub use mapgen::{MapProfile, PairMode, MAPGEN_VERSION};
 /// 0.5.0: sound events (gunshots, footsteps) and the damage origin on
 /// `Damaged`, for bot hearing and damage direction. State and hashes are
 /// unchanged from 0.4.0.
-pub const SIM_VERSION: &str = "sim-0.5.0";
+/// 0.6.0: generator `gen_v3` (profiles, spawn candidates and pairs),
+/// `Spawn` stream, hidden-first respawn, scripted presets with knobs and
+/// jitter ranges, scripted search memory, Tag round reset keeps senses.
+pub const SIM_VERSION: &str = "sim-0.6.0";

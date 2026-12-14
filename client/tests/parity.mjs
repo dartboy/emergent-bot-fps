@@ -26,9 +26,31 @@ function fnv1a32(bytes) {
   return (h >>> 0).toString(16).padStart(8, "0");
 }
 
+const simVersion = JSON.parse(Sim.layout()).sim_version;
+/** Recordings from another sim version would not replay the same match: refuse them by name. */
+function versionError(rec) {
+  return rec.sim_version === simVersion ? null : `recorded with ${rec.sim_version}, wasm runs ${simVersion}`;
+}
+
 let failed = 0;
+// An older recording must be refused, naming both versions.
+{
+  const err = versionError({ sim_version: "sim-0.5.0" });
+  if (!err || !err.includes("sim-0.5.0") || !err.includes(simVersion)) {
+    failed++;
+    console.log(`FAIL version check: an old-version recording was not refused (${err})`);
+  } else {
+    console.log(`ok   version check: old recordings refused (${err})`);
+  }
+}
 for (const file of files) {
   const rec = JSON.parse(readFileSync(file, "utf8"));
+  const versionBad = versionError(rec);
+  if (versionBad) {
+    failed++;
+    console.log(`FAIL ${path.relative(root, file)}: ${versionBad}`);
+    continue;
+  }
   // Recordings without a map are on the arena.
   const map = JSON.stringify(rec.map ?? { kind: "arena" });
   // Bot recordings drive the opponent slot externally and record every actor.
