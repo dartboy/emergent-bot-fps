@@ -63,7 +63,10 @@ for (const file of files) {
   // Recordings made with bots: re-run them in WASM; their stepped commands
   // must equal the recorded ones (native-vs-WASM parity of the bot code).
   const bots = Array.isArray(rec.bots) ? rec.bots.filter((b) => typeof b === "object") : [];
-  for (const b of bots) sim.bot_add(b.actor, b.policy, b.temperature ?? 0, b.reaction_ticks ?? 0);
+  for (const b of bots) {
+    sim.bot_add(b.actor, b.policy, b.temperature ?? 0, b.reaction_ticks ?? 0);
+    if (b.knobs) sim.bot_set_knobs(b.actor, JSON.stringify(b.knobs));
+  }
   let botBad = null;
   const n = sim.actor_count();
   const cmd = new Float32Array(n * 10);

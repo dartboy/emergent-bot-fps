@@ -15,9 +15,12 @@ import { Renderer } from "./renderer";
 import { onSettingsChanged, setSetting, settings } from "./settings";
 import { ARENA_MAP, EV, FLAG, MapSpec, P, PK, SimHost, TRAVERSAL_MOVE_STATES } from "./sim";
 import { EpisodeViewer, parseEpisode } from "./viewer";
-import { Manifest, ModelPolicy, checkManifest, describeModel, loadSavedModel, manifestNotes, readModelFiles, saveModel } from "./model";
+import { Manifest, ModelPolicy, checkManifest, describeModel, loadSavedModel, selectModel, manifestNotes, readModelFiles, saveModel } from "./model";
 import { Viewmodel } from "./viewmodel";
+import { Capture, End, openCache } from "./recordings";
+import { result } from "./match";
 
+declare const __CLIENT_BUILD__: string;
 const DT = 1 / 60;
 /** At most this many ticks per frame; the rest of the backlog is dropped. */
 const MAX_CATCHUP = 5;
@@ -29,27 +32,6 @@ const MOVE_STATES = [
   "idle", "walk", "sprint", "crouch", "air", "slide", "dead", "crouch_sprint", "vault", "mantle", "climb",
 ];
 
-interface Recording {
-  format: "fps-recording-v1";
-  sim_version: string;
-  level_id: string;
-  /** The map the world was built on (absent in older recordings = arena). */
-  map: MapSpec;
-  seed: number;
-  actors: number;
-  tuning: Record<string, number>;
-  /** Opponent-slot controller; "external" when a bot drives it (absent = scripted strafe). */
-  opponent?: string;
-  /** Bots in the world (fixed while recording): commands already include their output, and
-   *  `replay verify` / `parity.mjs` re-run them to check the bot code itself. */
-  bots?: { actor: number; policy: string; temperature: number; reaction_ticks: number; knobs?: Record<string, number> | null }[];
-  /** Per tick: ten command floats for the player, or ten per actor when a bot plays; two assist floats. */
-  commands: number[][];
-  assist: number[][];
-  /** State hash after each tick. */
-  hashes: string[];
-}
-
 async function main() {
   const canvas = document.getElementById("view") as HTMLCanvasElement;
   let renderer: Renderer;
@@ -59,7 +41,7 @@ async function main() {
     fatal(String(e));
     return;
   }
-  const seed = 1n;
+  let seed = randomSeed() >> 11n;
   const host = await SimHost.create(seed);
   const stride = host.stride;
   let tun: Record<string, number> = JSON.parse(host.sim.tuning_json());
@@ -81,7 +63,16 @@ async function main() {
   let droppedTicks = 0;
   let fpsAvg = 60;
   let showDebug = settings.show_debug;
-  let recording: Recording | null = null;
+  let recording: Capture | null = null;
+  const manual = () => recording?.header.meta.auto === false;
+  const score = [0, 0];
+  let deaths = 0;
+  let ended = "";
+  let selection = 0;
+  const scoreboard = document.createElement("div");
+  scoreboard.id = "scoreboard";
+  document.getElementById("hud")!.append(scoreboard);
+  void openCache().catch(console.warn);
   let lockWorked = false;
   /** Whether the current pointer capture asked for raw (unaccelerated) counts. */
   let rawMouseActive = false;
@@ -108,6 +99,7 @@ async function main() {
   let viewer: EpisodeViewer | null = null;
   /** The map to return to when the viewer closes. */
   let mapBeforeViewer: MapSpec = ARENA_MAP;
+  let tuningBeforeViewer = "";
   /** The actor the camera, HUD and viewmodel belong to. */
   const pov = () => (viewer ? viewer.actor : PLAYER);
   /** The loaded ONNX model (Settings → Opponent → Load model…), if any. */
@@ -117,7 +109,7 @@ async function main() {
   let worldGen = 0;
   const modelStats = { runs: 0, ms: 0, dropped: 0 };
   /** The bot policy source for the opponent setting ("model" needs a loaded model). */
-  const botPolicy = () => (settings.opponent === "model" ? (model ? "external" : "scripted") : settings.opponent);
+  const botPolicy = () => (settings.opponent === "model" ? (model ? "external" : "scripted:classic") : settings.opponent);
   /** Rendering from an actor's own eyes (always, outside the viewer). */
   const eyesView = () => !viewer || viewer.camera === "eyes";
 
@@ -130,11 +122,24 @@ async function main() {
   const pf = (actor: number, field: number) => pawns[actor * stride + field];
 
   // ---- live adjust (settings + dev tuning, stepped in game)
+  let tuningRestart = false;
   const setTuning = (n: string, v: number) => {
     // The viewer replays the file's tuning; changing it would change the match.
     if (viewer) {
       hud.showToast("Episode viewer: tuning is locked");
       return tun[n] ?? NaN;
+    }
+    if (manual()) {
+      hud.showToast("Stop manual recording first");
+      return tun[n];
+    }
+    if (recording && !tuningRestart && tun[n] !== v) {
+      finish("change");
+      tuningRestart = true;
+      queueMicrotask(() => {
+        tuningRestart = false;
+        if (!viewer && !recording) startRound(mapSpec);
+      });
     }
     const r = host.sim.set_tuning(n, v);
     refreshTuning();
@@ -143,7 +148,7 @@ async function main() {
   const tuningAccess = {
     get: (n: string) => tun[n] ?? NaN,
     set: setTuning,
-    locked: () => (recording ? "Recording: dev tuning is locked" : viewer ? "Episode viewer: tuning is locked" : null),
+    locked: () => (manual() ? "Recording: dev tuning is locked" : viewer ? "Episode viewer: tuning is locked" : null),
   };
   const live = new LiveAdjust(buildTargets(host.tuningMeta, tuningAccess), tuningAccess, (t) => hud.showToast(t));
   input.onLiveAdjust = (slot, dir, big) => live.step(slot, dir, big);
@@ -162,13 +167,23 @@ async function main() {
       setTuning,
       tuningJson: () => host.sim.tuning_json(),
       respawnDummies: () => {
-        if (viewerBusy()) return;
+        if (debugLocked()) return;
         host.sim.respawn_dead();
         refreshPawns();
         hud.showToast("Respawned");
       },
       toggleRecord: () => toggleRecord(),
-      isRecording: () => recording !== null,
+      isRecording: manual,
+      session: () => recording?.header.meta.session_id,
+      ended: () => viewer ? "" : ended,
+      restart: () => startRound(mapSpec),
+      quit: () => {
+        if (mapLocked()) return;
+        finish("quit");
+        ended = "Match ended · " + score.join(" – ");
+        menus.show("paused");
+      },
+      chooseModel: id => chooseModel(id),
       selfDamage: () => selfDamage(),
       toggleDebug: () => {
         showDebug = !showDebug;
@@ -179,7 +194,7 @@ async function main() {
         hud.showToast(`Snapshot saved at tick ${host.sim.tick()}`);
       },
       restoreSnapshot: () => {
-        if (viewerBusy()) return;
+        if (debugLocked()) return;
         if (host.sim.restore_snapshot()) {
           refreshPawns();
           fx.clear();
@@ -192,7 +207,7 @@ async function main() {
       toast: (t) => hud.showToast(t),
       newMap: () => {
         if (mapLocked()) return hud.showToast(mapLocked()!);
-        applyMap({ mode: "procedural", seed: randomSeed().toString(), side: settings.map_side as MapChoice["side"] });
+        applyMap({ mode: "procedural", seed: randomSeed().toString(), profile: settings.map_profile, side: settings.map_side as MapChoice["side"] });
         resume();
       },
       applyMap: (c) => {
@@ -206,15 +221,14 @@ async function main() {
       mapLocked: () => mapLocked(),
       applyOpponent: () => {
         if (mapLocked()) return hud.showToast(mapLocked()!);
+        selection++;
         if (mapSpec.kind !== "generated") return hud.showToast("Bots play on procedural maps", 2.5);
-        applyOpponent();
+        startRound(mapSpec);
         if (settings.opponent === "model" && !model) hud.showToast("No model loaded: the scripted bot plays. Load one with Load model…", 3.5);
         else hud.showToast(describeOpponent(), 2.5);
       },
       configureBot: () => {
-        // Locked while recording: the recording names the bot's settings so a replay can re-run it.
-        if (recording) return;
-        if (botActive) host.sim.bot_configure(OPPONENT, settings.bot_temperature, reactionTicks());
+        if (!mapLocked() && botActive) startRound(mapSpec);
       },
       currentOpponent: () => describeOpponent(),
       loadModel: () => modelPicker.click(),
@@ -230,15 +244,6 @@ async function main() {
   });
 
   // ---- rounds and maps
-  /** Switch the running bot's policy, or start a round when a bot has to be added or removed. */
-  function applyOpponent() {
-    const wantBot = settings.opponent !== "dummy";
-    if (wantBot && botActive) {
-      host.sim.bot_set_policy(OPPONENT, botPolicy());
-      model?.reset();
-    } else startRound(mapSpec);
-  }
-
   function describeOpponent() {
     if (botActive) {
       const b = JSON.parse(host.sim.bot_info(OPPONENT));
@@ -251,19 +256,25 @@ async function main() {
 
   function mapLocked() {
     if (viewer) return "Episode viewer: exit it to change the map";
-    return recording ? "Recording: map changes are locked" : null;
+    return manual() ? "Recording: map changes are locked" : null;
   }
 
   /** Fresh world on `spec` (keeps the current tuning): respawns everyone and resets pickups. */
-  function startRound(spec: MapSpec) {
+  function startRound(spec: MapSpec, forceManual = false, tuning = host.sim.tuning_json()) {
+    finish(forceManual ? "manual" : "change");
+    seed = randomSeed() >> 11n;
+    ended = "";
+    score.fill(0);
+    deaths = 0;
     // On procedural maps a bot can take the opponent slot (an external controller).
     const wantBot = spec.kind === "generated" && settings.opponent !== "dummy";
-    host.reset(seed, host.sim.tuning_json(), spec, wantBot ? "external" : null);
+    host.reset(seed, tuning, spec, wantBot ? "external" : null);
     botActive = wantBot;
     if (wantBot) host.sim.bot_add(OPPONENT, botPolicy(), settings.bot_temperature, reactionTicks());
     model?.reset();
     mapSpec = spec;
     worldChanged();
+    if (forceManual || (botActive && settings.auto_record)) begin(!forceManual);
   }
 
   /** Refresh everything that depends on the world after it was replaced. */
@@ -290,7 +301,7 @@ async function main() {
     if (f) f.text().then((t) => openEpisode(t, f.name));
   });
   function pickEpisode() {
-    if (recording) return hud.showToast("Stop recording first");
+    if (manual()) return hud.showToast("Stop recording first");
     filePicker.click();
   }
   // Dropping a file anywhere on the page opens it too.
@@ -306,7 +317,7 @@ async function main() {
 
   /** Open an episode file in the viewer; returns an error message, or null when it plays. */
   function openEpisode(text: string, name: string): string | null {
-    if (recording) {
+    if (manual()) {
       hud.showToast("Stop recording first");
       return "recording";
     }
@@ -318,8 +329,12 @@ async function main() {
       hud.showToast(msg, 5);
       return msg;
     }
+    finish("change");
     if (viewer) viewer.destroy();
-    else mapBeforeViewer = mapSpec;
+    else {
+      mapBeforeViewer = mapSpec;
+      tuningBeforeViewer = host.sim.tuning_json();
+    }
     viewer = new EpisodeViewer(host, rec, name.replace(/\.json$/i, ""), {
       rebuilt: () => {
         botActive = false;
@@ -362,13 +377,14 @@ async function main() {
     if (!viewer) return;
     viewer.destroy();
     viewer = null;
-    startRound(mapBeforeViewer);
+    startRound(mapBeforeViewer, false, tuningBeforeViewer);
     pause();
   }
 
   /** Persist a Settings map choice, then start a round on it. */
   function applyMap(c: MapChoice) {
     const spec = resolveMap(c);
+    setSetting("map_profile", c.profile);
     setSetting("map_mode", c.mode);
     setSetting("map_side", c.side);
     if (spec.kind === "generated") setSetting("map_seed", spec.map_seed);
@@ -388,6 +404,7 @@ async function main() {
   }
 
   function resume() {
+    if (ended && !viewer) startRound(mapSpec);
     if (viewer) {
       // The viewer needs no pointer capture: the mouse drives its panel and camera.
       menus.show("playing");
@@ -445,7 +462,11 @@ async function main() {
     else input.releaseAll();
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) pause();
+    if (document.hidden) { pause(); flush("hidden", false); }
+  });
+  window.addEventListener("pagehide", e => {
+    if (e.persisted) flush("hidden", false);
+    else finish("quit");
   });
   canvas.addEventListener("click", () => {
     if (menus.mode === "playing" && input.device === "kbm" && !input.locked && !viewer) resume();
@@ -477,72 +498,87 @@ async function main() {
         break;
     }
   };
+  function debugLocked() {
+    if (manual()) hud.showToast("Stop manual recording before changing world state");
+    else if (recording) hud.showToast("Turn off Record matches vs bots before using debug actions");
+    return !!recording || viewerBusy();
+  }
   function selfDamage() {
-    if (viewerBusy()) return;
+    if (debugLocked()) return;
     host.sim.debug_damage(PLAYER, 25);
     refreshPawns();
     hud.damaged(25);
   }
 
-  function download(json: string) {
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-    a.download = `recording_${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    hud.showToast("Recording downloaded");
+  function flush(reason: End, final: boolean) {
+    if (!recording) return;
+    const current = recording;
+    current.flush(reason, final, settings.recording_mb, import.meta.env.DEV, msg => hud.showToast(msg, 6))
+      .then(() => {
+        if (current.failed && current === recording) {
+          recording = null;
+          hud.setRecording(false);
+        }
+      });
+  }
+
+  function finish(reason: End) {
+    flush(reason, true);
+    recording = null;
+    hud.setRecording(false);
   }
 
   function toggleRecord() {
     if (viewerBusy()) return;
-    if (recording) {
-      const json = JSON.stringify(recording);
-      const ticks = recording.commands.length;
-      recording = null;
-      if (import.meta.env.DEV) {
-        // Dev server writes it into recordings/ for `replay verify`.
-        fetch("/__recordings", { method: "POST", body: json })
-          .then((r) => r.json())
-          .then((r) => hud.showToast(`Recording saved: ${r.path} (${ticks} ticks)`, 3))
-          .catch(() => download(json));
-      } else download(json);
-    } else {
-      // Recordings start from a fresh world on the current map so the native
-      // replay tool can rerun them.
-      startRound(mapSpec);
-      recording = {
-        format: "fps-recording-v1",
-        sim_version: host.layout.sim_version,
-        level_id: levelInfo.level_id,
-        map: mapSpec,
-        ...(botActive ? botRecordingFields() : {}),
-        seed: Number(seed),
-        actors: host.actors,
-        tuning: JSON.parse(host.sim.tuning_json()),
-        commands: [],
-        assist: [],
-        hashes: [],
-      };
-      hud.showToast("Recording: world reset");
+    if (manual()) finish("manual");
+    else {
+      startRound(mapSpec, true);
+      hud.showToast("Manual recording · world reset");
     }
-    hud.setRecording(recording !== null);
+    menus.show(menus.mode);
+  }
+
+  function begin(auto: boolean) {
+    const bot = botActive ? JSON.parse(host.sim.bot_info(OPPONENT)) : null;
+    recording = new Capture({
+      format: "fps-recording-v1",
+      sim_version: host.layout.sim_version,
+      mapgen_version: host.layout.mapgen_version,
+      policy_contract: host.layout.policy_contract,
+      level_id: levelInfo.level_id,
+      map: mapSpec,
+      ...(bot ? botRecordingFields(bot) : {}),
+      seed: Number(seed),
+      actors: host.actors,
+      tuning: JSON.parse(host.sim.tuning_json()),
+      meta: {
+        session_id: randomSeed().toString(16) + "-" + seed.toString(16),
+        source: "human", auto, client_build: __CLIENT_BUILD__,
+        opponent: {
+          policy: bot?.policy ?? "dummy", knobs: bot?.knobs ?? {},
+          model_id: bot?.policy === "external" ? model!.manifest.model_id : null,
+        },
+        map_profile: mapSpec.kind === "generated" ? mapSpec.profile ?? "standard" : "standard",
+        input_device: input.device === "pad" ? "gamepad" : "mouse",
+        outcome: { kills: 0, deaths: 0, duration_s: 0, ended: "hidden" },
+      },
+    });
+    hud.setRecording(true);
   }
 
   /** Recording fields for the bot. A model bot is listed under `agents`, not `bots`:
    *  `replay verify` re-runs `bots`, and a model cannot run there (its commands are recorded). */
-  function botRecordingFields() {
-    const policy = botPolicy();
-    if (policy === "external") {
+  function botRecordingFields(bot: { policy: string; temperature: number; reaction_ticks: number; knobs: Record<string, number> | null }) {
+    if (bot.policy === "external") {
       return {
         opponent: "external",
         bots: [],
         agents: [
           { actor: PLAYER, policy: "player", temperature: 0 },
-          { actor: OPPONENT, policy: "external", temperature: settings.bot_temperature, reaction_ticks: reactionTicks(), model_id: model!.manifest.model_id },
+          { actor: OPPONENT, policy: "external", temperature: bot.temperature, reaction_ticks: bot.reaction_ticks, model_id: model!.manifest.model_id },
         ],
       };
     }
-    const bot = JSON.parse(host.sim.bot_info(OPPONENT));
     return {
       opponent: "external",
       bots: [{ actor: OPPONENT, policy: bot.policy, temperature: bot.temperature, reaction_ticks: bot.reaction_ticks, knobs: bot.knobs }],
@@ -590,18 +626,39 @@ async function main() {
     if (files.length) loadModelFiles(files);
   });
 
+  async function chooseModel(id: string, announce = true) {
+    const token = ++selection;
+    try {
+      const saved = id ? await selectModel(id) : await loadSavedModel("");
+      if (saved && token === selection && !await useModel(saved.manifest, saved.onnx, announce, token)) menus.show(menus.mode);
+    } catch (err) {
+      hud.showToast(String(err), 6);
+      menus.show(menus.mode);
+    }
+  }
+
   async function loadModelFiles(files: File[]) {
+    const token = ++selection;
     try {
       const { manifest, onnx } = await readModelFiles(files);
-      const ok = await useModel(manifest, onnx, true);
-      if (ok) await saveModel(manifest, onnx);
+      const ok = await useModel(manifest, onnx, true, token);
+      if (ok) {
+        try { await saveModel(manifest, onnx); }
+        catch (err) { hud.showToast("Model loaded for this session only. " + err, 5); }
+        menus.show(menus.mode);
+      }
     } catch (e) {
       hud.showToast(`Cannot load the model: ${(e as Error).message}`, 5);
     }
   }
 
   /** Check, load and switch to a model; returns whether it is now the model. */
-  async function useModel(manifest: Manifest, onnx: Uint8Array, announce: boolean): Promise<boolean> {
+  async function useModel(manifest: Manifest, onnx: Uint8Array, announce: boolean, token = ++selection): Promise<boolean> {
+    if (token !== selection) return false;
+    if (mapLocked()) {
+      hud.showToast(mapLocked()!);
+      return false;
+    }
     const bad = checkManifest(manifest, host.layout);
     if (bad.length) {
       hud.showToast(`Model ${manifest?.model_id ?? "?"} refused: ${bad.join("; ")}`, 6);
@@ -610,17 +667,22 @@ async function main() {
     if (announce) hud.showToast("Loading model…", 2);
     // A copy: the runtime's worker takes ownership of the buffer it is given (it is saved afterwards).
     const next = await ModelPolicy.create(manifest, onnx.slice());
+    if (mapLocked() || token !== selection) {
+      await next.release();
+      return false;
+    }
+    setSetting("model_id", manifest.model_id);
     const old = model;
     model = next;
     modelStats.runs = modelStats.dropped = modelStats.ms = 0;
     old?.release();
     if (announce) {
       setSetting("opponent", "model");
-      if (!mapLocked() && mapSpec.kind === "generated") applyOpponent();
+      if (!mapLocked() && mapSpec.kind === "generated") startRound(mapSpec);
       const notes = manifestNotes(manifest, host.layout);
       hud.showToast(`Model loaded: ${describeModel(manifest)}${notes.length ? ` (${notes.join("; ")})` : ""}`, 4);
-    } else if (botActive && settings.opponent === "model" && !recording) {
-      host.sim.bot_set_policy(OPPONENT, "external");
+    } else if (botActive && settings.opponent === "model") {
+      startRound(mapSpec);
     }
     menus.show(menus.mode);
     return true;
@@ -659,6 +721,11 @@ async function main() {
           if (actor === me && eyes) hud.damaged(ev[i + 2]);
           break;
         case EV.died:
+          if (!viewer) {
+            const killer = ev[i + 2];
+            if (killer !== actor && (killer === 0 || killer === 1)) score[killer]++;
+            if (actor === PLAYER) deaths++;
+          }
           if (actor === me && !viewer) hud.showToast("Eliminated");
           break;
         case EV.picked_up:
@@ -681,15 +748,22 @@ async function main() {
     commands.set(cmd, PLAYER * 10);
     assists.set(assistOut, PLAYER * 2);
     host.sim.step(commands, assists);
-    driveModel();
-    if (recording) {
-      // With a bot, record every actor's stepped command so a replay needs no bot.
-      recording.commands.push(botActive ? Array.from(host.commands()) : Array.from(cmd));
-      recording.assist.push(Array.from(assistOut));
-      recording.hashes.push(host.sim.state_hash());
-    }
     refreshPawns();
     handleEvents();
+    const ticks = host.sim.tick();
+    if (recording) {
+      const hash = host.sim.state_hash();
+      recording.step(botActive ? host.commands() : cmd, assistOut, hash, input.device === "pad");
+      Object.assign(recording.header.meta.outcome, { kills: score[0], deaths });
+      if (ticks % 300 === 0) flush("hidden", false);
+    }
+    if (mapSpec.kind === "generated") ended = result(score, ticks, settings);
+    if (ended) {
+      finish("limit");
+      pause();
+      return;
+    }
+    driveModel();
     if (settings.aim_assist && input.device === "pad") host.sim.assist_tick(cmd[5] > 0.5);
     else host.sim.assist_reset();
     // Bot vision debug view at 20 Hz: the real sensor from the player's eye,
@@ -729,7 +803,7 @@ async function main() {
   rebuildLevel();
   // Start in the persisted mode: a reload restores the last procedural map.
   if (settings.map_mode === "procedural") {
-    applyMap({ mode: "procedural", seed: settings.map_seed, side: settings.map_side as MapChoice["side"] });
+    applyMap({ mode: "procedural", seed: settings.map_seed, profile: settings.map_profile, side: settings.map_side as MapChoice["side"] });
     menus.show(menus.mode);
   }
 
@@ -759,7 +833,7 @@ async function main() {
       });
       acc += dt;
       let n = 0;
-      while (acc >= DT && n < MAX_CATCHUP) {
+      while (!ended && acc >= DT && n < MAX_CATCHUP) {
         tick();
         acc -= DT;
         n++;
@@ -894,6 +968,10 @@ async function main() {
       renderer.setBlend(false);
     }
 
+    const seconds = Math.floor(host.sim.tick() / 60);
+    scoreboard.hidden = !!viewer || mapSpec.kind !== "generated";
+    scoreboard.textContent = score.join(" – ") + "   ·   " + Math.floor(seconds / 60) + ":" +
+      String(seconds % 60).padStart(2, "0") + (settings.practice ? "   ·   Practice" : "") + "   ·   " + levelInfo.level_id;
     // ---- HUD
     hud.update(playing ? dt : 0, {
       health: pf(me, P.health),
@@ -991,10 +1069,8 @@ async function main() {
     },
   };
   document.getElementById("loading")!.remove();
-  // The last loaded model comes back from IndexedDB.
-  loadSavedModel().then((saved) => {
-    if (saved) useModel(saved.manifest, saved.onnx, false).catch((e) => console.warn("saved model not loaded:", e));
-  });
+  // A blank id also finds the migrated single-entry store.
+  void chooseModel(settings.model_id, false);
 }
 
 function fatal(msg: string) {
