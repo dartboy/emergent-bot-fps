@@ -4,7 +4,8 @@
 use crate::collide::{PawnCollider, Scene};
 use crate::geom::{ray_capsule, ray_obb, ray_sphere};
 use crate::input::{InputState, INPUT_FLOATS};
-use crate::level::{Level, MapSpec, ScriptMode};
+use crate::level::{Level, MapSpec, ScriptMode, SpawnPoint};
+use crate::mapgen::{visible, PairMode};
 use crate::math::{cos, deg_to_rad, exp, lerp, move_toward, sin, tan, Vec3, TAU};
 use crate::pawn::{Controller, Pawn, PawnKind, Scripted};
 use crate::pickup::{Pickup, PickupKind};
@@ -226,11 +227,11 @@ impl World {
             scratch: Vec::new(),
         };
         if config.populate {
-            let sp = w.level.player_spawn;
+            let starts = w.spawn_pair();
+            let sp = starts.map_or(w.level.player_spawn, |p| p[0]);
             w.add_pawn(PawnKind::Player, ControllerSpec::External, sp.pos, sp.yaw);
-            if let (Some(spawns), Some(side)) = (w.level.spawns, w.level.player_side) {
+            if let Some([_, op]) = starts {
                 // Actor 1: the opponent slot, on the other side's spawn.
-                let op = spawns[side.other().index()];
                 w.add_pawn(PawnKind::Dummy, config.opponent, op.pos, op.yaw);
             }
             for (sp, mode) in w.level.dummy_spawns.clone() {
@@ -361,8 +362,90 @@ impl World {
         killed
     }
 
+    // Equivalent to Rng::stream(seed, Spawn = 6, 0). Derive the stream
+    // locally until the shared enum gains this discriminant. Key later
+    // draws by tick so snapshots need no extra mutable RNG state.
+    fn spawn_index(&self, n: usize) -> usize {
+        let a = Rng::from_state(self.seed).next_u64();
+        let key = a ^ 6u64.wrapping_mul(0xD1B5_4A32_D192_ED03);
+        let state = Rng::from_state(key).next_u64();
+        let draw =
+            Rng::from_state(state.wrapping_add(self.tick.wrapping_mul(0x9E37_79B9_7F4A_7C15)))
+                .next_u64();
+        (draw % n as u64) as usize
+    }
+
+    fn spawn_pair(&self) -> Option<[SpawnPoint; 2]> {
+        let MapSpec::Generated {
+            player_side,
+            pair_mode,
+            ..
+        } = self.map
+        else {
+            return None;
+        };
+        let mut pairs = self
+            .level
+            .spawn_pairs
+            .iter()
+            .copied()
+            .filter(|&(i, j)| pair_mode == PairMode::Any || i ^ 1 == j);
+        let index = self.spawn_index(pairs.clone().count());
+        let (a, b) = pairs.nth(index)?;
+        let c = &self.level.spawn_candidates;
+        let pair = [c[a as usize], c[b as usize]];
+        Some([pair[player_side.index()], pair[player_side.other().index()]])
+    }
+
+    fn prepare_respawns(&mut self, manual: bool) {
+        if self.level.symmetry.is_none() || self.pawns.len() != 2 {
+            return;
+        }
+        let due = |p: &Pawn| p.dead && (manual || p.respawn_tick.is_some_and(|t| t <= self.tick));
+        let index = match (due(&self.pawns[0]), due(&self.pawns[1])) {
+            (true, true) => {
+                let pair = self.spawn_pair().unwrap();
+                for (pawn, start) in self.pawns.iter_mut().zip(pair) {
+                    pawn.spawn_pos = start.pos;
+                    pawn.spawn_yaw = start.yaw;
+                }
+                return;
+            }
+            (true, false) => 0,
+            (false, true) => 1,
+            _ => return,
+        };
+        let other = &self.pawns[1 - index];
+        let enemy = other.position();
+        let distance = |v: Vec3| (v - enemy).horizontal().length();
+        let last = self.pawns[index].spawn_pos;
+        if other.dead || distance(last) >= 2.0 {
+            return;
+        }
+        let c = &self.level.spawn_candidates;
+        let hidden = |s: &SpawnPoint| {
+            distance(s.pos) >= 2.0 && !visible(&self.level.boxes, s.pos, enemy, &self.tuning)
+        };
+        let mirror = c.iter().position(|s| s.pos == last).map(|i| c[i ^ 1]);
+        let chosen = mirror.filter(hidden).unwrap_or_else(|| {
+            let options: Vec<_> = c.iter().copied().filter(hidden).collect();
+            if !options.is_empty() {
+                return options[self.spawn_index(options.len())];
+            }
+            // Maximizing distance also prioritizes points outside 2 m.
+            // The validated pair separation guarantees a clear point.
+            *c.iter()
+                .filter(|s| distance(s.pos) > 2.0 * crate::pawn::RADIUS)
+                .max_by(|a, b| distance(a.pos).total_cmp(&distance(b.pos)))
+                .unwrap()
+        });
+        self.pawns[index].spawn_pos = chosen.pos;
+        self.pawns[index].spawn_yaw = chosen.yaw;
+    }
+
     /// Respawn every dead pawn now (dev panel "respawn dummies").
     pub fn respawn_all(&mut self) {
+        self.prepare_respawns(true);
         for p in self.pawns.iter_mut().filter(|p| p.dead) {
             p.respawn(&self.tuning);
             self.events.push(Event {
@@ -394,6 +477,7 @@ impl World {
         self.events.clear();
 
         // Timers that fire between physics ticks.
+        self.prepare_respawns(false);
         for p in self.pawns.iter_mut() {
             if p.dead && p.respawn_tick.is_some_and(|t| t <= tick) {
                 p.respawn(&self.tuning);

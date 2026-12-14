@@ -33,7 +33,7 @@ fn generation_is_deterministic() {
         let a = mapgen::generate(seed);
         let b = mapgen::generate(seed);
         assert_eq!(a, b, "seed {seed}");
-        assert_eq!(a.id, format!("gen_v2:{seed:016x}"));
+        assert_eq!(a.id, format!("gen_v3:standard:{seed:016x}"));
     }
     assert_ne!(mapgen::generate(1).boxes, mapgen::generate(2).boxes);
 }
@@ -81,6 +81,7 @@ fn a_thousand_seeds_validate_with_few_fallbacks() {
         fallbacks += m.fallback as usize;
         assert_eq!(mapgen::validate(&m, &p, &t), Ok(()), "seed {seed}");
     }
+    eprintln!("{fallbacks} fallbacks in 1000 seeds");
     assert!(fallbacks < 10, "{fallbacks} fallbacks in 1000 seeds");
 }
 
@@ -170,8 +171,12 @@ fn generated_world_populates_player_and_opponent() {
         let w = generated_world(1, 5, side);
         assert_eq!(w.pawns().len(), 2);
         assert_eq!(w.level().id, m.id);
-        assert_eq!(w.pawn(0).position(), m.spawns[side.index()].pos);
-        assert_eq!(w.pawn(1).position(), m.spawns[side.other().index()].pos);
+        let opposite = generated_world(1, 5, side.other());
+        assert_eq!(w.pawn(0).position(), opposite.pawn(1).position());
+        assert_eq!(
+            w.pawn(1).position(),
+            transform_point(m.symmetry, w.pawn(0).position())
+        );
         assert_eq!(w.pickups().len(), m.pickups.len());
     }
     // The map seed is independent of the world seed.
@@ -251,7 +256,13 @@ fn ramps_lead_onto_platforms_physically() {
             let run = q.size.z * q.basis().z.horizontal().length();
             let start = q.center - rise * (run * 0.5 + 0.8);
             let mut w = generated_world(1, seed, Side::A);
-            w.set_pawn_position(0, Vec3::new(start.x, 0.05, start.z));
+            // The upper ramp starts on the 1.5 m ledge.
+            let base = if q.pitch_deg == 35.0 && q.center.y > 1.7 {
+                1.5
+            } else {
+                0.0
+            };
+            w.set_pawn_position(0, Vec3::new(start.x, base + 0.05, start.z));
             let reached = drive(&mut w, rise, 150, false);
             assert!(
                 reached > top - 0.05,
@@ -329,7 +340,11 @@ fn map_fingerprint(m: &GeneratedMap) -> u64 {
         f(k.base.y);
         f(k.base.z);
     }
-    for s in &m.spawns {
+    for &(i, j) in &m.spawn_pairs {
+        f(i as f64);
+        f(j as f64);
+    }
+    for s in &m.spawn_candidates {
         f(s.pos.x);
         f(s.pos.z);
         f(s.yaw);
@@ -346,15 +361,168 @@ fn generator_output_is_pinned() {
         .iter()
         .map(|&s| format!("{:016x}", map_fingerprint(&mapgen::generate(s))))
         .collect();
-    assert_eq!(mapgen::MAPGEN_VERSION, "gen_v2");
+    assert_eq!(mapgen::MAPGEN_VERSION, "gen_v3");
     assert_eq!(
         got,
         [
-            "2c80a5ea405f958f",
-            "0ad2399fe5174322",
-            "391c0da1f6ef23f6",
-            "8976980d5e8077ef"
+            "8bf374910953a02b",
+            "29591a808c2edca2",
+            "596eef1a2d084e5d",
+            "48a514032f518350"
         ],
         "generator output changed"
+    );
+}
+
+#[test]
+fn profiles_and_tops() {
+    use mapgen::{MapProfile, PieceKind::*};
+    let mut counts = [0; 5];
+    for profile in [MapProfile::Standard, MapProfile::Training] {
+        let p = MapGenParams::for_profile(profile);
+        for seed in 0..32 {
+            let m = mapgen::generate_profile(seed, profile);
+            assert_eq!(m.id, format!("gen_v3:{}:{seed:016x}", profile.name()));
+            assert_eq!(mapgen::validate(&m, &p, &Tuning::default()), Ok(()));
+            assert!(!m.fallback);
+            if m.width <= 32.0 {
+                counts[0] += 1;
+                assert!(m
+                    .pieces
+                    .iter()
+                    .all(|q| matches!(q.kind, LowWall | FullWall | Pillar)))
+            }
+            for q in &m.pieces {
+                match q.kind {
+                    Bridge => {
+                        assert!(m.width >= 52.0);
+                        counts[1] += 1
+                    }
+                    Ramp if q.pitch_deg == 35.0 => {
+                        assert!(m.width >= 36.0);
+                        counts[2] += 1;
+                        if q.center.y > 1.7 {
+                            assert!(m.width >= 44.0);
+                            counts[3] += 1
+                        }
+                    }
+                    Ramp => assert!(mapgen::RAMP_ANGLES.contains(&q.pitch_deg)),
+                    Crate if q.center.y > 3.0 => counts[4] += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    eprintln!("small, bridges, steep ramps, upper ramps, top crates = {counts:?}");
+    assert!(counts.iter().all(|&n| n > 0));
+}
+
+#[test]
+fn close_and_joint_respawns() {
+    let mut w = generated_world(42, 5, Side::B);
+    let start = w.pawn(0).position();
+    let mirror = w.pawn(1).position();
+    assert!(w.apply_damage(0, 1000.0, None));
+    w.set_pawn_position(1, start);
+    w.respawn_all();
+    assert_eq!(w.pawn(0).position(), mirror);
+    for i in 0..2 {
+        assert!(w.apply_damage(i, 1000.0, None));
+    }
+    w.respawn_all();
+    assert_eq!(w.pawn(0).position(), start);
+    assert_eq!(w.pawn(1).position(), mirror);
+}
+
+#[test]
+fn smallest_and_forced_fallback() {
+    let mut p = MapGenParams::for_profile(mapgen::MapProfile::Training);
+    p.size_max = 20.0;
+    let report = mapgen::generate_report(1, &p);
+    assert!(!report.map.fallback, "{:?}", report.rejects);
+    assert_eq!(report.map.width, 20.0);
+    assert!(report.map.pieces.len() <= 12);
+    p.max_attempts = 0;
+    let m = mapgen::generate_report(1, &p).map;
+    assert!(m.fallback);
+    assert_eq!(m.id, "gen_v3:training:0000000000000001");
+    mapgen::validate(&m, &p, &Tuning::default()).unwrap();
+}
+
+#[test]
+fn any_mode_samples_asymmetric_pairs() {
+    let mut asymmetric = false;
+    for seed in 0..8 {
+        let world = |player_side| {
+            World::new(WorldConfig {
+                seed,
+                map: MapSpec::Generated {
+                    map_seed: 5,
+                    profile: mapgen::MapProfile::Training,
+                    pair_mode: mapgen::PairMode::Any,
+                    player_side,
+                },
+                ..Default::default()
+            })
+        };
+        let a = world(Side::A);
+        let b = world(Side::B);
+        let level = a.level();
+        let [x, y] = [a.pawn(0).position(), a.pawn(1).position()];
+        assert_eq!([x, y], [b.pawn(1).position(), b.pawn(0).position()]);
+        assert!(level.spawn_pairs.iter().any(|&(i, j)| [x, y]
+            == [
+                level.spawn_candidates[i as usize].pos,
+                level.spawn_candidates[j as usize].pos
+            ]));
+        asymmetric |= transform_point(level.symmetry.unwrap(), x) != y;
+    }
+    assert!(asymmetric);
+}
+
+#[test]
+fn steep_ramps_need_no_jump_and_bridges_leave_headroom() {
+    let p = MapGenParams {
+        jump_reach: 0.0,
+        ..Default::default()
+    };
+    let mut bridges = 0;
+    for seed in 0..16 {
+        let m = mapgen::generate(seed);
+        let g = mapgen::WalkGrid::build(&m.boxes, m.width, m.depth, &Tuning::default());
+        let reachable = g.reachable(g.node_at(m.spawns[0].pos, 0.1).unwrap(), &p);
+        for q in &m.pieces {
+            if matches!(q.kind, PieceKind::Platform | PieceKind::Bridge) && q.top() == 3.0 {
+                let top = Vec3::new(q.center.x, 3.0, q.center.z);
+                assert!(reachable[g.node_at(top, 0.01).unwrap()], "seed {seed}");
+                if q.kind == PieceKind::Bridge {
+                    bridges += 1;
+                    let floor = g.node_at(Vec3::ZERO, 0.01).unwrap();
+                    assert!(reachable[floor] && !g.crouch_only[floor]);
+                }
+            }
+        }
+    }
+    assert!(bridges > 0);
+}
+
+#[test]
+fn timed_respawn_avoids_living_opponent() {
+    let mut w = generated_world(13, 42, Side::A);
+    let start = w.pawn(1).position();
+    assert!(w.apply_damage(1, 1000.0, None));
+    w.set_pawn_position(0, start);
+    for _ in 0..150 {
+        w.step(&[], &[]);
+        if !w.pawn(1).dead {
+            break;
+        }
+    }
+    assert!(!w.pawn(1).dead);
+    assert!(
+        (w.pawn(1).position() - w.pawn(0).position())
+            .horizontal()
+            .length()
+            >= 2.0
     );
 }
