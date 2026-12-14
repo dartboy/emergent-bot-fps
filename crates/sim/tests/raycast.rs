@@ -8,9 +8,24 @@ use sim::{MapSpec, Side, Vec3, World, WorldConfig};
 fn culled_raycast_is_identical() {
     let maps = [
         MapSpec::Arena,
-        MapSpec::Generated { map_seed: 1, player_side: Side::A },
-        MapSpec::Generated { map_seed: 3, player_side: Side::B },
-        MapSpec::Generated { map_seed: 0xdead_beef, player_side: Side::A },
+        MapSpec::Generated {
+            profile: Default::default(),
+            pair_mode: Default::default(),
+            map_seed: 1,
+            player_side: Side::A,
+        },
+        MapSpec::Generated {
+            profile: Default::default(),
+            pair_mode: Default::default(),
+            map_seed: 3,
+            player_side: Side::B,
+        },
+        MapSpec::Generated {
+            profile: Default::default(),
+            pair_mode: Default::default(),
+            map_seed: 0xdead_beef,
+            player_side: Side::A,
+        },
     ];
     let mut rng = Rng::stream(5, StreamKind::PolicyRandom, 99);
     let mut hits = 0;

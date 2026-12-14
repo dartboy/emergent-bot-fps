@@ -62,7 +62,11 @@ fn play(w: &mut World, bots: &mut [Bot], ticks: usize) -> Tally {
 fn scripted_bots_find_and_shoot_each_other() {
     let mut w = duel_map("3", 7);
     assert_eq!(w.pawns().len(), 2);
-    let mut b = bots(&w, PolicySource::Scripted, PolicySource::Scripted);
+    let mut b = bots(
+        &w,
+        PolicySource::Scripted(sim::bot::ScriptedPreset::Classic),
+        PolicySource::Scripted(sim::bot::ScriptedPreset::Classic),
+    );
     let t = play(&mut w, &mut b, 60 * 60);
     eprintln!("scripted vs scripted: {:?} {:?} {:?}", t.shots, t.hits, t.kills);
     assert!(t.hits[0] + t.hits[1] > 0, "someone lands a hit: {t:?}");
@@ -73,7 +77,11 @@ fn scripted_bots_find_and_shoot_each_other() {
 fn bot_matches_are_deterministic() {
     let run = || {
         let mut w = duel_map("3", 11);
-        let mut b = bots(&w, PolicySource::Scripted, PolicySource::Random);
+        let mut b = bots(
+            &w,
+            PolicySource::Scripted(sim::bot::ScriptedPreset::Classic),
+            PolicySource::Random,
+        );
         b[1].config.temperature = 1.0;
         let t = play(&mut w, &mut b, 1800);
         (t, w.state_hash())
@@ -87,7 +95,11 @@ fn bot_matches_are_deterministic() {
 #[test]
 fn recorded_commands_replay_without_bots() {
     let mut w = duel_map("2", 5);
-    let mut b = bots(&w, PolicySource::Scripted, PolicySource::Random);
+    let mut b = bots(
+        &w,
+        PolicySource::Scripted(sim::bot::ScriptedPreset::Classic),
+        PolicySource::Random,
+    );
     let t = play(&mut w, &mut b, 900);
     let mut r = duel_map("2", 5);
     for row in t.commands.chunks(20) {

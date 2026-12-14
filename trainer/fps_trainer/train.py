@@ -491,7 +491,11 @@ def main() -> None:
     ap.add_argument("--iterations", type=int, help="override run.iterations")
     ap.add_argument("--worlds", type=int, help="override env.worlds")
     ap.add_argument("--resume", help="a run folder: continue from its checkpoints/latest.pt")
+    ap.add_argument("--init", metavar="CKPT")
+    ap.add_argument("--anchor", metavar="CKPT")
     args = ap.parse_args()
+    if args.init is not None or args.anchor is not None:
+        ap.error("--init and --anchor are not implemented yet")
 
     overrides: dict[str, Any] = {}
     if args.iterations is not None:

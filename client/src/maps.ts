@@ -35,7 +35,7 @@ export function resolveMap(c: MapChoice): MapSpec {
   if (c.mode === "playground") return ARENA_MAP;
   const seed = parseSeed(c.seed) ?? randomSeed();
   const side = c.side === "Random" ? (crypto.getRandomValues(new Uint8Array(1))[0] & 1 ? "B" : "A") : c.side;
-  return { kind: "generated", map_seed: seed.toString(), side };
+  return { kind: "generated", map_seed: seed.toString(), side, profile: "standard", pair_mode: "mirrored" };
 }
 
 /** One line for toasts and the pause menu. */

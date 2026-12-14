@@ -25,7 +25,7 @@ export interface Layout {
 }
 
 /** Which map a world is built on, as `Sim.with_map` takes it (seed as a decimal string). */
-export type MapSpec = { kind: "arena" } | { kind: "generated"; map_seed: string; side: "A" | "B" };
+export type MapSpec = { kind: "arena" } | { kind: "generated"; map_seed: string; side: "A" | "B"; profile?: "standard" | "training"; pair_mode?: "mirrored" | "any" };
 
 export const ARENA_MAP: MapSpec = { kind: "arena" };
 

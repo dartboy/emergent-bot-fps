@@ -154,6 +154,8 @@ fn generated_world(seed: u64, map_seed: u64, side: Side) -> World {
     World::new(WorldConfig {
         seed,
         map: MapSpec::Generated {
+            profile: Default::default(),
+            pair_mode: Default::default(),
             map_seed,
             player_side: side,
         },

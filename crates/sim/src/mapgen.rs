@@ -20,6 +20,51 @@ use crate::pickup::{PickupKind, PickupSpawn};
 /// output for any seed changes, so old recordings fail loudly.
 pub const MAPGEN_VERSION: &str = "gen_v2";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MapProfile {
+    #[default]
+    Standard,
+    Training,
+}
+impl MapProfile {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Training => "training",
+        }
+    }
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Standard, Self::Training].into_iter().find(|v| v.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PairMode {
+    #[default]
+    Mirrored,
+    Any,
+}
+impl PairMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mirrored => "mirrored",
+            Self::Any => "any",
+        }
+    }
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Mirrored, Self::Any].into_iter().find(|v| v.name() == name)
+    }
+}
+
+impl MapGenParams {
+    pub fn for_profile(_p: MapProfile) -> MapGenParams {
+        Self::default()
+    }
+}
+pub fn generate_profile(map_seed: u64, profile: MapProfile) -> GeneratedMap {
+    generate_report(map_seed, &MapGenParams::for_profile(profile)).map
+}
+
 /// Height of the outer walls.
 pub const WALL_HEIGHT: f64 = 5.0;
 /// Outer wall thickness.
@@ -215,6 +260,8 @@ pub struct GeneratedMap {
     pub pieces: Vec<Piece>,
     /// Side A, side B.
     pub spawns: [SpawnPoint; 2],
+    pub spawn_candidates: Vec<SpawnPoint>,
+    pub spawn_pairs: Vec<(u16, u16)>,
     pub pickups: Vec<PickupSpawn>,
     /// Generation attempts used (1 = first try); `max_attempts` when the
     /// fallback layout was used.
@@ -236,6 +283,8 @@ impl GeneratedMap {
             pickup_spawns: self.pickups,
             symmetry: Some(self.symmetry),
             spawns: Some(self.spawns),
+            spawn_candidates: self.spawn_candidates,
+            spawn_pairs: self.spawn_pairs,
             player_side: Some(side),
             generator: Some(GeneratorInfo {
                 map_seed: self.map_seed,
@@ -345,11 +394,8 @@ pub fn assemble(
     };
     pickups.extend(centre_pickups.iter().map(|&b| ammo(b)));
     pickups.extend(half_pickups.iter().map(|&b| ammo(b)));
-    pickups.extend(
-        half_pickups
-            .iter()
-            .map(|&b| ammo(transform_point(symmetry, b))),
-    );
+    pickups.extend(half_pickups.iter().map(|&b| ammo(transform_point(symmetry, b))));
+    let spawns = spawns(symmetry, depth, spawn_x);
     GeneratedMap {
         map_seed,
         id: level_id(map_seed),
@@ -358,7 +404,9 @@ pub fn assemble(
         depth,
         boxes,
         pieces,
-        spawns: spawns(symmetry, depth, spawn_x),
+        spawns,
+        spawn_candidates: spawns.to_vec(),
+        spawn_pairs: vec![(0, 1)],
         pickups,
         attempts: 0,
         fallback: false,
@@ -1058,7 +1106,7 @@ pub struct Report {
 
 /// Generate the map for `map_seed` with default parameters.
 pub fn generate(map_seed: u64) -> GeneratedMap {
-    generate_report(map_seed, &MapGenParams::default()).map
+    generate_profile(map_seed, MapProfile::Standard)
 }
 
 /// Generate with explicit parameters, keeping rejection reasons. Attempt `i`

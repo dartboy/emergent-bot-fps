@@ -10,7 +10,14 @@
 use serde_json::{json, Value};
 use sim::{ControllerSpec, EventKind, MapSpec, Tuning, World, WorldConfig, INPUT_FLOATS};
 
+pub struct RecordedBot {
+    pub actor: u32,
+    pub config: sim::bot::BotConfig,
+    pub knobs: Vec<(String, f64)>,
+}
+
 pub struct Recording {
+    pub meta: Option<Value>,
     pub seed: u64,
     pub map: MapSpec,
     /// Controller of the opponent slot; `external` in bot recordings.
@@ -21,7 +28,7 @@ pub struct Recording {
     /// actor (bot recordings, where every actor's command is recorded).
     pub commands: Vec<Vec<f32>>,
     /// Bots that produced their actors' commands; `verify` re-runs them.
-    pub bots: Vec<(u32, sim::bot::BotConfig)>,
+    pub bots: Vec<RecordedBot>,
     pub assist: Vec<[f32; 2]>,
     pub hashes: Vec<String>,
 }
@@ -52,7 +59,13 @@ fn parse_map(v: &Value) -> Result<MapSpec, String> {
         Value::Number(n) => Some(n.to_string()),
         _ => None,
     };
-    MapSpec::from_parts(kind, seed.as_deref(), v["side"].as_str())
+    MapSpec::from_options(
+        kind,
+        seed.as_deref(),
+        v["side"].as_str(),
+        v["profile"].as_str(),
+        v["pair_mode"].as_str(),
+    )
 }
 
 /// The recording's `map` as written: the seed is a string.
@@ -132,16 +145,24 @@ fn parse(v: &Value, path: &str) -> Result<Recording, String> {
             .as_str()
             .and_then(sim::bot::PolicySource::from_name)
             .ok_or(format!("{path}: bot {actor} has no known policy"))?;
-        bots.push((
+        let knobs = b["knobs"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| Some((key.clone(), value.as_f64()?)))
+            .collect();
+        bots.push(RecordedBot {
             actor,
-            sim::bot::BotConfig {
+            knobs,
+            config: sim::bot::BotConfig {
                 policy,
                 temperature: b["temperature"].as_f64().unwrap_or(0.0),
                 reaction_delay: b["reaction_ticks"].as_u64().unwrap_or(0),
             },
-        ));
+        });
     }
     Ok(Recording {
+        meta: v.get("meta").cloned(),
         bots,
         opponent,
         seed: v["seed"].as_u64().ok_or("missing seed")?,
@@ -214,8 +235,14 @@ pub fn verify(path: &str) -> Result<usize, String> {
     // Re-run the recorded bots natively: their commands must match the
     // recording exactly (for browser recordings this is WASM-vs-native
     // parity of the bot code itself).
-    let mut bots: Vec<sim::bot::Bot> =
-        r.bots.iter().map(|&(a, cfg)| sim::bot::Bot::new(r.seed, a, cfg)).collect();
+    let mut bots = Vec::new();
+    for spec in &r.bots {
+        let mut bot = sim::bot::Bot::new(r.seed, spec.actor, spec.config);
+        if let Some(knobs) = bot.scripted_knobs() {
+            bot.set_scripted_knobs(knobs.with_overrides(&spec.knobs)?);
+        }
+        bots.push(bot);
+    }
     for (i, (c, a)) in r.commands.iter().zip(&r.assist).enumerate() {
         for b in bots.iter_mut() {
             b.capture(&w);
@@ -577,7 +604,7 @@ pub fn generate_bots(
     let bot_list: Vec<Value> = policies
         .iter()
         .enumerate()
-        .map(|(a, (p, t))| json!({"actor": a, "policy": p.name(), "temperature": t, "reaction_ticks": 0}))
+        .map(|(a, (p, t))| json!({"actor": a, "policy": p.name(), "knobs": bots[a].scripted_knobs().map(|k| std::collections::BTreeMap::from(k.values())), "temperature": t, "reaction_ticks": 0}))
         .collect();
     let summary = format!(
         "{ticks} ticks, {} vs {}: shots {shots:?}, hits {hits:?}, kills {kills:?}, travelled [{:.0}, {:.0}] m, closest {closest:.1} m",
@@ -621,12 +648,25 @@ mod tests {
     }
 
     #[test]
+    fn metadata_and_map_options_survive_parsing() {
+        let v = json!({"format":"fps-recording-v1","sim_version":sim::SIM_VERSION,"seed":1,
+            "commands":[],"assist":[],"hashes":[],"tuning":{},
+            "map":{"kind":"generated","map_seed":"3","side":"B","profile":"training","pair_mode":"any"},
+            "meta":{"source":"human","future":{"field":true}}});
+        let rec = parse(&v, "test").unwrap();
+        assert_eq!(rec.meta.as_ref(), v.get("meta"));
+        assert_eq!(map_json(rec.map), v["map"]);
+    }
+
+    #[test]
     fn old_recordings_without_map_are_the_arena() {
         assert_eq!(parse_map(&Value::Null), Ok(MapSpec::Arena));
         let m = json!({"kind": "generated", "map_seed": "18446744073709551615", "side": "B"});
         assert_eq!(
             parse_map(&m),
             Ok(MapSpec::Generated {
+                profile: Default::default(),
+                pair_mode: Default::default(),
                 map_seed: u64::MAX,
                 player_side: sim::Side::B
             })

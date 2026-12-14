@@ -125,6 +125,8 @@ pub enum Symmetry {
     MirrorZ,
 }
 
+use crate::mapgen::{MapProfile, PairMode};
+
 impl MapSpec {
     /// `{"kind":"arena"}` or
     /// `{"kind":"generated","map_seed":"<decimal u64>","side":"A"}`. The seed
@@ -135,9 +137,13 @@ impl MapSpec {
             MapSpec::Generated {
                 map_seed,
                 player_side,
+                profile,
+                pair_mode,
             } => format!(
-                "{{\"kind\":\"generated\",\"map_seed\":\"{map_seed}\",\"side\":\"{}\"}}",
-                player_side.as_str()
+                "{{\"kind\":\"generated\",\"map_seed\":\"{map_seed}\",\"side\":\"{}\",\"profile\":\"{}\",\"pair_mode\":\"{}\"}}",
+                player_side.as_str(),
+                profile.name(),
+                pair_mode.name()
             ),
         }
     }
@@ -145,6 +151,16 @@ impl MapSpec {
     /// Build a spec from its parts as `to_json` writes them (`map_seed` as a
     /// decimal or `0x` hex string, side `A` or `B`).
     pub fn from_parts(kind: &str, map_seed: Option<&str>, side: Option<&str>) -> Result<MapSpec, String> {
+        Self::from_options(kind, map_seed, side, None, None)
+    }
+
+    pub fn from_options(
+        kind: &str,
+        map_seed: Option<&str>,
+        side: Option<&str>,
+        profile: Option<&str>,
+        pair_mode: Option<&str>,
+    ) -> Result<MapSpec, String> {
         match kind {
             "arena" => Ok(MapSpec::Arena),
             "generated" => {
@@ -160,6 +176,8 @@ impl MapSpec {
                     x => return Err(format!("bad side {x:?}")),
                 };
                 Ok(MapSpec::Generated {
+                    profile: MapProfile::from_name(profile.unwrap_or("standard")).ok_or("bad map profile")?,
+                    pair_mode: PairMode::from_name(pair_mode.unwrap_or("mirrored")).ok_or("bad pair_mode")?,
                     map_seed,
                     player_side,
                 })
@@ -186,7 +204,12 @@ pub enum MapSpec {
     #[default]
     Arena,
     /// A procedurally generated symmetric 1v1 arena (`crate::mapgen`).
-    Generated { map_seed: u64, player_side: Side },
+    Generated {
+        map_seed: u64,
+        player_side: Side,
+        profile: MapProfile,
+        pair_mode: PairMode,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -201,6 +224,8 @@ pub struct Level {
     pub symmetry: Option<Symmetry>,
     /// Side A and side B spawns (generated maps only).
     pub spawns: Option<[SpawnPoint; 2]>,
+    pub spawn_candidates: Vec<SpawnPoint>,
+    pub spawn_pairs: Vec<(u16, u16)>,
     /// The player's side (generated maps only); the opponent takes the other.
     pub player_side: Option<Side>,
     /// Generator diagnostics (generated maps only).
@@ -227,7 +252,9 @@ impl Level {
             MapSpec::Generated {
                 map_seed,
                 player_side,
-            } => crate::mapgen::generate(map_seed).into_level(player_side),
+                profile,
+                ..
+            } => crate::mapgen::generate_profile(map_seed, profile).into_level(player_side),
         }
     }
 
@@ -392,6 +419,8 @@ impl Level {
             ],
             symmetry: None,
             spawns: None,
+            spawn_candidates: Vec::new(),
+            spawn_pairs: Vec::new(),
             player_side: None,
             generator: None,
         }

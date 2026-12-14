@@ -42,7 +42,7 @@ interface Recording {
   opponent?: string;
   /** Bots in the world (fixed while recording): commands already include their output, and
    *  `replay verify` / `parity.mjs` re-run them to check the bot code itself. */
-  bots?: { actor: number; policy: string; temperature: number; reaction_ticks: number }[];
+  bots?: { actor: number; policy: string; temperature: number; reaction_ticks: number; knobs?: Record<string, number> | null }[];
   /** Per tick: ten command floats for the player, or ten per actor when a bot plays; two assist floats. */
   commands: number[][];
   assist: number[][];
@@ -542,9 +542,10 @@ async function main() {
         ],
       };
     }
+    const bot = JSON.parse(host.sim.bot_info(OPPONENT));
     return {
       opponent: "external",
-      bots: [{ actor: OPPONENT, policy, temperature: settings.bot_temperature, reaction_ticks: reactionTicks() }],
+      bots: [{ actor: OPPONENT, policy: bot.policy, temperature: bot.temperature, reaction_ticks: bot.reaction_ticks, knobs: bot.knobs }],
     };
   }
 

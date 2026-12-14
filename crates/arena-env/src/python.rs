@@ -180,13 +180,35 @@ impl NativeEnv {
     }
 
     /// Switch an actor slot's policy in one world from its next episode on.
-    fn set_policy(&mut self, world: usize, actor: usize, policy: &str, temperature: f64) -> PyResult<()> {
+    fn set_policy(
+        &mut self,
+        world: usize,
+        actor: usize,
+        policy: &str,
+        temperature: f64,
+        assignment_id: Option<u64>,
+    ) -> PyResult<()> {
         if world >= self.env.worlds() || actor >= self.env.actors() {
             return Err(err(format!("no slot ({world}, {actor})")));
         }
         let p = sim::bot::PolicySource::from_name(policy).ok_or_else(|| err(format!("unknown policy {policy}")))?;
-        self.env.set_policy(world, actor, p, temperature);
+        self.env
+            .set_policy_with_assignment(world, actor, p, temperature, assignment_id);
         Ok(())
+    }
+
+    fn active_ids(&self) -> Vec<(u64, u64)> {
+        self.env
+            .arenas()
+            .iter()
+            .map(|a| (a.episode(), a.assignment_id))
+            .collect()
+    }
+
+    fn set_reward_weights(&mut self, patch: &str) -> PyResult<()> {
+        self.env
+            .set_reward_weights(serde_json::from_str(patch).map_err(err)?)
+            .map_err(err)
     }
 
     /// Finished episodes since the last call, as a JSON list.

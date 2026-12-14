@@ -246,7 +246,33 @@ impl VecEnv {
     /// Change one actor slot's policy in every world, from each world's next
     /// episode on (an opponent-pool switch).
     pub fn set_policy(&mut self, world: usize, actor: usize, policy: sim::bot::PolicySource, temperature: f64) {
-        self.arenas[world].set_policy(actor, policy, temperature);
+        self.set_policy_with_assignment(world, actor, policy, temperature, None);
+    }
+
+    pub fn set_policy_with_assignment(
+        &mut self,
+        world: usize,
+        actor: usize,
+        policy: sim::bot::PolicySource,
+        temperature: f64,
+        assignment_id: Option<u64>,
+    ) {
+        let arena = &mut self.arenas[world];
+        arena.set_policy(actor, policy, temperature);
+        if actor == 1 {
+            arena.next_assignment_id = assignment_id.unwrap_or(0);
+        }
+    }
+
+    pub fn set_reward_weights(&mut self, patch: serde_json::Value) -> Result<(), String> {
+        let mut weights = serde_json::to_value(&self.config.reward).map_err(|e| e.to_string())?;
+        let changes = patch.as_object().ok_or("reward weights must be an object")?;
+        weights.as_object_mut().unwrap().extend(changes.clone());
+        self.config.reward = serde_json::from_value(weights).map_err(|e| e.to_string())?;
+        for arena in &mut self.arenas {
+            arena.set_reward_weights(&self.config.reward);
+        }
+        Ok(())
     }
 
     /// Episodes finished since the last call, in world order.

@@ -9,6 +9,12 @@ use sim::{ControllerSpec, EventKind, MapSpec, Side, Tuning, World, WorldConfig, 
 /// Per-actor episode statistics (also the training log's raw numbers).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct ActorStats {
+    pub policy: String,
+    pub knobs: Option<std::collections::BTreeMap<String, f64>>,
+    pub base_return: f64,
+    pub shaping_return: f64,
+    pub no_target_shots: u32,
+    pub cells_explored: u32,
     pub reward: f64,
     pub kills: u32,
     pub deaths: u32,
@@ -25,6 +31,10 @@ pub struct ActorStats {
 /// A finished episode, for the trainer's log.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct EpisodeSummary {
+    pub episode_id: u64,
+    pub assignment_id: u64,
+    pub elapsed_ticks: u64,
+    pub winner: i32,
     pub world: usize,
     pub episode: u64,
     pub world_seed: u64,
@@ -75,6 +85,8 @@ pub struct Arena {
     policies: Vec<(PolicySource, f64)>,
     match_ticks: u64,
     episode: u64,
+    pub assignment_id: u64,
+    pub(crate) next_assignment_id: u64,
     world: World,
     bots: Vec<Bot>,
     map: MapSpec,
@@ -96,6 +108,11 @@ struct Recorder {
     hashes: Vec<String>,
 }
 
+fn effective_knobs(b: &Bot) -> Option<std::collections::BTreeMap<String, f64>> {
+    b.scripted_knobs()
+        .map(|k| k.values().into_iter().map(|(key, v)| (key.to_owned(), v)).collect())
+}
+
 impl Arena {
     pub fn new(index: usize, config: &EnvConfig) -> Arena {
         let policies = config
@@ -109,6 +126,8 @@ impl Arena {
             policies,
             match_ticks: config.match_ticks(),
             episode: 0,
+            assignment_id: 0,
+            next_assignment_id: 0,
             world: World::new(WorldConfig::default()),
             bots: Vec::new(),
             map: MapSpec::Arena,
@@ -123,6 +142,10 @@ impl Arena {
         };
         a.begin_episode();
         a
+    }
+
+    pub(crate) fn set_reward_weights(&mut self, weights: &RewardWeights) {
+        self.config.reward = weights.clone();
     }
 
     pub fn actors(&self) -> usize {
@@ -154,6 +177,7 @@ impl Arena {
     }
 
     fn begin_episode(&mut self) {
+        self.assignment_id = self.next_assignment_id;
         let c = &self.config;
         // Below 2^53 so the recording's JSON seed is exact in JavaScript too.
         self.world_seed = self.episode_seed(1) & ((1 << 53) - 1);
@@ -165,6 +189,8 @@ impl Arena {
             _ => Side::B,
         };
         self.map = MapSpec::Generated {
+            profile: sim::MapProfile::from_name(&c.map.profile).expect("validated"),
+            pair_mode: sim::PairMode::from_name(&c.map.pair_mode).expect("validated"),
             map_seed,
             player_side: side,
         };
@@ -382,8 +408,19 @@ impl Arena {
         };
         for (s, b) in self.stats.iter_mut().zip(&self.bots) {
             s.decisions = b.decisions();
+            s.policy = b.config.policy.name().into();
+            s.knobs = effective_knobs(b);
+            s.base_return = s.reward;
         }
         self.finished.push(EpisodeSummary {
+            episode_id: self.episode,
+            assignment_id: self.assignment_id,
+            elapsed_ticks: self.world.tick(),
+            winner: match self.stats[0].kills.cmp(&self.stats[1].kills) {
+                std::cmp::Ordering::Equal => -1,
+                std::cmp::Ordering::Greater => 0,
+                std::cmp::Ordering::Less => 1,
+            },
             world: self.index,
             episode: self.episode,
             world_seed: self.world_seed,
@@ -394,6 +431,8 @@ impl Arena {
                 .bots
                 .iter()
                 .map(|b| crate::config::ActorSpec {
+                    knobs: effective_knobs(b),
+                    jitter: 0.0,
                     policy: b.config.policy.name().into(),
                     temperature: b.config.temperature,
                 })
@@ -424,7 +463,7 @@ impl Arena {
             .iter()
             .filter(|b| b.config.policy != PolicySource::External)
             .map(|b| {
-                json!({"actor": b.actor, "policy": b.config.policy.name(), "temperature": b.config.temperature, "reaction_ticks": 0})
+                json!({"actor": b.actor, "policy": b.config.policy.name(), "temperature": b.config.temperature, "reaction_ticks": b.config.reaction_delay,"knobs":effective_knobs(b)})
             })
             .collect();
         let v = json!({

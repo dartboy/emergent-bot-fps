@@ -26,6 +26,8 @@ __all__ = ["ArenaEnv", "Step", "SIM_VERSION"]
 class Step:
     """One decision period's outputs, slot-major (slot = world * actors + actor)."""
 
+    episode_id: np.ndarray  # uint64 [worlds], active observation
+    assignment_id: np.ndarray  # uint64 [worlds], active opponent
     vision: np.ndarray  # float32 [S, 10, 96, 96], valid rows only
     state: np.ndarray  # float32 [S, 52], valid rows only
     valid: np.ndarray  # uint8 [S]: an observation to answer with logits next step
@@ -51,6 +53,8 @@ class ArenaEnv:
         self.actors: int = self.spec["actors"]
         c, h, w = self.spec["vision_shape"]
         self._out = Step(
+            episode_id=np.zeros(self.worlds, np.uint64),
+            assignment_id=np.zeros(self.worlds, np.uint64),
             vision=np.zeros((s, c, h, w), np.float32),
             state=np.zeros((s, self.spec["state_size"]), np.float32),
             valid=np.zeros(s, np.uint8),
@@ -84,7 +88,7 @@ class ArenaEnv:
     def reset(self) -> Step:
         """First observations of every world (tick 0)."""
         self._env.reset(*self._buffers)
-        return self._out
+        return self._active_step()
 
     def step(self, logits: np.ndarray) -> Step:
         """Answer the valid slots with float32 logits [S, 52] (other rows are ignored)."""
@@ -92,15 +96,30 @@ class ArenaEnv:
         if logits.shape != (self.slots, self.spec["logits_size"]):
             raise ValueError(f"logits must be [{self.slots}, {self.spec['logits_size']}], got {logits.shape}")
         self._env.step(logits, *self._buffers)
+        return self._active_step()
+
+    def _active_step(self) -> Step:
+        ids = np.asarray(self._env.active_ids(), dtype=np.uint64)
+        self._out.episode_id[:] = ids[:, 0]
+        self._out.assignment_id[:] = ids[:, 1]
         return self._out
+
+    def set_reward_weights(self, weights: dict[str, float]) -> None:
+        """Patch only the supplied reward terms for the next decision."""
+        self._env.set_reward_weights(json.dumps(weights))
+        self.spec = json.loads(self._env.spec_json())
 
     def record_next(self, world: int, meta: dict[str, Any] | None = None) -> None:
         """Record world `world`'s next episode (an fps-recording-v1 file the game can open)."""
         self._env.record_next(world, json.dumps(meta or {}))
 
-    def set_policy(self, world: int, actor: int, policy: str, temperature: float = 1.0) -> None:
+    def set_policy(
+        self, world: int, actor: int, policy: str, temperature: float = 1.0, *,
+        knobs: dict[str, float] | None = None, jitter: float = 0.0, assignment_id: int | None = None,
+    ) -> None:
         """Switch a slot to external, scripted or random from that world's next episode."""
-        self._env.set_policy(world, actor, policy, temperature)
+        # Phase 0 accepts knobs and jitter while all scripted presets use classic.
+        self._env.set_policy(world, actor, policy, temperature, assignment_id)
 
     def take_episodes(self) -> list[dict[str, Any]]:
         """Episodes finished since the last call (per-actor stats)."""

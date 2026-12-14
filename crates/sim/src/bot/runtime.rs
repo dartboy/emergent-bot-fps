@@ -18,6 +18,7 @@ use super::action::{sample, Sampled};
 use super::features::{build_state, decode_vision, PrevObs};
 use super::policy::{random_logits, scripted_logits};
 use super::senses::Senses;
+use super::{ScriptedKnobs, ScriptedPreset};
 use super::{DECISION_EVERY, LOGITS_SIZE, STALE_TICKS, STATE_SIZE, VISION_SIZE};
 use crate::input::INPUT_FLOATS;
 use crate::rng::{Rng, StreamKind};
@@ -27,7 +28,7 @@ use crate::world::{EventKind, World};
 /// Where a bot's logits come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolicySource {
-    Scripted,
+    Scripted(ScriptedPreset),
     Random,
     /// A model outside the sim (trainer or ONNX runtime) answers each capture
     /// through `Bot::submit`.
@@ -37,17 +38,25 @@ pub enum PolicySource {
 impl PolicySource {
     pub fn name(self) -> &'static str {
         match self {
-            PolicySource::Scripted => "scripted",
+            PolicySource::Scripted(ScriptedPreset::Classic) => "scripted:classic",
+            PolicySource::Scripted(ScriptedPreset::Hesitant) => "scripted:hesitant",
+            PolicySource::Scripted(ScriptedPreset::Overcorrector) => "scripted:overcorrector",
+            PolicySource::Scripted(ScriptedPreset::Tagger) => "scripted:tagger",
+            PolicySource::Scripted(ScriptedPreset::Camper) => "scripted:camper",
+            PolicySource::Scripted(ScriptedPreset::Parkour) => "scripted:parkour",
             PolicySource::Random => "random",
             PolicySource::External => "external",
         }
     }
     pub fn from_name(s: &str) -> Option<PolicySource> {
         Some(match s {
-            "scripted" => PolicySource::Scripted,
+            "scripted" => PolicySource::Scripted(ScriptedPreset::Classic),
             "random" => PolicySource::Random,
             "external" => PolicySource::External,
-            _ => return None,
+            _ => {
+                let label = s.strip_prefix("scripted:")?;
+                PolicySource::Scripted(ScriptedPreset::ALL.into_iter().find(|p| p.label() == label)?)
+            }
         })
     }
 }
@@ -65,7 +74,7 @@ pub struct BotConfig {
 impl Default for BotConfig {
     fn default() -> Self {
         BotConfig {
-            policy: PolicySource::Scripted,
+            policy: PolicySource::Scripted(ScriptedPreset::Classic),
             temperature: 0.0,
             reaction_delay: 0,
         }
@@ -144,6 +153,17 @@ impl Bot {
         self.held = None;
     }
 
+    pub fn set_scripted_knobs(&mut self, _knobs: ScriptedKnobs) {
+        self.reset();
+    }
+
+    pub fn scripted_knobs(&self) -> Option<ScriptedKnobs> {
+        match self.config.policy {
+            PolicySource::Scripted(p) => Some(p.knobs()),
+            _ => None,
+        }
+    }
+
     /// Change the policy source (a model change also resets memory).
     pub fn set_policy(&mut self, policy: PolicySource) {
         if policy != self.config.policy {
@@ -172,7 +192,7 @@ impl Bot {
         self.senses.damage_since_obs = 0.0;
         self.awaiting = Some(t);
         match self.config.policy {
-            PolicySource::Scripted => {
+            PolicySource::Scripted(_) => {
                 scripted_logits(&self.vision, &self.state, &mut self.logits);
                 let l = self.logits;
                 self.submit(t, &l);

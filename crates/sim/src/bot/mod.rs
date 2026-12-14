@@ -18,7 +18,9 @@
 pub mod action;
 pub mod features;
 pub mod policy;
+mod preset;
 pub mod senses;
+pub use preset::{ScriptedKnobs, ScriptedPreset};
 mod runtime;
 
 pub use runtime::{step_world, Bot, BotConfig, PolicySource};

@@ -8,6 +8,10 @@ use sim::bot::PolicySource;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ActorSpec {
+    #[serde(default)]
+    pub knobs: Option<std::collections::BTreeMap<String, f64>>,
+    #[serde(default)]
+    pub jitter: f64,
     /// `external` (the trainer answers), `scripted` or `random` (in-sim).
     pub policy: String,
     /// Sampling temperature. Training uses 1 for the learner.
@@ -26,6 +30,12 @@ impl ActorSpec {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MapConfig {
+    #[serde(default = "standard")]
+    pub profile: String,
+    #[serde(default = "mirrored")]
+    pub pair_mode: String,
+    #[serde(default = "equal_weights")]
+    pub size_weights: [f64; 3],
     /// Generated map seed; absent = a fresh random seed per episode.
     #[serde(default)]
     pub seed: Option<u64>,
@@ -34,9 +44,25 @@ pub struct MapConfig {
     pub side: String,
 }
 
+fn standard() -> String {
+    "standard".into()
+}
+fn mirrored() -> String {
+    "mirrored".into()
+}
+fn equal_weights() -> [f64; 3] {
+    [1.0; 3]
+}
+fn default_cell() -> f64 {
+    2.0
+}
+
 impl Default for MapConfig {
     fn default() -> Self {
         MapConfig {
+            profile: standard(),
+            pair_mode: mirrored(),
+            size_weights: equal_weights(),
             seed: None,
             side: random_side(),
         }
@@ -92,6 +118,9 @@ pub fn feel_params() -> Vec<String> {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct RewardWeights {
+    pub no_target_shot: f64,
+    pub explore: f64,
+    pub win: f64,
     /// Per opponent killed.
     pub kill: f64,
     /// Per own death.
@@ -126,6 +155,10 @@ impl RewardWeights {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct EnvConfig {
+    #[serde(default)]
+    pub kill_limit: u32,
+    #[serde(default = "default_cell")]
+    pub explore_cell: f64,
     /// Worlds run side by side.
     #[serde(default = "default_worlds")]
     pub worlds: usize,
@@ -166,6 +199,12 @@ impl EnvConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        sim::MapProfile::from_name(&self.map.profile).ok_or("invalid map.profile")?;
+        sim::PairMode::from_name(&self.map.pair_mode).ok_or("invalid map.pair_mode")?;
+        let weights = self.map.size_weights;
+        if weights.iter().any(|v| !v.is_finite() || *v < 0.0) || weights.iter().sum::<f64>() <= 0.0 {
+            return Err("map.size_weights must be nonnegative with positive sum".into());
+        }
         if self.worlds == 0 {
             return Err("env config: worlds must be at least 1".into());
         }
@@ -223,10 +262,14 @@ fn default_match_seconds() -> f64 {
 fn default_actors() -> Vec<ActorSpec> {
     vec![
         ActorSpec {
+            knobs: None,
+            jitter: 0.0,
             policy: "external".into(),
             temperature: 1.0,
         },
         ActorSpec {
+            knobs: None,
+            jitter: 0.0,
             policy: "scripted".into(),
             temperature: 0.0,
         },

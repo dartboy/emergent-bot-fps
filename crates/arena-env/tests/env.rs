@@ -62,6 +62,30 @@ fn run(cfg: EnvConfig, steps: usize) -> (u64, Vec<String>) {
 }
 
 #[test]
+fn contract_patches_and_active_ids() {
+    use sim::bot::{PolicySource, ScriptedPreset};
+    for preset in ScriptedPreset::ALL {
+        let source = PolicySource::Scripted(preset);
+        assert_eq!(PolicySource::from_name(source.name()), Some(source));
+    }
+    let mut env = VecEnv::new(config(r#"{"worlds":1,"match_seconds":0.05}"#)).unwrap();
+    let mut out = OutputBuffers::new(env.slots());
+    env.reset(out.outputs());
+    env.set_reward_weights(serde_json::json!({"explore":0.002})).unwrap();
+    assert_eq!(env.config().reward.kill, 1.0);
+    assert_eq!(env.config().reward.explore, 0.002);
+    let p = PolicySource::Scripted(ScriptedPreset::Tagger);
+    env.set_policy_with_assignment(0, 1, p, 0.25, Some(17));
+    env.step(&[0.0; 2 * LOGITS_SIZE], out.outputs());
+    let finished = env.take_episodes().pop().unwrap();
+    assert_eq!((finished.episode_id, finished.assignment_id), (0, 0));
+    let active = &env.arenas()[0];
+    assert_eq!((active.episode(), active.assignment_id), (1, 17));
+    assert_eq!(active.bots()[1].config.temperature, 0.25);
+    assert_eq!(active.bots()[1].config.policy, p);
+}
+
+#[test]
 fn identical_whatever_the_thread_count() {
     // 20 s matches: 400 steps per episode; run past one rollover.
     let a = run(config(r#"{"threads": 1, "map": {}}"#), 460);

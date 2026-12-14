@@ -171,7 +171,13 @@ fn json_field<'a>(s: &'a str, key: &str) -> Option<&'a str> {
 
 fn parse_map_json(s: &str) -> Result<MapSpec, String> {
     let kind = json_field(s, "kind").ok_or("map spec without kind")?;
-    MapSpec::from_parts(kind, json_field(s, "map_seed"), json_field(s, "side"))
+    MapSpec::from_options(
+        kind,
+        json_field(s, "map_seed"),
+        json_field(s, "side"),
+        json_field(s, "profile"),
+        json_field(s, "pair_mode"),
+    )
 }
 
 fn json_str(s: &str) -> String {
@@ -368,6 +374,19 @@ impl Sim {
     pub fn bot_remove(&mut self, actor: u32) {
         self.bots.retain(|b| b.actor != actor);
     }
+    pub fn bot_set_knobs(&mut self, actor: u32, json: &str) -> Result<(), JsError> {
+        let b = self.bot_mut(actor)?;
+        let knobs = b
+            .scripted_knobs()
+            .ok_or_else(|| JsError::new("expected scripted policy"))?;
+        b.set_scripted_knobs(
+            knobs
+                .with_overrides(&parse_flat_json(json))
+                .map_err(|e| JsError::new(&e))?,
+        );
+        Ok(())
+    }
+
     /// Switch a bot's policy source; a change resets its memory.
     pub fn bot_set_policy(&mut self, actor: u32, policy: &str) -> Result<(), JsError> {
         let policy = parse_policy(policy)?;
@@ -389,8 +408,15 @@ impl Sim {
     /// awaiting (capture tick or null), first_of_life.
     pub fn bot_info(&self, actor: u32) -> Result<String, JsError> {
         let b = self.bot_ref(actor)?;
+        let knobs = b.scripted_knobs().map_or_else(
+            || "null".to_string(),
+            |k| {
+                let entries = k.values().map(|(key, v)| format!("{}:{v}", json_str(key)));
+                format!("{{{}}}", entries.join(","))
+            },
+        );
         Ok(format!(
-            "{{\"actor\":{},\"policy\":{},\"temperature\":{:?},\"reaction_ticks\":{},\"decisions\":{},\"dropped\":{},\"awaiting\":{},\"first_of_life\":{}}}",
+            "{{\"actor\":{},\"policy\":{},\"temperature\":{:?},\"reaction_ticks\":{},\"knobs\":{knobs},\"decisions\":{},\"dropped\":{},\"awaiting\":{},\"first_of_life\":{}}}",
             b.actor,
             json_str(b.config.policy.name()),
             b.config.temperature,
@@ -869,6 +895,8 @@ mod tests {
         assert_eq!(
             parse_map_json(r#"{"kind": "generated", "map_seed": "0x10", "side": "A"}"#),
             Ok(MapSpec::Generated {
+                profile: Default::default(),
+                pair_mode: Default::default(),
                 map_seed: 16,
                 player_side: sim::Side::A
             })
