@@ -27,7 +27,7 @@ mod perception;
 mod runtime;
 mod search;
 
-pub use runtime::{step_world, Bot, BotConfig, PolicySource};
+pub use runtime::{step_world, Bot, BotConfig, PolicySource, DELAY_CAPTURES};
 
 /// Version of the state layout (`features::STATE_FEATURES`).
 pub const STATE_LAYOUT: u32 = 2;

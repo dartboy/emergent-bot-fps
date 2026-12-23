@@ -49,7 +49,29 @@ Working on `bot-chase/phase-1` from `30314f5`. Saved the original Vite build und
 
 - On the fixed build the user rated inertia only and instant a dead heat. Inertia with delay was not in the top two. No setting is chosen yet. Inertia only misses after 13% of reversals, short of the 60-90% target, so a shorter delay has been suggested but not built.
 
-**Waiting for review.** Mechanical and delay checks passed. Classic tracks and wins fights. The setting choice is open. Phase 2 has not started.
+### Delay length comparison
+
+- The user asked for inertia only against a shorter and a longer delay. `BotConfig::delay_captures` sets the range in 50 ms captures. The default is still 2-4 (100-200 ms). Recordings store it, and `replay verify` rejects a recording with the wrong value.
+- Blind links are `?feel=X`, `Y` and `Z`, with the order under `localStorage` key `bot-playtest-delay`. Build: `target/client-phase-1c`.
+
+| Setting | Captures | Reversal trials with a miss | Doorway hits/shots |
+|---|---|---|---|
+| Inertia only | none | 8/60 (13%) | 60/79 |
+| Short | 1-2 (50-100 ms) | 37/60 (62%) | 29/60 |
+| Long | 2-3 (100-150 ms) | 44/60 (73%) | 20/47 |
+| Original delay | 2-4 (100-200 ms) | 45/60 (75%) | 15/50 |
+
+Rear attackers won every trial in all of them. Rows are in [classic.csv](bot-chase/classic.csv).
+
+### Setting chosen: inertia only
+
+- The user picked Y in the blind test. The revealed name was `inertia`: inertia with no perception delay.
+- `perception_delay` is now off by default in `BotConfig`, the trainer's `EnvConfig` and the client. Inertia stays on. This departs from C3 in the plan, which made a 100-200 ms delay a core rule in training and play.
+- Known cost: Classic misses after 13% of reversals, below the 60-90% target.
+- The delay code, its tests and the `?feel=` modes stay. The trainer config and manifests carry on/off but not the range. Add the range first if training ever uses a delay other than 100-200 ms.
+- `scenario_bot_v1.json` and `scenario_match_v1.json` regenerated with the new default. `bots_v1.json` keeps the delay on, so parity covers both. Workspace tests, 12 parity fixtures, client-v3, typecheck, `check_sampling.py` and `check_feel.py` pass. Build: `target/client-phase-1d`.
+
+**Phase 1 is done.** Mechanical and delay checks passed. Classic tracks and wins fights. The setting is inertia only. Phase 2 has not started. The steps below are how playtest A was first run.
 
 1. From the root serve the new build with `python -m http.server 5173 --bind 127.0.0.1 --directory target/client-phase-1`. In one tab visit [A](http://127.0.0.1:5173/?feel=A), [B](http://127.0.0.1:5173/?feel=B), [C](http://127.0.0.1:5173/?feel=C) in turn. Choose Procedural and Classic, keep temperature and extra reaction at zero. Rate fairness, readability and rematch interest 1–5 before revealing the shuffled order via `sessionStorage.getItem("bot-playtest-A")` in that tab's console.
 2. For the untrained model, load the ONNX and manifest from `target/hour-0` under Settings → Opponent. Try `?feel=inertia` then `?feel=delayed`. For the original use `python -m http.server 5174 --bind 127.0.0.1 --directory target/client-30314f5` and load the pair in `target/original/model`. All builds, models and recordings here are local under target and would be lost on cargo clean.

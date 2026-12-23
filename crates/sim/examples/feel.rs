@@ -23,14 +23,17 @@ fn main() {
         assert!(b.submit(b.awaiting().unwrap(), &logits));
     };
     eprintln!("mode,probe,metres,n,attacker,bot_head,bot_body,timeout,shots,hits,missed_shots,trials_with_miss,no_shots");
-    for (mode, inertia, perception_delay) in [
-        ("instant", false, false),
-        ("inertia", true, false),
-        ("delayed", true, true),
+    for (mode, inertia, perception_delay, delay_captures) in [
+        ("instant", false, false, [2, 4]),
+        ("inertia", true, false, [2, 4]),
+        ("short", true, true, [1, 2]),
+        ("long", true, true, [2, 3]),
+        ("delayed", true, true, [2, 4]),
     ] {
         let mut cfg = BotConfig {
             inertia,
             perception_delay,
+            delay_captures,
             ..Default::default()
         };
         if external {

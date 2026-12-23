@@ -247,7 +247,7 @@ impl Scenario {
 pub struct EnvConfig {
     #[serde(default = "enabled")]
     pub inertia: bool,
-    #[serde(default = "enabled")]
+    #[serde(default)]
     pub perception_delay: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenarios: Vec<Scenario>,

@@ -148,6 +148,7 @@ fn external(w: &World, actor: u32, delay: u64) -> Bot {
             reaction_delay: delay,
             inertia: false,
             perception_delay: false,
+            ..Default::default()
         },
     )
 }
@@ -448,6 +449,7 @@ fn delayed_frames_are_ordered_isolated_and_reset() {
             0,
             BotConfig {
                 policy: PolicySource::External,
+                perception_delay: true,
                 ..Default::default()
             },
         );

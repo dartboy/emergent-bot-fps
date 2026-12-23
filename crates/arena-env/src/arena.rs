@@ -425,6 +425,7 @@ impl Arena {
                         reaction_delay: 0,
                         inertia: c.inertia,
                         perception_delay: c.perception_delay,
+                        ..Default::default()
                     },
                 );
                 if let Some(mut knobs) = spec.scripted().expect("validated") {

@@ -91,6 +91,7 @@ for (const file of files) {
   for (const b of bots) {
     sim.bot_add(b.actor, b.policy, b.temperature ?? 0, b.reaction_ticks ?? 0);
     sim.bot_feel(b.actor, b.inertia ?? false, b.perception_delay ?? false);
+    if (b.delay_captures) sim.bot_delay(b.actor, ...b.delay_captures);
     if (b.knobs) sim.bot_set_knobs(b.actor, JSON.stringify(b.knobs));
   }
   let botBad = null;

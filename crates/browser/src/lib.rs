@@ -510,6 +510,18 @@ impl Sim {
         b.reset();
         Ok(())
     }
+    /// Range of the perception delay in captures of 50 ms, at most 4.
+    pub fn bot_delay(&mut self, actor: u32, min: u8, max: u8) -> Result<(), JsError> {
+        if min > max || max > 4 {
+            return Err(JsError::new(
+                "delay must be 0 to 4 captures, shortest first",
+            ));
+        }
+        let b = self.bot_mut(actor)?;
+        b.config.delay_captures = [min, max];
+        b.reset();
+        Ok(())
+    }
     pub fn bot_remove(&mut self, actor: u32) {
         self.bots.retain(|b| b.actor != actor);
     }
@@ -562,12 +574,14 @@ impl Sim {
             },
         );
         Ok(format!(
-            "{{\"actor\":{},\"policy\":{},\"temperature\":{:?},\"reaction_ticks\":{},\"inertia\":{},\"perception_delay\":{},\"knobs\":{knobs},\"decisions\":{},\"dropped\":{},\"awaiting\":{},\"first_of_life\":{}}}",
+            "{{\"actor\":{},\"policy\":{},\"temperature\":{:?},\"reaction_ticks\":{},\"inertia\":{},\"perception_delay\":{},\"delay_captures\":{:?},\"knobs\":{knobs},\"decisions\":{},\"dropped\":{},\"awaiting\":{},\"first_of_life\":{}}}",
             b.actor,
             json_str(b.config.policy.name()),
             b.config.temperature,
             b.config.reaction_delay,
-            b.config.inertia,b.config.perception_delay,
+            b.config.inertia,
+            b.config.perception_delay,
+            b.config.delay_captures,
             b.decisions(),
             b.dropped(),
             b.awaiting().map_or("null".to_string(), |t| t.to_string()),

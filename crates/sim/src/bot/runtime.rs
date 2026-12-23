@@ -79,7 +79,13 @@ pub struct BotConfig {
     pub reaction_delay: u64,
     pub inertia: bool,
     pub perception_delay: bool,
+    /// Shortest and longest perception delay, in captures of 50 ms. At most 4.
+    pub delay_captures: [u8; 2],
 }
+
+/// Default `BotConfig::delay_captures`: 100 to 200 ms. Used only when
+/// `perception_delay` is on, which it isn't by default.
+pub const DELAY_CAPTURES: [u8; 2] = [2, 4];
 
 impl Default for BotConfig {
     fn default() -> Self {
@@ -88,7 +94,8 @@ impl Default for BotConfig {
             temperature: 0.0,
             reaction_delay: 0,
             inertia: true,
-            perception_delay: true,
+            perception_delay: false,
+            delay_captures: DELAY_CAPTURES,
         }
     }
 }
@@ -228,7 +235,9 @@ impl Bot {
             p.weapon.ads_amount,
             &self.senses,
             self.sensor.planes(),
-            self.config.perception_delay,
+            self.config
+                .perception_delay
+                .then_some(self.config.delay_captures),
         );
         let frame = self.history.delivered();
         let silent = Senses::default();
@@ -478,6 +487,7 @@ mod tests {
                     reaction_delay: 0,
                     inertia: true,
                     perception_delay: true,
+                    delay_captures: DELAY_CAPTURES,
                 },
             );
             let mut k = b.scripted_knobs().unwrap();

@@ -198,6 +198,13 @@ pub(crate) fn parse(v: &Value, path: &str) -> Result<Recording, String> {
                 reaction_delay: b["reaction_ticks"].as_u64().unwrap_or(0),
                 inertia: b["inertia"].as_bool().unwrap_or(false),
                 perception_delay: b["perception_delay"].as_bool().unwrap_or(false),
+                delay_captures: match b.get("delay_captures") {
+                    None => sim::bot::DELAY_CAPTURES,
+                    Some(v) => serde_json::from_value(v.clone())
+                        .ok()
+                        .filter(|&[min, max]: &[u8; 2]| min <= max && max <= 4)
+                        .ok_or("bad delay_captures")?,
+                },
             },
         });
     }
@@ -691,6 +698,8 @@ pub fn generate_bots(
                     policy,
                     temperature,
                     reaction_delay: 0,
+                    // Off by default; on here so the fixture covers it.
+                    perception_delay: true,
                     ..Default::default()
                 },
             )

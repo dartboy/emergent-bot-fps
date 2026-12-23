@@ -47,11 +47,19 @@ impl History {
         self.frames.clear();
         self.next = 0;
     }
-    pub fn push(&mut self, pose: PrevObs, ads: f64, senses: &Senses, planes: &[u8], delayed: bool) {
-        if !delayed {
+    pub fn push(
+        &mut self,
+        pose: PrevObs,
+        ads: f64,
+        senses: &Senses,
+        planes: &[u8],
+        delay: Option<[u8; 2]>,
+    ) {
+        let [min, max] = delay.unwrap_or_default().map(u64::from);
+        if delay.is_none() {
             self.delay = 0;
         } else if pose.tick >= self.next {
-            let target = 2 + (self.rng.next_u64() % 3) as usize;
+            let target = (min + self.rng.next_u64() % (max - min + 1)) as usize;
             self.delay = if self.frames.is_empty() {
                 target
             } else {
@@ -106,7 +114,7 @@ fn damage_is_delivered_exactly_once() {
                 yaw: 0.0,
                 pitch: 0.0,
             };
-            h.push(pose, 0.0, &senses, &[], true);
+            h.push(pose, 0.0, &senses, &[], Some([2, 4]));
             let Some(f) = h.delivered() else { continue };
             let source = (f.pose.tick / 3) as usize;
             let damage = f.senses.damage_since_obs;

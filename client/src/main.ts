@@ -275,7 +275,9 @@ async function main() {
       const mode = feelMode();
       const defaults = botPolicy() === "external" ? model?.manifest.bot_settings : undefined;
       host.sim.bot_feel(OPPONENT, mode ? mode !== "instant" : defaults?.inertia ?? true,
-        mode ? mode === "delayed" : defaults?.perception_delay ?? true);
+        mode ? !["instant", "inertia"].includes(mode) : defaults?.perception_delay ?? false);
+      if (mode === "short") host.sim.bot_delay(OPPONENT, 1, 2);
+      if (mode === "long") host.sim.bot_delay(OPPONENT, 2, 3);
     }
     model?.reset();
     mapSpec = spec;
@@ -574,20 +576,20 @@ async function main() {
 
   /** Recording fields for the bot. A model bot is listed under `agents`, not `bots`:
    *  `replay verify` re-runs `bots`, and a model cannot run there (its commands are recorded). */
-  function botRecordingFields(bot: { policy: string; temperature: number; reaction_ticks: number; inertia: boolean; perception_delay: boolean; knobs: Record<string, number> | null }) {
+  function botRecordingFields(bot: { policy: string; temperature: number; reaction_ticks: number; inertia: boolean; perception_delay: boolean; delay_captures: [number, number]; knobs: Record<string, number> | null }) {
     if (bot.policy === "external") {
       return {
         opponent: "external",
         bots: [],
         agents: [
           { actor: PLAYER, policy: "player", temperature: 0 },
-          { actor: OPPONENT, policy: "external", temperature: bot.temperature, reaction_ticks: bot.reaction_ticks, inertia: bot.inertia, perception_delay: bot.perception_delay, model_id: model!.manifest.model_id },
+          { actor: OPPONENT, policy: "external", temperature: bot.temperature, reaction_ticks: bot.reaction_ticks, inertia: bot.inertia, perception_delay: bot.perception_delay, delay_captures: bot.delay_captures, model_id: model!.manifest.model_id },
         ],
       };
     }
     return {
       opponent: "external",
-      bots: [{ actor: OPPONENT, policy: bot.policy, temperature: bot.temperature, reaction_ticks: bot.reaction_ticks, inertia: bot.inertia, perception_delay: bot.perception_delay, knobs: bot.knobs }],
+      bots: [{ actor: OPPONENT, policy: bot.policy, temperature: bot.temperature, reaction_ticks: bot.reaction_ticks, inertia: bot.inertia, perception_delay: bot.perception_delay, delay_captures: bot.delay_captures, knobs: bot.knobs }],
     };
   }
 
@@ -1096,20 +1098,22 @@ main().catch((e) => {
   fatal(String(e));
 });
 
-// Developer comparison. A/B/C share one blind permutation in this browser, across tabs.
+// Developer comparisons. Each trio shares one blind permutation in this browser, across tabs.
 function feelMode(): string | undefined {
   const mode = new URLSearchParams(location.search).get("feel") ?? "";
-  const choices = ["instant", "inertia", "delayed"];
-  if (choices.includes(mode)) return mode;
-  const index = ["A", "B", "C"].indexOf(mode);
-  if (index < 0) return;
-  const key = "bot-playtest-A2";
+  if (["instant", "inertia", "short", "long", "delayed"].includes(mode)) return mode;
+  const [letters, key, choices] = "XYZ".includes(mode)
+    ? ["XYZ", "bot-playtest-delay", ["inertia", "short", "long"]] as const
+    : ["ABC", "bot-playtest-A2", ["instant", "inertia", "delayed"]] as const;
+  const index = letters.indexOf(mode);
+  if (mode.length !== 1 || index < 0) return;
   if (!localStorage.getItem(key)) {
-    for (let i = choices.length - 1; i > 0; i--) {
+    const order: string[] = [...choices];
+    for (let i = order.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
-      [choices[i], choices[j]] = [choices[j], choices[i]];
+      [order[i], order[j]] = [order[j], order[i]];
     }
-    localStorage.setItem(key, JSON.stringify(choices));
+    localStorage.setItem(key, JSON.stringify(order));
   }
   return JSON.parse(localStorage.getItem(key)!)[index];
 }
