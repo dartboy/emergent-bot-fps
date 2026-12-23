@@ -1096,20 +1096,20 @@ main().catch((e) => {
   fatal(String(e));
 });
 
-// Developer comparison. A/B/C share one blind permutation in the current tab.
+// Developer comparison. A/B/C share one blind permutation in this browser, across tabs.
 function feelMode(): string | undefined {
   const mode = new URLSearchParams(location.search).get("feel") ?? "";
   const choices = ["instant", "inertia", "delayed"];
   if (choices.includes(mode)) return mode;
   const index = ["A", "B", "C"].indexOf(mode);
   if (index < 0) return;
-  const key = "bot-playtest-A";
-  if (!sessionStorage.getItem(key)) {
+  const key = "bot-playtest-A2";
+  if (!localStorage.getItem(key)) {
     for (let i = choices.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [choices[i], choices[j]] = [choices[j], choices[i]];
     }
-    sessionStorage.setItem(key, JSON.stringify(choices));
+    localStorage.setItem(key, JSON.stringify(choices));
   }
-  return JSON.parse(sessionStorage.getItem(key)!)[index];
+  return JSON.parse(localStorage.getItem(key)!)[index];
 }

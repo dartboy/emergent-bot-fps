@@ -35,6 +35,20 @@ Working on `bot-chase/phase-1` from `30314f5`. Saved the original Vite build und
 - Review found that a change of delay lost the damage amount of a skipped frame and reported a repeated frame's amount twice (about 0.8% of captures each). `perception.rs` now adds skipped damage to the next delivery and reports none on a repeat. Damage direction and sound were unaffected.
 - `damage_is_delivered_exactly_once` covers both cases. Workspace tests and all 12 parity fixtures pass without regeneration, and the Classic probe scores are unchanged. `target/client-phase-1` and the hour 0 results predate this fix.
 
+### Playtest A, first try: spinning bots
+
+- The user found only A playable. The other two spun or never locked on. The fixed probes hold the bot still in an empty arena and could not show this.
+- On real maps against a sprinting player that never shoots, instant Classic turned over 540 degrees in 28% of seconds. `brake` allowed for coasting that instant turning does not have, so corrections flipped sign at full speed. It now knows the turning mode.
+- Facing a hit or sound within 10 degrees, Classic resumed the search hint before the delayed image showed the source, and swung up to about 50 degrees away. It now holds the heading while the cue lasts.
+- With delay, sights narrowed the view and lost close targets on a reversal. Scripted bots with delayed sight now fire from the hip within 8 m. At 4 m with a reversal every 40 ticks, hits rose from 3 of 73 shots to 27 of 100.
+- Tried and dropped: extrapolating a lost target for 300 ms. No clear gain.
+- Two regression tests in `bots.rs`, both failing without the first two fixes. `bots_v1.json` and [classic.csv](bot-chase/classic.csv) regenerated. Delayed reversals with a miss are now 45 of 60 (75%), and rear attackers still win every trial.
+- The A/B/C order was stored per tab, so opening each link in a new tab reshuffled it and could repeat a mode. It is now shared across the browser under `localStorage` key `bot-playtest-A2`. New build: `target/client-phase-1b`. The hour 0 scores do not use the scripted brain and still stand.
+
+### Playtest A, second try
+
+- On the fixed build the user rated inertia only and instant a dead heat. Inertia with delay was not in the top two. No setting is chosen yet. Inertia only misses after 13% of reversals, short of the 60-90% target, so a shorter delay has been suggested but not built.
+
 **Waiting for review.** Mechanical and delay checks passed. Classic tracks and wins fights. The setting choice is open. Phase 2 has not started.
 
 1. From the root serve the new build with `python -m http.server 5173 --bind 127.0.0.1 --directory target/client-phase-1`. In one tab visit [A](http://127.0.0.1:5173/?feel=A), [B](http://127.0.0.1:5173/?feel=B), [C](http://127.0.0.1:5173/?feel=C) in turn. Choose Procedural and Classic, keep temperature and extra reaction at zero. Rate fairness, readability and rematch interest 1–5 before revealing the shuffled order via `sessionStorage.getItem("bot-playtest-A")` in that tab's console.

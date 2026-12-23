@@ -16,6 +16,8 @@ use crate::{
 const AREA: usize = N * N;
 const TURN: f64 = 54.0;
 const MS: u32 = 50;
+/// Metres within which a bot with delayed sight doesn't aim down sights.
+const HIP_RANGE: f64 = 8.0;
 type State = [f32; STATE_SIZE];
 
 #[derive(Clone, Copy)]
@@ -115,6 +117,8 @@ pub(super) struct ScriptedBrain {
     rng: Rng,
     m: Memory,
     search: Search,
+    /// Whether turns coast to a stop (`BotConfig::inertia`).
+    pub inertia: bool,
 }
 
 impl ScriptedBrain {
@@ -125,6 +129,7 @@ impl ScriptedBrain {
             m: Memory::default(),
             // Its own stream, so search draws never shift the brain's.
             search: Search::new(Rng::from_state(stream.state() ^ 0x5345_4152_4348_5f31)),
+            inertia: true,
         }
     }
     pub fn reset(&mut self) {
@@ -154,7 +159,7 @@ impl ScriptedBrain {
         let k = if self.m.hunter { Knobs::default() } else { k };
         if k == Knobs::default() && seen.is_none() {
             self.m.previous = None;
-            return scripted_logits_guided(v, s, Some(hint), out);
+            return scripted_logits_guided(v, s, Some(hint), self.inertia, out);
         }
         let m = &mut self.m;
         let heading = search_heading(s);
@@ -188,7 +193,7 @@ impl ScriptedBrain {
                     m.needs_distance = true;
                     if m.tags >= k.tags_to_hunt {
                         m.hunter = true;
-                        return scripted_logits_guided(v, s, Some(hint), out);
+                        return scripted_logits_guided(v, s, Some(hint), self.inertia, out);
                     }
                     m.mode = Mode::Flee {
                         left: k.flee_ms,
@@ -302,7 +307,9 @@ impl ScriptedBrain {
                 buttons[0] = s[21] > 0.0
                     && (t.x + t.age * m.velocity[0]).abs().max(t.y.abs()) < k.fire_cone_deg
                     && m.trigger(k);
-                buttons[1] = m.ads;
+                // Sights narrow the view. Up close, a delayed bot would lose
+                // a target that changes direction, so it fires from the hip.
+                buttons[1] = m.ads && (s[57] == 0.0 || t.distance > HIP_RANGE);
                 if buttons[0] {
                     mv[0] = m.strafe * k.strafe_while_firing;
                 }
@@ -321,7 +328,7 @@ impl ScriptedBrain {
             m.movement(&mut self.rng, k, s, front, &mut mv, &mut buttons);
         }
         let mut request = look.map(|a| a / TURN);
-        super::policy::brake(&mut request, s);
+        super::policy::brake(&mut request, s, self.inertia);
         intent_logits(mv, request, buttons, out);
     }
 }

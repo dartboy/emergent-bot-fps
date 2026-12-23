@@ -30,7 +30,7 @@ const PLANE: usize = N * N;
 /// toward the last hit or the loudest sound, or wander forward and steer
 /// away from walls. Reloads when empty, or below half when idle.
 pub fn scripted_logits(vision: &[f32], state: &[f32; STATE_SIZE], out: &mut [f32; LOGITS_SIZE]) {
-    scripted_logits_guided(vision, state, None, out)
+    scripted_logits_guided(vision, state, None, true, out)
 }
 
 /// [`scripted_logits`] with a search hint: when wandering (nothing seen,
@@ -41,6 +41,7 @@ pub fn scripted_logits_guided(
     vision: &[f32],
     state: &[f32; STATE_SIZE],
     hint: Option<f64>,
+    inertia: bool,
     out: &mut [f32; LOGITS_SIZE],
 ) {
     assert!(vision.len() >= VISION_SIZE);
@@ -104,6 +105,9 @@ pub fn scripted_logits_guided(
             _ => {
                 let wall = centre > WALL_AHEAD;
                 look[0] = match hint {
+                    // Facing the last hit or sound. Hold that heading: with
+                    // delayed sight its source may not be in the image yet.
+                    _ if turn_to.is_some() && !wall => 0.0,
                     Some(h) if wall => 0.17f64.copysign(h),
                     Some(h) => h.clamp(-30.0, 30.0) / DEG_PER_DECISION,
                     None if wall => 0.17,
@@ -117,15 +121,16 @@ pub fn scripted_logits_guided(
         }
         buttons[5] = mag_fraction < 0.5 && reserve > 0.0;
     }
-    brake(&mut look, state);
+    brake(&mut look, state, inertia);
     intent_logits(mv, look, buttons, out);
 }
 
 // Allow for the tick before a decision starts and the distance covered
 // braking at 180 deg/s per tick. Avoid full corrections on small errors.
-pub(super) fn brake(look: &mut [f64; 2], state: &[f32; STATE_SIZE]) {
+// Without inertia a turn stops at once, so only that tick counts.
+pub(super) fn brake(look: &mut [f64; 2], state: &[f32; STATE_SIZE], inertia: bool) {
     let [x, y] = [state[54] as f64, state[55] as f64];
-    let speed = (x * x + y * y).sqrt();
+    let speed = if inertia { (x * x + y * y).sqrt() } else { 0.0 };
     for (a, v) in look.iter_mut().zip([x, y]) {
         let coast = v * (1. / 3. + speed);
         *a = (*a - coast) * 0.75;

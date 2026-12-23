@@ -553,3 +553,61 @@ fn all_guess_choices_are_sampled_but_inert() {
         reference.after_step(&w);
     }
 }
+
+/// Seconds in which Classic turned more than a full circle and a half, on
+/// real maps against a player who sprints, jumps and changes direction.
+#[test]
+fn classic_does_not_spin_in_any_feel_mode() {
+    for (inertia, perception_delay) in [(false, false), (true, false), (true, true)] {
+        let mut spins = 0;
+        for seed in 0..4u64 {
+            let mut w = duel_map(&seed.to_string(), seed);
+            let config = BotConfig {
+                inertia,
+                perception_delay,
+                ..Default::default()
+            };
+            let mut b = Bot::new(seed, 1, config);
+            let mut turned = 0.0;
+            for t in 0..1800u64 {
+                b.capture(&w);
+                let mut cmd = [0.; 20];
+                cmd[0] = if (t / 37) % 2 == 0 { 1. } else { -1. };
+                cmd[1] = 0.8;
+                cmd[2] = 0.1 * cmd[0];
+                cmd[6] = f32::from((t / 20) % 4 == 0);
+                cmd[8] = 1.;
+                step_world(&mut w, std::slice::from_mut(&mut b), &mut cmd);
+                turned += 18. * cmd[12].abs();
+                if t % 60 == 59 {
+                    spins += u32::from(turned > 540.);
+                    turned = 0.;
+                }
+            }
+        }
+        assert_eq!(spins, 0, "inertia {inertia}, delay {perception_delay}");
+    }
+}
+
+/// Delayed sight shows the source of a hit or sound late. Once facing it, the
+/// bot must hold that heading, not follow the search hint away from it.
+#[test]
+fn classic_holds_its_heading_toward_a_hit_or_sound() {
+    use sim::bot::policy::scripted_logits_guided;
+    let vision = vec![0.; sim::bot::VISION_SIZE];
+    let look = |cue: Option<usize>| {
+        let mut state = [0.; sim::bot::STATE_SIZE];
+        if let Some(i) = cue {
+            state[i] = 1.;
+        }
+        let mut l = [0.; LOGITS_SIZE];
+        scripted_logits_guided(&vision, &state, Some(-30.), true, &mut l);
+        LOOK_BINS[(0..21)
+            .max_by(|&a, &b| l[4 + a].total_cmp(&l[4 + b]))
+            .unwrap()]
+    };
+    assert!(look(None) < 0., "searching follows the hint");
+    // Damage from straight ahead, then a sound from straight ahead.
+    assert_eq!(look(Some(33)), 0.);
+    assert_eq!(look(Some(34)), 0.);
+}

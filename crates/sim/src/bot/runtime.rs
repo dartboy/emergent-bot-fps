@@ -257,6 +257,7 @@ impl Bot {
         self.awaiting = Some(t);
         match self.config.policy {
             PolicySource::Scripted(_) => {
+                self.brain.inertia = self.config.inertia;
                 self.brain.decide(
                     self.scripted_knobs().unwrap(),
                     &self.vision,
