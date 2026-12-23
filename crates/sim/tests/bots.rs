@@ -493,3 +493,63 @@ fn delayed_frames_are_ordered_isolated_and_reset() {
         assert_eq!(b.state()[56], 0.);
     }
 }
+
+#[test]
+fn damage_sound_and_ads_use_the_delivered_pose() {
+    let mut w = facing();
+    let mut b = external(&w, 0, 0);
+    b.config.perception_delay = true;
+    let mut cmd = [0.; 20];
+    // At tick zero, record a shot from ahead. The listener then turns right.
+    for t in 0..=15 {
+        if b.capture(&w) {
+            let s = b.state();
+            let source = t as i32 - (12. * s[57]) as i32;
+            if t > 0 {
+                assert!(s[19] < 1.);
+                assert!(s[26] > 0.);
+            }
+            if s[56] == 0. || source == 0 {
+                assert!(s[31..42].iter().all(|&x| x == 0.));
+                assert_eq!(s[60], 0.);
+            } else if source == 3 {
+                assert!(s[31] > 0. && s[32] < -0.8 && s[33].abs() < 1e-5);
+                assert!(s[40] > 0. && s[34] == 0.);
+                assert!(s[60] > 0. && s[60] < s[26]);
+                assert!((s[58] - 0.3).abs() < 1e-5);
+                return;
+            }
+        }
+        cmd[14] = if t == 0 { 1. } else { 0. };
+        cmd[2] = if (1..=5).contains(&t) { 1. } else { 0. };
+        cmd[5] = 1.;
+        w.step(&cmd, &[]);
+        b.after_step(&w);
+    }
+    panic!("never delivered the first shot");
+}
+
+#[test]
+fn all_guess_choices_are_sampled_but_inert() {
+    let mut w = facing();
+    let mut b = external(&w, 0, 0);
+    b.config.inertia = true;
+    let mut reference = b.clone();
+    let mut cmd = [0.; 20];
+    for t in 0..36 {
+        if b.capture(&w) {
+            assert!(reference.capture(&w));
+            assert_eq!(reference.state(), b.state());
+            let mut l = turn_right_logits();
+            assert!(reference.submit(t, &l));
+            let choice = t as usize / 3;
+            l[52 + choice] = 100.;
+            assert!(b.submit(t, &l));
+            assert_eq!(b.last_action().unwrap().marker as usize, choice);
+            assert!(b.state()[61..].iter().all(|&x| x == 0.));
+        }
+        assert_eq!(b.command(t), reference.command(t));
+        step_world(&mut w, std::slice::from_mut(&mut b), &mut cmd);
+        reference.after_step(&w);
+    }
+}

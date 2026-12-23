@@ -34,13 +34,13 @@ impl ScriptedPreset {
         match self {
             Self::Classic => {}
             Self::Hesitant => {
-                k.fire_delay_min_ms = 300;
-                k.fire_delay_max_ms = 800;
+                k.fire_delay_min_ms = 250;
+                k.fire_delay_max_ms = 650;
                 k.burst_ms = 250;
                 k.burst_pause_ms = 350;
             }
             Self::Overcorrector => {
-                k.aim_gain = 0.5;
+                k.aim_gain = 0.65;
                 k.aim_lead = -0.65;
                 k.overshoot = 1.3;
                 k.aim_noise_deg = 0.4;
@@ -57,7 +57,7 @@ impl ScriptedPreset {
                 k.hold_scan_deg = 70.0;
             }
             Self::Parkour => {
-                k.aim_gain = 0.75;
+                k.aim_gain = 0.85;
                 k.aim_lead = -0.25;
                 k.fire_delay_min_ms = 100;
                 k.fire_delay_max_ms = 250;

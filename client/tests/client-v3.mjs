@@ -82,6 +82,19 @@ console.log("OK match rules, filters, mixed input, ZIP, 1201 hashes with and wit
 {
   const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null } });
   try {
+    const { checkManifest, ModelPolicy } = await server.ssrLoadModule("/src/model.ts");
+    const folder = process.env.FPS_TEST_MODEL;
+    if (folder) {
+      const m = JSON.parse(readFileSync(folder + "/manifest.json", "utf8"));
+      assert.deepEqual(checkManifest(m, layout), []);
+      const legacy = { ...m, contracts: { ...m.contracts, policy_contract: 2 } };
+      assert.ok(checkManifest(legacy, layout).some(x => x.startsWith("policy_contract")));
+      assert.ok(checkManifest({ ...m, bot_settings: {} }, layout).length);
+      assert.ok(checkManifest({ ...m, action: {} }, layout).length);
+      const net = await ModelPolicy.create(m, new Uint8Array(readFileSync(folder + "/" + m.onnx_file)));
+      await net.release();
+      console.log("OK model", m.model_id);
+    }
     let stored = '{"opponent":"scripted"}';
     Object.defineProperty(globalThis, "localStorage", { value: {
       getItem: () => stored, setItem: (_, value) => { stored = value; },

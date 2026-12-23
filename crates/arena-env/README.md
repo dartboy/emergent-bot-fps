@@ -34,7 +34,7 @@ same keyword-only `knobs` and `jitter` in `set_policy` as in config. Each
 episode applies overrides to the preset, then draws jitter in [0, 1] on a
 separate stream for each actor. Temperature remains positional.
 
-Supply float32 logits shaped [2 × worlds, 52] to `env.step(logits)`.
+Supply float32 logits shaped [2 × worlds, 64] to `env.step(logits)`.
 Both external slots receive observations and accept actions identically.
 The trainer chooses which slots learn. For example, train on even rows
 and dispatch valid odd rows to a frozen model by `assignment_id[world]`.

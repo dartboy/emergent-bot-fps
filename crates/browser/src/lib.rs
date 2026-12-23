@@ -461,7 +461,7 @@ impl Sim {
         self.commands.len()
     }
 
-    // ---- bots (sim::bot; policy contract v2)
+    // ---- bots (sim::bot; policy contract v3)
     /// Let a bot drive `actor`, whose world controller must be external (the
     /// player slot, or the opponent slot of a world built `with_opponent(..,
     /// "external")`). `policy`: `scripted`, `random` or `external` (a model

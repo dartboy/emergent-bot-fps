@@ -23,6 +23,7 @@ struct Target {
     x: f64,
     y: f64,
     distance: f64,
+    age: f64,
 }
 
 fn target(v: &[f32], s: &State) -> Option<Target> {
@@ -57,6 +58,7 @@ fn target(v: &[f32], s: &State) -> Option<Target> {
     Some(Target {
         x: angle(i % N) - 180. * s[58] as f64,
         y: -angle(i / N) - 180. * s[59] as f64,
+        age: 4. * s[57] as f64,
         distance: 5.0 / v[i] as f64 - 5.0,
     })
 }
@@ -148,11 +150,13 @@ impl ScriptedBrain {
 
     pub fn decide(&mut self, k: Knobs, v: &[f32], s: &State, out: &mut [f32; LOGITS_SIZE]) {
         let hint = self.search.update(s, wall_ahead(v));
-        if k == Knobs::default() || self.m.hunter {
+        let seen = target(v, s);
+        let k = if self.m.hunter { Knobs::default() } else { k };
+        if k == Knobs::default() && seen.is_none() {
+            self.m.previous = None;
             return scripted_logits_guided(v, s, Some(hint), out);
         }
         let m = &mut self.m;
-        let seen = target(v, s);
         let heading = search_heading(s);
         let [left, front, right] = lanes(v);
         let open = if left.min(right) >= front {
@@ -295,8 +299,9 @@ impl ScriptedBrain {
             let aim = m.aim(&mut self.rng, k, t, s);
             look = aim;
             if !tag {
-                buttons[0] =
-                    s[21] > 0.0 && t.x.abs().max(t.y.abs()) < k.fire_cone_deg && m.trigger(k);
+                buttons[0] = s[21] > 0.0
+                    && (t.x + t.age * m.velocity[0]).abs().max(t.y.abs()) < k.fire_cone_deg
+                    && m.trigger(k);
                 buttons[1] = m.ads;
                 if buttons[0] {
                     mv[0] = m.strafe * k.strafe_while_firing;
@@ -330,7 +335,13 @@ impl Memory {
             if dx * self.velocity[0] < -0.15 {
                 self.reversal = 3;
             }
-            self.velocity = [(dx + self.velocity[0]) * 0.5, (dy + self.velocity[1]) * 0.5];
+            // Repeated frames provide no new speed measurement. Skips span two periods.
+            let periods = 1. + last.age - t.age;
+            if periods > 0. {
+                for (v, d) in self.velocity.iter_mut().zip([dx, dy]) {
+                    *v = 0.5 * (*v + (d / periods).clamp(-6., 6.));
+                }
+            }
             self.tracking_ms = self.tracking_ms.saturating_add(MS);
         } else {
             self.velocity = [0.0; 2];
@@ -352,7 +363,7 @@ impl Memory {
         let r = k.aim_noise_deg * (-2.0 * ln(1.0 - rng.randf())).sqrt();
         let a = TAU * rng.randf();
         [
-            t.x * (k.aim_gain + extra) + k.aim_lead * self.velocity[0] + r * cos(a),
+            t.x * (k.aim_gain + extra) + (t.age + k.aim_lead + 1.) * self.velocity[0] + r * cos(a),
             t.y * k.aim_gain + k.aim_lead * self.velocity[1] + r * sin(a),
         ]
     }

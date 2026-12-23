@@ -380,13 +380,13 @@ impl Bot {
             .any(|p| p[2] & crate::level::flags::OPPONENT != 0)
     }
 
-    /// Raw observation planes (format v5) of the latest capture.
+    /// Packed observation planes of the delivered frame, or encoded silence.
     pub fn planes(&self) -> &[u8] {
         self.history
             .delivered()
             .map_or(&self.history.empty, |f| &f.planes)
     }
-    /// Decoded `[10, 96, 96]` vision tensor of the latest capture.
+    /// Decoded `[10, 96, 96]` vision tensor of the delivered frame.
     pub fn vision(&self) -> &[f32] {
         &self.vision
     }

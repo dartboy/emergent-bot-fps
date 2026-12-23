@@ -86,6 +86,8 @@ for (const file of files) {
   // Recordings made with bots: re-run them in WASM; their stepped commands
   // must equal the recorded ones (native-vs-WASM parity of the bot code).
   const bots = Array.isArray(rec.bots) ? rec.bots.filter((b) => typeof b === "object") : [];
+  // Temporary arena-env probes supply the exact external decisions as well.
+  if (rec.test_decisions) bots.push(rec.agents[0]);
   for (const b of bots) {
     sim.bot_add(b.actor, b.policy, b.temperature ?? 0, b.reaction_ticks ?? 0);
     sim.bot_feel(b.actor, b.inertia ?? false, b.perception_delay ?? false);
@@ -101,6 +103,13 @@ for (const file of files) {
     cmd.set(rec.commands[i], 0); // actor 0, or every actor in bot recordings
     assist.set(rec.assist[i], 0);
     sim.step(cmd, assist);
+    if (rec.test_decisions && i % 3 === 0) {
+      const { state, logits } = rec.test_decisions[i / 3];
+      const ptr = sim.bot_state_ptr(0);
+      const got = new Float32Array(wasmMemory.buffer, ptr, 76);
+      if (state.some((x, j) => got[j] !== Math.fround(x))) throw new Error("state mismatch at " + i);
+      if (!sim.bot_submit(0, i, new Float32Array(logits))) throw new Error("submit failed at " + i);
+    }
     if (bots.length) {
       const got = new Float32Array(wasmMemory.buffer, sim.commands_ptr(), sim.commands_len());
       for (const b of bots) {

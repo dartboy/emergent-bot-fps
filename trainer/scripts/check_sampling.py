@@ -3,7 +3,7 @@
     uv run python scripts/check_sampling.py
 
 Holds random logits fixed per slot for many steps and compares what the
-environment sampled (act_move, act_look, act_buttons) with fps_trainer.model.score:
+environment sampled (act_move, act_look, act_buttons, act_marker) with fps_trainer.model.score:
 per-component frequencies and means, and E[log p] against -entropy. A mismatch
 here (bin order, temperature, spread clamp) would make PPO's ratios wrong.
 """
@@ -19,6 +19,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from arena_env import ArenaEnv
+from fps_trainer.train import policy_kl
 from fps_trainer.model import MARKER, LOGITS_SIZE, BUTTONS, LOOK_X, LOOK_Y, MOVE_MEAN, MOVE_SPREAD, score
 
 T = 0.7
@@ -80,4 +81,17 @@ for s in slots:
     assert z_mean.max() < 5 and np.all(np.abs(ratio_std - 1) < 0.1) and abs(gap_z) < 5, "move or log-prob mismatch"
 print(f"largest look/button/marker frequency z-score: {worst:.1f}")
 assert worst < 5, "look or button frequencies do not match the scored distribution"
-print("sampling matches")
+# Isolate the new head. Only the selected log probability and KL should change.
+base = torch.zeros(12, LOGITS_SIZE)
+shifted = base.clone()
+shifted[:, MARKER.start] = 4
+actions = (torch.zeros(12, 2), torch.zeros(12, 2, dtype=torch.long),
+           torch.zeros(12, 6), torch.arange(12), T)
+lp0, ent0 = score(base, *actions)
+lp1, ent1 = score(shifted, *actions)
+torch.testing.assert_close(ent0, ent1)
+dist = torch.distributions.Categorical
+a, b = [dist(logits=x[:, MARKER] / T) for x in (shifted, base)]
+torch.testing.assert_close(lp1 - lp0, a.log_prob(actions[3]) - b.log_prob(actions[3]))
+torch.testing.assert_close(policy_kl(shifted, base, T), torch.distributions.kl_divergence(a, b))
+print("sampling, marker KL and entropy exclusion match")

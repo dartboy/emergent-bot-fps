@@ -49,6 +49,6 @@ pub const VISION_SIZE: usize =
 pub const HIDDEN_SIZE: usize = 256;
 /// A capture happens on every tick whose number is a multiple of this (20 Hz).
 pub const DECISION_EVERY: u64 = 3;
-/// Controls are neutralised once the held decision is this many ticks past
+/// Movement and buttons release and the motor brakes once the held decision is this many ticks past
 /// its scheduled start without a fresh one (250 ms).
 pub const STALE_TICKS: u64 = 15;

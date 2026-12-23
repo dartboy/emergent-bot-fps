@@ -94,7 +94,7 @@ Export one downloadable archive per session. Give each file a schema version and
 - For an initial 20 Hz imitation dataset, pair the pre-action observation at t with mean movement/look rates over t through t+2 and button occupancy per tick. Preserve brief presses in the raw data. A proposed held-action target uses any press for jump/reload and majority occupancy for other buttons. Flag short taps and release/repress patterns that a held action cannot reproduce. Discard partial windows across resets or gaps. Keep sequences ordered and split evaluation by session.
 - At 20 Hz one view produces about 126.6 MiB per minute before compression (observation format v5). Stream bounded chunks to browser storage or downloadable segments. Surface dropped samples, storage failures and incomplete sessions. Never silently relabel a missing frame. Flush on stop and preserve completed chunks.
 - **Versions**: a recording replays only in the sim version that wrote it. Replay, extraction, the client viewer and the parity test refuse other versions and name both. `replay rehash` re-runs an older recording's inputs to make a new-version fixture (not for bot recordings).
-- **Imitation datasets** (`fps-extract`): verified human recordings become per-match arrays (packed vision, 52 state floats, 10 action labels, flags). Vision is stored as zstd-9 chunks of 64 rows (`<id>-vision.zst` and `<id>-vision-index.npy`, `vision_codec` in the manifest), about 0.32 GB per hour of play, and streamed chunk by chunk when loading.
+- **Imitation datasets** (`fps-extract`): verified human recordings become per-match arrays (packed vision, 76 state floats, 10 action labels, flags). Vision is stored as zstd-9 chunks of 64 rows (`<id>-vision.zst` and `<id>-vision-index.npy`, `vision_codec` in the manifest), about 0.32 GB per hour of play, and streamed chunk by chunk when loading.
 - Verify alignment by changing only the current look command in a replay. The current image and state must match, while the next pose must differ. Compare same-build state hashes under identical inputs, seeds and tuning.
 
 ## Observation format v5
@@ -143,11 +143,11 @@ The Rust sensor writes all three planes into reusable byte storage. Copy the fin
 - Transfer pooled ArrayBuffers to the worker and return them for reuse. Keep one inference in flight and at most one newer pending snapshot. Replace stale pending work, count drops and report tick gaps. Skip capture if the ring is full. Never block rendering for inference.
 - Apply decisions on the schedule in "Decision timing" below. Hold movement and look rates between decisions. Hold all six buttons and let the pawn derive edges once per tick. Neutralize controls after 250 ms without a fresh result. Reject stale episode IDs and out-of-order results. Clear hidden state, prior transforms and controls on respawn.
 
-## Policy contract v2
+## Policy contract v3
 
-Replaces the external policy contract v1. The same contract serves the browser (ONNX Runtime Web), the training environment and the scripted and random stand-in policies: every policy source reads the same vision and state tensors and returns the same logits, and Rust code in `sim::bot` builds the inputs and decodes the outputs for every target. The reasoning is in `docs/archive/bot-plan.md`.
+Replaces the policy contract v2. The same contract serves the browser (ONNX Runtime Web), the training environment and the scripted and random stand-in policies: every policy source reads the same vision and state tensors and returns the same logits, and Rust code in `sim::bot` builds the inputs and decodes the outputs for every target. The reasoning is in `docs/archive/bot-plan.md`.
 
-Version constants: `OBSERVATION_FORMAT = 5`, `STATE_LAYOUT = 1`, `ACTION_LAYOUT = 1`, `POLICY_CONTRACT = 2`.
+Version constants: `OBSERVATION_FORMAT = 5`, `STATE_LAYOUT = 2`, `ACTION_LAYOUT = 2`, `POLICY_CONTRACT = 3`.
 
 ### Model tensors
 
@@ -156,9 +156,9 @@ A model is an ONNX file plus a JSON manifest. Float32, batch one, a single recur
 | Tensor | Shape | Contents |
 | --- | --- | --- |
 | `vision` | [1,10,96,96] | Decoded vision planes, below |
-| `state` | [1,52] | State features, below |
+| `state` | [1,76] | State features, below |
 | `hidden_in` | [1,256] | Last committed GRU state, zero after a reset |
-| `logits` | [1,52] | Action logits, below |
+| `logits` | [1,64] | Action logits, below |
 | `hidden_out` | [1,256] | Updated GRU state |
 
 Each actor owns its hidden state. Reset it to zero on the actor's own respawn, on a new round or map, and on a model change. Commit `hidden_out` once per accepted decision. Keep a CPU copy for failover.
@@ -179,7 +179,7 @@ Decoded from observation format v5, rows from the top:
 
 The other flag bits (interactable, walkable, hazard, destructible, moving, friendly, climbable) stay in the observation bytes for experiments and are not model inputs.
 
-### State layout v1
+### State layout v2
 
 Every value is known at capture time, from the observing pawn and what it has perceived. Feature = clip(raw / divisor, lo, hi). Non-finite values become 0. Directions use the bot frame: right and forward from yaw only, world up. Angles that turn the view are positive right and up, matching the look outputs.
 
@@ -210,12 +210,16 @@ Every value is known at capture time, from the observing pawn and what it has pe
 | 32–33 | Damage direction: I × sin θ, I × cos θ | — | 1 | ±1 |
 | 34–41 | Hearing sectors 0–7 | loudness | 1 | 0–2 |
 | 42–51 | Previous tick's applied `InputState`, in `InputState` order | as applied | 1 | — |
+| 52–55 | Requested then end-of-tick turn speeds, right and up | fraction of max rate | 1 | ±1 |
+| 56–60 | Frame valid, age, yaw and pitch change, frame ADS | flag, seconds, degrees, fraction | 1, 0.2, 180, 180, 1 | ±1 for angles, otherwise 0–1 |
+| 61–69 | Reserved last seen | zero | — | — |
+| 70–75 | Reserved guess | zero | — | — |
 
 Ammo appears twice on purpose: the fraction says how full, the count keeps its meaning if `mag_size` or `reserve_ammo` change. Crouch-sprinting has no flag; it follows from crouched, sprinting and speed. Hit markers are not an input. Zero the history features (6–7, 30–33, 42–51) on reset.
 
 **Damage direction.** On each hit, store the horizontal world direction from the victim to the shooter's eye at that tick, and set the intensity I to 1. I falls linearly to 0 over 1 s. θ is that stored direction relative to the current yaw, positive right, so the indicator stays correct as the bot turns. A newer hit replaces the direction.
 
-**Hearing.** The sim emits sound events, so hearing is deterministic and part of replays. A pawn never hears itself. Sector k covers relative angles from (45k − 22.5)° to (45k + 22.5)°, with sector 0 straight ahead and k increasing to the right. Each tick every sector first falls linearly by Δt / 0.5 s (not below 0), then each new sound adds `base / (1 + (d / ref)²)` to the sector of its horizontal direction. There is no occlusion in v1.
+**Hearing.** The sim emits sound events, so hearing is deterministic and part of replays. A pawn never hears itself. Sector k covers relative angles from (45k − 22.5)° to (45k + 22.5)°, with sector 0 straight ahead and k increasing to the right. Each tick each stored sound first falls linearly by Δt / 0.5 s (not below 0), then each new sound adds `base / (1 + (d / ref)²)` at its world bearing, binned relative to yaw on delivery. There is no occlusion in v1.
 
 | Sound | base | ref |
 | --- | --- | --- |
@@ -225,7 +229,7 @@ Ammo appears twice on purpose: the fraction says how full, the count keeps its m
 
 Crouch, crouch-sprint, slides, jumps and landings are silent. The sim emits `Sound` events (`sim-0.5.0`): a gunshot at the shooter's eye with every shot, and a footstep at the feet every 18 ticks while sprinting or 27 ticks while walking, when the pawn is alive, on the floor, not traversing, sliding or crouched, and moving faster than 1 m/s horizontally. The cadence is a pure function of the tick (offset by 7 ticks per actor ID), so it adds no simulation state. `Damaged` events carry the origin (the shooter's eye for shots).
 
-### Action layout v1
+### Action layout v2
 
 | Index | Output | Decode |
 | --- | --- | --- |
@@ -234,26 +238,28 @@ Crouch, crouch-sprint, slides, jumps and landings are silent. The sim emits `Sou
 | 4–24 | Look x bins | bin value, positive right |
 | 25–45 | Look y bins | bin value, positive up |
 | 46–51 | Buttons: fire, ads, jump, crouch, sprint, reload | held press |
+| 52–63 | Guess choice | categorical, drawn last, no world effect |
 
-**Look bins** (both axes, index 0–20), as a fraction of `max_turn_rate` per tick:
+**Look bins** (both axes, index 0–20), as desired speed relative to `max_turn_rate`:
 
 `−1, −0.55, −0.3, −0.17, −0.09, −0.05, −0.03, −0.017, −0.01, −0.005, 0, 0.005, 0.01, 0.017, 0.03, 0.05, 0.09, 0.17, 0.3, 0.55, 1`
 
-At the default 1080°/s and a decision held for 3 ticks, these turn from 0.27° to 54° per decision.
+Cap the combined request at the turn limit. Each tick, approach the vector by at most 180°/s and apply the mean speed. At a pitch limit discard outward pitch velocity. Both settings (`inertia`, `perception_delay`) default on and are recorded in manifests and matches.
 
 **Sampling** uses temperature T ≥ 0 and the actor's own seeded policy random stream:
 
-- At T = 0 nothing is drawn: move = μ, look = the highest-logit bin (lowest index on a tie), and a button is pressed when its logit > 0.
-- At T > 0, in this order: move = μ + T × σ × ε with ε standard normal per axis (one Box–Muller pair from two uniforms); look x, then look y, drawn from softmax(logits / T) with one uniform each; then each button in order, pressed when a uniform < sigmoid(logit / T).
+- At T = 0 nothing is drawn: move = μ, look = the highest-logit bin (lowest index on a tie), a button is pressed when its logit > 0, and the highest guess logit wins (first on ties).
+- At T > 0, in this order: move = μ + T × σ × ε with ε standard normal per axis (one Box–Muller pair from two uniforms); look x, then look y, drawn from softmax(logits / T) with one uniform each; then each button in order, pressed when a uniform < sigmoid(logit / T). Draw one guess from softmax of the final 12 logits divided by T. Include this in PPO scoring and KL, exclude it from entropy.
 - Clamp move to the unit disk. Reject non-finite logits: the decision is dropped and counts as missing.
 
-The decoded `InputState` holds move and look rates and the six buttons (0 or 1) until the next decision; the pawn derives edges. One jump button covers jump, vault, mantle and ledge grab (hold for `traversal_hold_time`). The **applied** inputs are recorded, so different inference backends cannot change a replay.
+The decision holds move and requested look rates and the six buttons (0 or 1) until the next decision; the pawn derives edges. One jump button covers jump, vault, mantle and ledge grab (hold for `traversal_hold_time`). The **applied** inputs are recorded, so different inference backends cannot change a replay.
 
 ### Decision timing
 
 - Capture at the start of every third tick (`tick % 3 == 0`), before that tick's input. A decision from the capture at tick t applies from tick t + 1 + reaction delay and is held until a newer one applies. The reaction delay is a runtime handicap in ticks, 0 by default and never used in training.
 - The training environment and native tests apply exactly on schedule. The browser applies a decision on the first tick at or after its scheduled tick once the result has arrived.
-- Neutralise the controls after 250 ms without a fresh decision. Drop stale or out-of-order results. On respawn, clear the controls, the history features, flow and memory.
+- Deliver a frame 2–4 periods old, changing by at most one period every 1–3 seconds using the actor's perception stream. Delay sight, hearing and damage together. Current self-state stays live. Before the first eligible capture, vision and frame metadata are zero.
+- Release movement and buttons and brake after 250 ms without a fresh decision. Drop stale or out-of-order results. On respawn, clear the controls, the history features, flow and memory.
 
 ### Manifest
 
@@ -268,7 +274,8 @@ The decoded `InputState` holds move and look rates and the six buttons (0 or 1) 
 | `tensors` | Name, shape and dtype of each tensor above |
 | `vision_channels` | The channel table above, by name |
 | `state_features` | Per index: name, raw unit, divisor, clip |
-| `action` | Look bin values, log-spread clamp, button order |
+| `action` | Look bin values, log-spread clamp, button and marker choice order |
+| `bot_settings` | `inertia` and `perception_delay` booleans |
 | `hidden_size` | 256 |
 | `clock` | 60 Hz ticks, 20 Hz decisions, capture every 3 ticks |
 | `sensor` | Size 96, hip and ADS vertical FOV (90°, 30°), near, far |
@@ -280,7 +287,7 @@ The decoded `InputState` holds move and look rates and the six buttons (0 or 1) 
 
 Every bot has a policy source, switchable per actor at runtime: **scripted** (reads only the vision and state tensors; for example turn toward the body spot, walk, fire when the spot is centred, reload when the magazine is empty), **random** (logits from a seeded stream) or **model**. All three return logits and go through the same sampling.
 
-- **Scripted presets**: `scripted:classic` (alias `scripted`), `hesitant`, `overcorrector`, `tagger`, `camper`, `parkour`. Each is a set of 20 `ScriptedKnobs` with inclusive bounds (`bot/preset.rs`); knobs can be overridden per actor (`bot_set_knobs`, a strict flat JSON object of numbers). Per-episode jitter draws each knob within its preset's `jitter_ranges()`.
+- **Scripted presets**: `scripted:classic` (alias `scripted`), `hesitant`, `overcorrector`, `tagger`, `camper`, `parkour`. Each is a set of 22 `ScriptedKnobs` with inclusive bounds (`bot/preset.rs`); knobs can be overridden per actor (`bot_set_knobs`, a strict flat JSON object of numbers). Per-episode jitter draws each knob within its preset's `jitter_ranges()`.
 - **Search memory** (`bot/search.rs`): with nothing seen, heard or felt, a scripted bot steers toward a waypoint chosen from a coverage map built by dead-reckoning its own velocity and heading features (spawn facing first, then the least-covered nearby area). It never reads the opponent's position or the map.
 - **Tagger**: tags instead of shooting; after five tags it plays classic. Any death ends a Tag round (tags and modes reset, pending fire dropped; senses kept).
 
@@ -298,7 +305,7 @@ Browser adapter: `Sim.bot_add(actor, policy, temperature, reaction_ticks)` on an
 
 - **Scenarios** (`sim-0.7.0`). See `trainer/README.md` for the TOML schema. `env.scenarios` mixes move_goal, navigate_goal, explore, dummy, bot and match by weight. `set_scenario_weights` replaces future draws. Solo episodes have a single pawn and no decisions for slot 1. The dummy's controller runs in the sim. Only matches use league opponents. Goal rewards use horizontal arrival within 1 m and a reverse flood over the directed 0.5 m walk grid. Each new target starts its own potential. The sensor is the only way the policy sees a goal.
 - **Default episodes are matches** of `match_seconds` (rounded up to whole decision periods; the v3 pool and league use 60 s and a 5-kill limit, where classic bots meet on every surveyed map). Each episode draws a world seed (below 2^53), a map seed (unless `map.seed` is fixed) and a side (`map.side`: `A`, `B` or `random`), applies `tuning` overrides, then jitters each `jitter.params` value by a factor uniform in `[1 − fraction, 1 + fraction]` (default list: speeds, jump height, slide boost, fire rate, damage, reload time, spread, bloom, recoil; never values that change what an input means). A world whose match ends reports `done` and starts its next episode in the same step.
-- **A step is one decision period** (three ticks). Logits of slots that were `valid` after the previous step are submitted and sampled, three ticks run, then every bot captures. Outputs, slot-major: `vision` f32 `[S,10,96,96]` and `state` f32 `[S,52]` (valid rows only), `valid` (external and alive: answer it next step), `first` (first observation of a life: zero the GRU state), `reward` (earned since the slot's previous valid observation, delivered with the next valid observation or with `done`), `done`, `acted`, the sampled action (`act_move` f32 `[S,2]` before the unit-disk clamp, `act_look` i32 `[S,2]` bins, `act_buttons` u8 `[S,6]`) and `diag` f32 `[S,4]` (nearest opponent's chest from the eye in the yaw frame: right, up, forward, and alive; diagnostics only, never a policy input).
+- **A step is one decision period** (three ticks). Logits of slots that were `valid` after the previous step are submitted and sampled, three ticks run, then every bot captures. Outputs, slot-major: `vision` f32 `[S,10,96,96]` and `state` f32 `[S,76]` (valid rows only), `valid` (external and alive: answer it next step), `first` (first observation of a life: zero the GRU state), `reward` (earned since the slot's previous valid observation, delivered with the next valid observation or with `done`), `done`, `acted`, the sampled action (`act_move` f32 `[S,2]` before the unit-disk clamp, `act_look` i32 `[S,2]` bins, `act_buttons` u8 `[S,6]`, `act_marker` u8 `[S]`) and `diag` f32 `[S,4]` (nearest opponent's chest from the eye in the yaw frame: right, up, forward, and alive; diagnostics only, never a policy input).
 - **Scoring an action** (PPO): with temperature T, move ~ Normal(tanh(mean), (T · exp(clamp(log spread, −5, 0.5)))²) per axis before the clamp; each look axis ~ softmax(logits / T); each button ~ Bernoulli(sigmoid(logit / T)). `action::Sampled` in `sim::bot` is the reference.
 - **Rewards**: per actor, weights on kill, death, damage dealt and taken (per hit point), hit, headshot, shot fired, second alive and pickup. Default "fragger": kill 1, damage dealt 0.005.
 - **Assignments**: `queue_policy(world, actor, …, assignment_id)` replaces a slot from that world's next episode. IDs are tracked per actor slot (`assignment_ids`, `[worlds, actors]` in Python); `assignment_id` is actor 1's, which the league uses.
@@ -307,7 +314,7 @@ Browser adapter: `Sim.bot_add(actor, policy, temperature, reaction_ticks)` on an
 
 **Trainer** (`trainer/fps_trainer`, Python 3.12, CUDA PyTorch): recurrent PPO, run from a TOML config (`python -m fps_trainer.train configs/fragger.toml`; `--resume <run folder>`).
 
-- **Network** (`model.py`): CNN over vision (8×8/4, 4×4/2, 3×3/1 to 256) and an MLP over state (128), fused to 256, a GRU cell of 256, then logits [52] and a training-only value head. `score` gives the log-probability and entropy of sampled actions under the distribution above; `scripts/check_sampling.py` checks it against what Rust samples.
+- **Network** (`model.py`): CNN over vision (8×8/4, 4×4/2, 3×3/1 to 256) and an MLP over state (128), fused to 256, a GRU cell of 256, then logits [64] and a training-only value head. `score` gives the log-probability and entropy of sampled actions under the distribution above; `scripts/check_sampling.py` checks it against what Rust samples.
 - **Rollouts**: a [steps, learner slots] grid on the GPU (vision stored as its observation bytes, decoded exactly on the GPU). A slot without an observation in a step is masked and its GRU state held; `first` zeroes it. Each transition's reward is what arrives with that slot's next valid observation or `done`; `done` is terminal. GAE runs over each slot's own valid steps. A slot dead at the end of a rollout bootstraps from its last value, and reward it is still owed is dropped.
 - **Update**: minibatches are whole slot sequences (the rollout is the BPTT window), clipped policy and value losses, entropy bonus, early stop on approximate KL. A run started with `--init` (BC weights) first trains only the value head for `ppo.critic_warmup_iters` iterations, without advancing the shaping and anchor fades.
 - **Opponents**: every external actor learns; every other actor draws from `[[opponents]]` (scripted or random, temperature, weight) after each match, from the world's next match on.

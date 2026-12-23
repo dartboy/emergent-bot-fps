@@ -4,6 +4,8 @@
 use crate::collide::{PawnCollider, Scene};
 use crate::geom::{ray_capsule, ray_obb, ray_sphere};
 use crate::input::{InputState, INPUT_FLOATS};
+#[cfg(feature = "feel-tests")]
+pub mod feel;
 #[path = "scenario.rs"]
 pub mod scenario;
 use crate::level::{Level, MapSpec, ScriptMode, SpawnPoint};
