@@ -1,5 +1,5 @@
 //! The bot: what it perceives and how its decisions become pawn inputs
-//! (rebuild.md, "Policy contract v2"; reasoning in docs/archive/bot-plan.md).
+//! (rebuild.md, "Policy contract v3"; reasoning in docs/archive/bot-plan.md).
 //!
 //! Every policy source (scripted, random, or a model outside the sim) reads
 //! the same vision and state tensors and returns the same logits; this module
@@ -22,22 +22,24 @@ pub mod policy;
 mod preset;
 pub mod senses;
 pub use preset::{ScriptedKnobs, ScriptedPreset};
+mod motor;
+mod perception;
 mod runtime;
 mod search;
 
 pub use runtime::{step_world, Bot, BotConfig, PolicySource};
 
 /// Version of the state layout (`features::STATE_FEATURES`).
-pub const STATE_LAYOUT: u32 = 1;
+pub const STATE_LAYOUT: u32 = 2;
 /// Version of the action layout (`action`).
-pub const ACTION_LAYOUT: u32 = 1;
+pub const ACTION_LAYOUT: u32 = 2;
 /// Version of the policy contract as a whole.
-pub const POLICY_CONTRACT: u32 = 2;
+pub const POLICY_CONTRACT: u32 = 3;
 
 /// Floats in the state vector.
-pub const STATE_SIZE: usize = 52;
+pub const STATE_SIZE: usize = 76;
 /// Floats in the logits vector.
-pub const LOGITS_SIZE: usize = 52;
+pub const LOGITS_SIZE: usize = 64;
 /// Channels of the decoded vision tensor.
 pub const VISION_CHANNELS: usize = 10;
 /// Floats in the decoded vision tensor, channel-major.

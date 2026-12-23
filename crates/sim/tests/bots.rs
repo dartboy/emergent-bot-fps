@@ -75,7 +75,7 @@ fn scripted_bots_decide_every_period() {
         t.shots, t.hits, t.kills
     );
     // 1,200 periods in 60 s, fewer while dead and waiting to respawn.
-    assert!(t.kills.iter().sum::<u32>() > 0, "bots fight: {t:?}");
+    assert!(t.kills.iter().sum::<u32>() > 0, "bots fight: {:?}", t.kills);
     assert!(b.iter().all(|b| b.decisions() > 600 && b.dropped() == 0));
 }
 
@@ -146,6 +146,8 @@ fn external(w: &World, actor: u32, delay: u64) -> Bot {
             policy: PolicySource::External,
             temperature: 0.0,
             reaction_delay: delay,
+            inertia: false,
+            perception_delay: false,
         },
     )
 }
@@ -237,7 +239,7 @@ fn first_observation_has_full_health_and_ammo_and_no_history() {
     assert!(s[6..8]
         .iter()
         .chain(&s[30..34])
-        .chain(&s[42..])
+        .chain(&s[42..56])
         .all(|&x| x == 0.0));
     // The opponent straight ahead shows up in the spot channels, centred.
     let v = b.vision();
@@ -308,7 +310,7 @@ fn respawn_resets_the_bot() {
         step_world(&mut w, std::slice::from_mut(&mut b), &mut cmd);
     }
     assert!(b.first_of_life());
-    assert!(b.state()[42..].iter().all(|&x| x == 0.0));
+    assert!(b.state()[42..56].iter().all(|&x| x == 0.0));
     assert_eq!(b.command(w.tick())[2], 0.0, "old decisions are gone");
 }
 
@@ -381,5 +383,113 @@ fn seeded_scripted_presets_round_trip_and_repeat() {
             .knobs()
             .with_overrides(&[(name.to_string(), value)])
             .is_err());
+    }
+}
+
+#[test]
+fn motor_caps_brakes_clips_and_resets() {
+    let mut w = facing();
+    let mut b = external(&w, 0, 0);
+    b.config.inertia = true;
+    let mut cmd = [0.0; 20];
+    let mut l = [0.0; LOGITS_SIZE];
+    intent_logits(
+        [0.5, 0.0],
+        [1.0, 0.0],
+        [true, true, false, false, false, false],
+        &mut l,
+    );
+    b.capture(&w);
+    assert!(b.submit(0, &l));
+    for t in 0..16 {
+        let a = b.command(t);
+        assert_eq!(a, b.command(t));
+        if t > 0 {
+            assert_eq!(&a[4..6], &[1.0, 1.0]);
+            assert!((a[2] - ((t as f32 - 0.5) / 6.0).min(1.0)).abs() < 1e-6);
+        }
+        step_world(&mut w, std::slice::from_mut(&mut b), &mut cmd);
+    }
+    let mut travel = 0.;
+    for t in 16..=22 {
+        let a = b.command(t);
+        assert_eq!(a[0], 0.);
+        assert_eq!(a[4], 0.);
+        travel += 18. * a[2];
+    }
+    assert!((travel - 54.).abs() < 1e-5);
+    for y in [-1., 1.] {
+        let mut w = facing();
+        b.set_policy(PolicySource::External);
+        b.reset();
+        intent_logits([0.; 2], [1., y], [false; 6], &mut l);
+        for _ in 0..12 {
+            if b.capture(&w) {
+                b.submit(w.tick(), &l);
+            }
+            step_world(&mut w, std::slice::from_mut(&mut b), &mut cmd);
+            assert!(cmd[2] * cmd[2] + cmd[3] * cmd[3] <= 1.000001);
+        }
+        b.capture(&w);
+        assert!((w.pawn(0).pitch.to_degrees() - 89. * y).abs() < 1e-4);
+        assert_eq!(b.state()[55], 0.);
+        assert!(b.state()[54] > 0.6);
+        b.set_policy(PolicySource::Random);
+        assert_eq!(b.command(w.tick()), [0.; 10]);
+    }
+}
+
+#[test]
+fn delayed_frames_are_ordered_isolated_and_reset() {
+    for seed in [7, 42, 99] {
+        let mut w = facing();
+        let mut b = Bot::new(
+            seed,
+            0,
+            BotConfig {
+                policy: PolicySource::External,
+                ..Default::default()
+            },
+        );
+        let mut other = facing();
+        let mut c = b.clone();
+        let mut last = None;
+        let mut ages = [false; 5];
+        for tick in 0..1200 {
+            if b.capture(&w) {
+                let s = b.state();
+                assert!(s[61..].iter().all(|&v| v == 0.));
+                if s[56] == 0. {
+                    assert!(tick < 12 && b.vision().iter().all(|&v| v == 0.));
+                } else {
+                    let age = (s[57] * 4.) as usize;
+                    assert!((2..=4).contains(&age));
+                    ages[age] = true;
+                    let source = tick - age * 3;
+                    if let Some(old) = last {
+                        assert!((old..=old + 6).contains(&source));
+                    }
+                    last = Some(source);
+                }
+            }
+            if tick <= 6 && c.capture(&other) {
+                assert_eq!(b.vision(), c.vision());
+                assert_eq!(b.state(), c.state());
+            }
+            w.step(&[], &[]);
+            b.after_step(&w);
+            if tick < 6 {
+                let mut cmd = [0.; 20];
+                cmd[10] = 1.;
+                cmd[14] = 1.;
+                cmd[12] = 1.;
+                other.step(&cmd, &[]);
+                c.after_step(&other);
+            }
+        }
+        assert!(ages[2..].iter().filter(|&&a| a).count() > 1);
+        b.reset();
+        assert!(b.capture(&w));
+        assert_eq!(b.state()[56], 0.);
     }
 }

@@ -8,7 +8,7 @@
 //!    `submit(t, logits)` from its model.
 //! 2. `command(t)`: the newest decision scheduled at or before `t`
 //!    (scheduled for capture tick + 1 + reaction delay), held until a newer
-//!    one; neutral once it is `STALE_TICKS` past its start.
+//!    one; braking once it is `STALE_TICKS` past its start.
 //! 3. `World::step` with that command, then `after_step(world)`: hearing and
 //!    damage, and a full reset when the pawn respawns.
 //!
@@ -20,9 +20,11 @@ use super::features::{build_state, decode_vision, PrevObs};
 use super::policy::random_logits;
 use super::preset::TAG;
 use super::senses::Senses;
+use super::{motor::Motor, perception::History};
 use super::{ScriptedKnobs, ScriptedPreset};
 use super::{DECISION_EVERY, LOGITS_SIZE, STALE_TICKS, STATE_SIZE, VISION_SIZE};
 use crate::input::INPUT_FLOATS;
+use crate::math::{wrapf, PI};
 use crate::rng::{Rng, StreamKind};
 use crate::vision::VisionSensor;
 use crate::world::{EventKind, World};
@@ -75,6 +77,8 @@ pub struct BotConfig {
     /// Extra ticks before a decision applies (a difficulty handicap, never
     /// used in training).
     pub reaction_delay: u64,
+    pub inertia: bool,
+    pub perception_delay: bool,
 }
 
 impl Default for BotConfig {
@@ -83,6 +87,8 @@ impl Default for BotConfig {
             policy: PolicySource::Scripted(ScriptedPreset::Classic),
             temperature: 0.0,
             reaction_delay: 0,
+            inertia: true,
+            perception_delay: true,
         }
     }
 }
@@ -105,6 +111,8 @@ pub struct Bot {
     pub actor: u32,
     pub config: BotConfig,
     sensor: VisionSensor,
+    history: History,
+    motor: Motor,
     senses: Senses,
     sampler: Rng,
     random: Rng,
@@ -134,6 +142,8 @@ impl Bot {
             actor,
             config,
             sensor: VisionSensor::new(),
+            history: History::new(world_seed, actor),
+            motor: Motor::default(),
             senses: Senses::default(),
             sampler: Rng::stream(world_seed, StreamKind::Policy, actor),
             random: Rng::stream(world_seed, StreamKind::PolicyRandom, actor),
@@ -159,6 +169,11 @@ impl Bot {
     pub fn reset(&mut self) {
         self.brain.reset();
         self.sensor.reset();
+        self.history.reset();
+        self.motor = Motor::default();
+        self.last_action = None;
+        self.state.fill(0.0);
+        self.vision.fill(0.0);
         self.senses.reset();
         self.prev_obs = None;
         self.awaiting = None;
@@ -192,25 +207,52 @@ impl Bot {
     /// `world.tick()`. Returns true when a new observation was captured.
     pub fn capture(&mut self, world: &World) -> bool {
         let t = world.tick();
-        if !t.is_multiple_of(DECISION_EVERY) || world.pawn(self.actor).dead {
+        if self.prev_obs.is_some_and(|q| q.tick == t)
+            || !t.is_multiple_of(DECISION_EVERY)
+            || world.pawn(self.actor).dead
+        {
             return false;
         }
         self.first_of_life = self.prev_obs.is_none();
         self.sensor.observe(world, self.actor);
-        decode_vision(self.sensor.planes(), &mut self.vision);
-        build_state(
-            world,
-            self.actor,
-            &self.senses,
-            self.prev_obs,
-            &mut self.state,
-        );
         let p = world.pawn(self.actor);
-        self.prev_obs = Some(PrevObs {
+        self.motor.rate = world.tuning().max_turn_rate;
+        self.motor.pitch = p.pitch;
+        let pose = PrevObs {
             tick: t,
             yaw: p.yaw,
             pitch: p.pitch,
-        });
+        };
+        self.history.push(
+            pose,
+            p.weapon.ads_amount,
+            &self.senses,
+            self.sensor.planes(),
+            self.config.perception_delay,
+        );
+        let frame = self.history.delivered();
+        let silent = Senses::default();
+        build_state(
+            world,
+            self.actor,
+            frame.map_or(&silent, |f| &f.senses),
+            self.prev_obs,
+            &mut self.state,
+        );
+        self.state[52..56].copy_from_slice(&self.motor.state());
+        if let Some(f) = frame {
+            decode_vision(&f.planes, &mut self.vision);
+            self.state[56..61].copy_from_slice(&[
+                1.0,
+                (t - f.pose.tick) as f32 / 12.0,
+                (-wrapf(p.yaw - f.pose.yaw, -PI, PI) / PI) as f32,
+                ((p.pitch - f.pose.pitch) / PI) as f32,
+                f.ads as f32,
+            ]);
+        } else {
+            self.vision.fill(0.0);
+        }
+        self.prev_obs = Some(pose);
         self.senses.damage_since_obs = 0.0;
         self.awaiting = Some(t);
         match self.config.policy {
@@ -270,6 +312,11 @@ impl Bot {
 
     /// The command for tick `t`.
     pub fn command(&mut self, t: u64) -> [f32; INPUT_FLOATS] {
+        if let Some((last, cmd)) = self.motor.last {
+            if last == t {
+                return cmd;
+            }
+        }
         // Promote every decision whose start has come; the newest capture wins.
         let mut i = 0;
         while i < self.pending.len() {
@@ -283,10 +330,11 @@ impl Bot {
                 i += 1;
             }
         }
-        match self.held {
+        let cmd = match self.held {
             Some(d) if t >= d.start && t - d.start < STALE_TICKS => d.command,
             _ => [0.0; INPUT_FLOATS],
-        }
+        };
+        self.motor.advance(t, cmd, self.config.inertia)
     }
 
     /// Update senses from the tick just stepped; reset on the pawn's respawn.
@@ -294,6 +342,15 @@ impl Bot {
     /// pending fire is dropped, but senses, hearing memory and the previous
     /// observation stay.
     pub fn after_step(&mut self, world: &World) {
+        let pawn = world.pawn(self.actor);
+        if pawn.dead {
+            if self.prev_obs.is_some() || self.last_action.is_some() {
+                self.reset();
+            }
+            return;
+        }
+        self.motor.pitch = pawn.pitch;
+        self.motor.rate = world.tuning().max_turn_rate;
         let respawned = world
             .events()
             .iter()
@@ -316,7 +373,9 @@ impl Bot {
 
     /// Raw observation planes (format v5) of the latest capture.
     pub fn planes(&self) -> &[u8] {
-        self.sensor.planes()
+        self.history
+            .delivered()
+            .map_or(&self.history.empty, |f| &f.planes)
     }
     /// Decoded `[10, 96, 96]` vision tensor of the latest capture.
     pub fn vision(&self) -> &[f32] {
@@ -407,6 +466,8 @@ mod tests {
                     policy: PolicySource::Scripted(ScriptedPreset::Tagger),
                     temperature: 100.0,
                     reaction_delay: 0,
+                    inertia: true,
+                    perception_delay: true,
                 },
             );
             let mut k = b.scripted_knobs().unwrap();
@@ -459,13 +520,13 @@ mod tests {
             },
         );
         assert!(b.capture(&world));
-        b.senses.hearing[3] = 1.0;
+        b.senses.damage_since_obs = 1.0;
         let before = b.prev_obs;
         assert!(before.is_some());
         assert!(world.apply_damage(2, 1000.0, None));
         b.after_step(&world);
         assert_eq!(b.prev_obs, before);
-        assert!(b.senses.hearing[3] > 0.0);
+        assert!(b.senses.damage_since_obs > 0.0);
     }
 
     #[test]
@@ -476,7 +537,8 @@ mod tests {
         expected[2..4].fill(-5.0);
         expected[16] = 8.0;
         expected[33] = 8.0;
-        expected[46..].copy_from_slice(&[6.0, 6.0, -6.0, -6.0, -6.0, -6.0]);
+        expected[52] = 7.0;
+        expected[46..52].copy_from_slice(&[6.0, 6.0, -6.0, -6.0, -6.0, -6.0]);
         assert_eq!(b.logits.map(f32::to_bits), expected.map(f32::to_bits));
         let mut k = ScriptedPreset::Classic.knobs();
         k.fire_cone_deg = 0.1;

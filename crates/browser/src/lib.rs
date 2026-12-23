@@ -492,6 +492,7 @@ impl Sim {
                 policy,
                 temperature: temperature.max(0.0),
                 reaction_delay: reaction_ticks as u64,
+                    ..Default::default()
             },
         ));
         self.bots.sort_by_key(|b| b.actor);

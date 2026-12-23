@@ -23,7 +23,6 @@ struct Target {
     x: f64,
     y: f64,
     distance: f64,
-    centred: bool,
 }
 
 fn target(v: &[f32], s: &State) -> Option<Target> {
@@ -48,18 +47,17 @@ fn target(v: &[f32], s: &State) -> Option<Target> {
             (i % N).abs_diff(centre % N).pow(2) + (i / N).abs_diff(centre / N).pow(2)
         })
     })?;
-    let fov = SENSOR_VFOV_DEG + (SENSOR_ADS_VFOV_DEG - SENSOR_VFOV_DEG) * s[26] as f64;
+    let fov = SENSOR_VFOV_DEG + (SENSOR_ADS_VFOV_DEG - SENSOR_VFOV_DEG) * s[60] as f64;
     let angle = |pixel: usize| {
         rad_to_deg(atan(
             ((pixel as f64 + 0.5) * 2.0 / N as f64 - 1.0) * tan(deg_to_rad(fov) * 0.5),
         ))
     };
-    let c = N / 2;
+
     Some(Target {
-        x: angle(i % N),
-        y: -angle(i / N),
+        x: angle(i % N) - 180. * s[58] as f64,
+        y: -angle(i / N) - 180. * s[59] as f64,
         distance: 5.0 / v[i] as f64 - 5.0,
-        centred: (c - 1..=c).any(|row| mask[row * N + c - 1] > 0.5 || mask[row * N + c] > 0.5),
     })
 }
 
@@ -297,10 +295,8 @@ impl ScriptedBrain {
             let aim = m.aim(&mut self.rng, k, t, s);
             look = aim;
             if !tag {
-                buttons[0] = s[21] > 0.0
-                    && t.centred
-                    && t.x.abs().max(t.y.abs()) < k.fire_cone_deg
-                    && m.trigger(k);
+                buttons[0] =
+                    s[21] > 0.0 && t.x.abs().max(t.y.abs()) < k.fire_cone_deg && m.trigger(k);
                 buttons[1] = m.ads;
                 if buttons[0] {
                     mv[0] = m.strafe * k.strafe_while_firing;
@@ -319,7 +315,9 @@ impl ScriptedBrain {
             buttons[4] = !buttons[0] && !buttons[1];
             m.movement(&mut self.rng, k, s, front, &mut mv, &mut buttons);
         }
-        intent_logits(mv, look.map(|a| a / TURN), buttons, out);
+        let mut request = look.map(|a| a / TURN);
+        super::policy::brake(&mut request, s);
+        intent_logits(mv, request, buttons, out);
     }
 }
 

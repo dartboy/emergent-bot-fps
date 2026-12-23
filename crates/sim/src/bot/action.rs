@@ -1,4 +1,4 @@
-//! Action layout v1: turning a policy's logits into the ten-float command.
+//! Action layout v2: turning a policy's logits into the ten-float command.
 //!
 //! | Index | Output | Decode |
 //! | 0–1 | move mean (strafe, forward) | tanh |
@@ -7,6 +7,7 @@
 //! | 25–45 | look y bins | `LOOK_BINS`, positive up |
 //! | 46–51 | fire, ads, jump, crouch, sprint, reload | held press |
 //!
+//! | 52-63 | guess marker | single categorical, sampled last |
 //! Sampling uses the actor's own seeded stream and a temperature; at
 //! temperature 0 nothing is drawn. The draw order is fixed so a decision is
 //! reproducible from the stream state.
@@ -22,12 +23,27 @@ pub const LOOK_X_AT: usize = 4;
 pub const LOOK_Y_AT: usize = 25;
 pub const BUTTONS_AT: usize = 46;
 pub const LOOK_BIN_COUNT: usize = 21;
+pub const MARKER_AT: usize = 52;
+pub const MARKER_CHOICES: [&str; 12] = [
+    "keep",
+    "forward_1",
+    "back_1",
+    "left_1",
+    "right_1",
+    "forward_4",
+    "back_4",
+    "left_4",
+    "right_4",
+    "place",
+    "reset",
+    "clear",
+];
 pub const BUTTON_COUNT: usize = 6;
 /// Clamp of the move log spread.
 pub const LOG_SPREAD_MIN: f64 = -5.0;
 pub const LOG_SPREAD_MAX: f64 = 0.5;
 
-/// Look bins (both axes), a fraction of `max_turn_rate` per tick.
+/// Look bins (both axes), desired rate as a fraction of `max_turn_rate` per tick.
 pub const LOOK_BINS: [f64; LOOK_BIN_COUNT] = [
     -1.0, -0.55, -0.3, -0.17, -0.09, -0.05, -0.03, -0.017, -0.01, -0.005, 0.0, 0.005, 0.01, 0.017,
     0.03, 0.05, 0.09, 0.17, 0.3, 0.55, 1.0,
@@ -91,6 +107,7 @@ fn pick_bin(logits: &[f64], temperature: f64, rng: &mut Rng) -> usize {
 pub struct Sampled {
     pub move_raw: [f64; 2],
     pub look_bins: [u8; 2],
+    pub marker: u8,
     pub buttons: [bool; BUTTON_COUNT],
 }
 
@@ -153,7 +170,9 @@ pub fn sample(logits: &[f32], temperature: f64, rng: &mut Rng) -> Option<Sampled
             rng.randf() < sigmoid(x / t)
         };
     }
+    let marker = std::array::from_fn::<_, 12, _>(|i| l(MARKER_AT + i));
     Some(Sampled {
+        marker: pick_bin(&marker, t, rng) as u8,
         move_raw: mv,
         look_bins: [lx, ly],
         buttons,
@@ -176,6 +195,7 @@ pub fn intent_logits(
     out: &mut [f32; LOGITS_SIZE],
 ) {
     out.fill(0.0);
+    out[MARKER_AT] = 7.0;
     for k in 0..2 {
         let m = move_xy[k].clamp(-0.999, 0.999);
         out[MOVE_MEAN_AT + k] = (0.5 * ln((1.0 + m) / (1.0 - m))) as f32;

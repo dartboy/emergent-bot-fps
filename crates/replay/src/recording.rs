@@ -196,6 +196,8 @@ pub(crate) fn parse(v: &Value, path: &str) -> Result<Recording, String> {
                 policy,
                 temperature: b["temperature"].as_f64().unwrap_or(0.0),
                 reaction_delay: b["reaction_ticks"].as_u64().unwrap_or(0),
+                inertia:b["inertia"].as_bool().unwrap_or(false),
+                perception_delay:b["perception_delay"].as_bool().unwrap_or(false),
             },
         });
     }
@@ -689,6 +691,7 @@ pub fn generate_bots(
                     policy,
                     temperature,
                     reaction_delay: 0,
+                    ..Default::default()
                 },
             )
         })
@@ -735,7 +738,7 @@ pub fn generate_bots(
     let bot_list: Vec<Value> = policies
         .iter()
         .enumerate()
-        .map(|(a, (p, t))| json!({"actor": a, "policy": p.name(), "knobs": bots[a].scripted_knobs().map(|k| std::collections::BTreeMap::from(k.values())), "temperature": t, "reaction_ticks": 0}))
+        .map(|(a, (p, t))| json!({"actor": a, "policy": p.name(), "knobs": bots[a].scripted_knobs().map(|k| std::collections::BTreeMap::from(k.values())), "temperature": t, "reaction_ticks": 0,"inertia":true,"perception_delay":true}))
         .collect();
     let summary = format!(
         "{ticks} ticks, {} vs {}: shots {shots:?}, hits {hits:?}, kills {kills:?}, travelled [{:.0}, {:.0}] m, closest {closest:.1} m",

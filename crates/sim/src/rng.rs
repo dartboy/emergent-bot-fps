@@ -22,6 +22,7 @@ pub enum StreamKind {
     /// Spawn and respawn choices on generated maps (`World`), actor 0, keyed
     /// by tick.
     Spawn = 6,
+    Perception = 7,
 }
 
 #[inline]

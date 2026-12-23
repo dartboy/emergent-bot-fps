@@ -44,7 +44,7 @@ pub fn scripted_logits_guided(
     out: &mut [f32; LOGITS_SIZE],
 ) {
     assert!(vision.len() >= VISION_SIZE);
-    let ads = state[26] as f64;
+    let ads = state[60] as f64;
     let vfov = SENSOR_VFOV_DEG + (SENSOR_ADS_VFOV_DEG - SENSOR_VFOV_DEG) * ads;
     let focal = N as f64 * 0.5 / tan(deg_to_rad(vfov) * 0.5);
     let mag = (state[21] * 30.0).round();
@@ -71,22 +71,16 @@ pub fn scripted_logits_guided(
             (best, at) = (hb, ha);
         }
     }
-    // Opponent pixels under the crosshair (the 2x2 centre).
-    let c = N / 2;
-    let on_opponent = [(c - 1, c - 1), (c, c - 1), (c - 1, c), (c, c)]
-        .iter()
-        .any(|&(i, j)| mask[j * N + i] > 0.5);
-
     let mut buttons = [false; BUTTON_COUNT]; // fire, ads, jump, crouch, sprint, reload
     let mut mv = [0.0, 0.0];
     let mut look = [0.0, 0.0];
     if best > SPOT_THRESHOLD {
         let (i, j) = ((at % N) as f64 + 0.5, (at / N) as f64 + 0.5);
-        let ax = rad_to_deg(atan((i - N as f64 * 0.5) / focal));
-        let ay = rad_to_deg(atan((N as f64 * 0.5 - j) / focal));
+        let ax = rad_to_deg(atan((i - N as f64 * 0.5) / focal)) - state[58] as f64 * 180.;
+        let ay = rad_to_deg(atan((N as f64 * 0.5 - j) / focal)) - state[59] as f64 * 180.;
         look = [ax / DEG_PER_DECISION, ay / DEG_PER_DECISION];
         buttons[0] =
-            mag > 0.0 && on_opponent && ax.abs() < FIRE_CONE_DEG && ay.abs() < FIRE_CONE_DEG;
+            mag > 0.0 && mask[at] > 0.5 && ax.abs() < FIRE_CONE_DEG && ay.abs() < FIRE_CONE_DEG;
         buttons[1] = true;
         buttons[5] = mag <= 0.0 && reserve > 0.0;
     } else {
@@ -123,7 +117,19 @@ pub fn scripted_logits_guided(
         }
         buttons[5] = mag_fraction < 0.5 && reserve > 0.0;
     }
+    brake(&mut look, state);
     intent_logits(mv, look, buttons, out);
+}
+
+// Allow for the tick before a decision starts and the distance covered
+// braking at 180 deg/s per tick. Avoid full corrections on small errors.
+pub(super) fn brake(look: &mut [f64; 2], state: &[f32; STATE_SIZE]) {
+    let [x, y] = [state[54] as f64, state[55] as f64];
+    let speed = (x * x + y * y).sqrt();
+    for (a, v) in look.iter_mut().zip([x, y]) {
+        let coast = v * (1. / 3. + speed);
+        *a = (*a - coast) * 0.75;
+    }
 }
 
 /// Whether the central view shows a wall closer than ~4 m.

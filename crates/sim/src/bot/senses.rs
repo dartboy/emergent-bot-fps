@@ -42,6 +42,8 @@ pub fn sector_of(rel: f64) -> usize {
 pub struct Senses {
     /// Loudness per sector, 0 when quiet.
     pub hearing: [f64; HEARING_SECTORS],
+    // Keep world bearings and decay each sound independently.
+    sounds: Vec<(f64, f64)>,
     /// Horizontal unit direction from the bot to its last attacker (world).
     damage_dir: Option<Vec3>,
     damage_intensity: f64,
@@ -54,13 +56,23 @@ impl Senses {
         *self = Senses::default();
     }
 
+    pub fn hearing_at(&self, yaw: f64) -> [f64; HEARING_SECTORS] {
+        let mut sectors = [0.0; HEARING_SECTORS];
+        for &(bearing, volume) in &self.sounds {
+            sectors[sector_of(bearing + yaw)] += volume;
+        }
+        sectors
+    }
+
     /// Advance one tick for listener `actor`, reading the events of the tick
     /// `world` just stepped.
     pub fn tick(&mut self, world: &World, actor: u32) {
         let fade = DT / HEARING_DECAY_TIME;
-        for s in self.hearing.iter_mut() {
-            *s = (*s - fade).max(0.0);
-        }
+        let yaw = world.pawn(actor).yaw;
+        self.sounds.retain_mut(|(_, volume)| {
+            *volume -= fade;
+            *volume > 0.0
+        });
         self.damage_intensity = (self.damage_intensity - DT / DAMAGE_DIR_TIME).max(0.0);
         let me = world.pawn(actor);
         for e in world.events() {
@@ -70,7 +82,7 @@ impl Senses {
                     let d = (at - me.eye_position()).length() / reference;
                     // A sound exactly at the listener counts as straight ahead.
                     let rel = relative_angle(at - me.position(), me.yaw).unwrap_or(0.0);
-                    self.hearing[sector_of(rel)] += base / (1.0 + d * d);
+                    self.sounds.push((rel - yaw, base / (1.0 + d * d)));
                 }
                 EventKind::Damaged { amount, from, .. } if e.actor == actor => {
                     self.damage_since_obs += amount;
@@ -85,6 +97,7 @@ impl Senses {
                 _ => {}
             }
         }
+        self.hearing = self.hearing_at(yaw);
     }
 
     /// (I sin θ, I cos θ): θ is the last hit's direction relative to `yaw`

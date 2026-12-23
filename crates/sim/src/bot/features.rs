@@ -1,4 +1,4 @@
-//! The bot's state vector (state layout v1) and decoded vision tensor
+//! The bot's state vector (state layout v2) and decoded vision tensor
 //! (observation format v5 → `[10, 96, 96]`), as rebuild.md specifies.
 //!
 //! Each feature is `clip(raw / divisor, lo, hi)`; non-finite values become 0.
@@ -55,7 +55,7 @@ const fn tuned(name: &'static str, unit: &'static str, t: &'static str, hi: f64)
     }
 }
 
-/// State layout v1, in index order.
+/// State layout v2, in index order.
 pub const STATE_FEATURES: [FeatureSpec; STATE_SIZE] = [
     f("velocity_right", "m/s", 10.0, -3.0, 3.0),
     f("velocity_up", "m/s", 10.0, -3.0, 3.0),
@@ -115,6 +115,32 @@ pub const STATE_FEATURES: [FeatureSpec; STATE_SIZE] = [
     flag("prev_crouch"),
     flag("prev_sprint"),
     flag("prev_reload"),
+    // Right and up, as fractions of max_turn_rate.
+    f("requested_yaw", "fraction", 1.0, -1.0, 1.0),
+    f("requested_pitch", "fraction", 1.0, -1.0, 1.0),
+    f("velocity_yaw", "fraction", 1.0, -1.0, 1.0),
+    f("velocity_pitch", "fraction", 1.0, -1.0, 1.0),
+    flag("frame_valid"),
+    f("frame_age", "s", 0.2, 0.0, 1.0),
+    f("frame_delta_yaw", "deg", 180.0, -1.0, 1.0),
+    f("frame_delta_pitch", "deg", 180.0, -1.0, 1.0),
+    f("frame_ads", "fraction", 1.0, 0.0, 1.0),
+    // Reserved until phase 2.
+    flag("marker_valid"),
+    flag("marker_kind"),
+    flag("marker_checked"),
+    f("marker_age", "s", 60.0, 0.0, 1.0),
+    f("marker_uncertainty", "m", 10.0, 0.0, 1.0),
+    f("marker_bearing_sin", "", 1.0, -1.0, 1.0),
+    f("marker_bearing_cos", "", 1.0, -1.0, 1.0),
+    f("marker_elevation", "rad", PI / 2.0, -1.0, 1.0),
+    f("marker_distance", "m", 100.0, 0.0, 1.0),
+    flag("guess_valid"),
+    f("guess_age", "s", 60.0, 0.0, 1.0),
+    f("guess_bearing_sin", "", 1.0, -1.0, 1.0),
+    f("guess_bearing_cos", "", 1.0, -1.0, 1.0),
+    f("guess_elevation", "rad", PI / 2.0, -1.0, 1.0),
+    f("guess_distance", "m", 100.0, 0.0, 1.0),
 ];
 
 /// Index of the first hearing sector and of the previous input.
@@ -215,7 +241,7 @@ pub fn build_state(
     let (ds, dc) = senses.damage_feature(p.yaw);
     raw[32] = ds;
     raw[33] = dc;
-    raw[HEARING_AT..HEARING_AT + HEARING_SECTORS].copy_from_slice(&senses.hearing);
+    raw[HEARING_AT..HEARING_AT + HEARING_SECTORS].copy_from_slice(&senses.hearing_at(p.yaw));
     if prev.is_some() {
         let a = world.applied_inputs()[actor as usize].to_array();
         for (i, x) in a.iter().enumerate() {
@@ -252,5 +278,5 @@ pub fn decode_vision(planes: &[u8], out: &mut [f32]) {
     }
 }
 
-// The previous input fills the end of the vector, in `InputState` order.
-const _: () = assert!(PREV_INPUT_AT + INPUT_FLOATS == STATE_SIZE);
+// The previous input precedes the motor, in `InputState` order.
+const _: () = assert!(PREV_INPUT_AT + INPUT_FLOATS == 52);
