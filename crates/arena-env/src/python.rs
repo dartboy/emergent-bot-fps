@@ -29,6 +29,7 @@ fn with_outputs<R>(
     acted: &mut PyReadwriteArrayDyn<u8>,
     act_move: &mut PyReadwriteArrayDyn<f32>,
     act_look: &mut PyReadwriteArrayDyn<i32>,
+    act_marker: &mut PyReadwriteArrayDyn<u8>,
     act_buttons: &mut PyReadwriteArrayDyn<u8>,
     diag: &mut PyReadwriteArrayDyn<f32>,
     f: impl FnOnce(Outputs) -> R,
@@ -43,6 +44,7 @@ fn with_outputs<R>(
         acted: acted.as_slice_mut().map_err(err)?,
         act_move: act_move.as_slice_mut().map_err(err)?,
         act_look: act_look.as_slice_mut().map_err(err)?,
+        act_marker: act_marker.as_slice_mut().map_err(err)?,
         act_buttons: act_buttons.as_slice_mut().map_err(err)?,
         diag: diag.as_slice_mut().map_err(err)?,
     }))
@@ -60,6 +62,7 @@ fn check(env: &VecEnv, o: &Outputs) -> PyResult<()> {
         && o.acted.len() == s
         && o.act_move.len() == s * 2
         && o.act_look.len() == s * 2
+        && o.act_marker.len() == s
         && o.act_buttons.len() == s * BUTTON_COUNT
         && o.diag.len() == s * crate::DIAG_SIZE;
     if ok {
@@ -104,6 +107,7 @@ impl NativeEnv {
         mut acted: PyReadwriteArrayDyn<u8>,
         mut act_move: PyReadwriteArrayDyn<f32>,
         mut act_look: PyReadwriteArrayDyn<i32>,
+        mut act_marker: PyReadwriteArrayDyn<u8>,
         mut act_buttons: PyReadwriteArrayDyn<u8>,
         mut diag: PyReadwriteArrayDyn<f32>,
     ) -> PyResult<()> {
@@ -118,6 +122,7 @@ impl NativeEnv {
             &mut acted,
             &mut act_move,
             &mut act_look,
+            &mut act_marker,
             &mut act_buttons,
             &mut diag,
             |o| -> PyResult<()> {
@@ -142,12 +147,13 @@ impl NativeEnv {
         mut acted: PyReadwriteArrayDyn<u8>,
         mut act_move: PyReadwriteArrayDyn<f32>,
         mut act_look: PyReadwriteArrayDyn<i32>,
+        mut act_marker: PyReadwriteArrayDyn<u8>,
         mut act_buttons: PyReadwriteArrayDyn<u8>,
         mut diag: PyReadwriteArrayDyn<f32>,
     ) -> PyResult<()> {
         let logits = logits.as_slice().map_err(err)?;
         if logits.len() != self.env.slots() * sim::bot::LOGITS_SIZE {
-            return Err(err("logits must be float32 [slots, 52]"));
+            return Err(err("logits must be float32 [slots, 64]"));
         }
         let env = &mut self.env;
         with_outputs(
@@ -160,6 +166,7 @@ impl NativeEnv {
             &mut acted,
             &mut act_move,
             &mut act_look,
+            &mut act_marker,
             &mut act_buttons,
             &mut diag,
             |o| -> PyResult<()> {

@@ -139,14 +139,14 @@ def mirror(vision, state, actions):
         x = vision[:, plane, :, :, channel]
         np.negative(x, out=x)
     # Right velocity, sin yaw, delta yaw, damage sin, previous strafe/look x.
-    state[:, [0, 4, 6, 32, 42, 44]] *= -1
+    state[:, [0, 4, 6, 32, 42, 44, 52, 54, 58, 66, 72]] *= -1
     state[:, 35:42] = state[:, 41:34:-1].copy()
     actions[:, [0, 2]] *= -1
 
 
 def split(root, spec, seed, smoke=False, device_filter=None):
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
-    expected = dict(format="fps-bc-v1", obs_format=spec["observation_format"],
+    expected = dict(format="fps-bc-v2", policy_contract=spec["policy_contract"], obs_format=spec["observation_format"],
                     sim_version=spec["sim_version"], mapgen_version=spec["mapgen_version"],
                     window=spec["decision_every"])
     for key, value in expected.items():
@@ -206,7 +206,7 @@ def batches(root, items, batch_size, burn, rng=None):
         group = items[offset:offset + batch_size]
         shape = (len(group), burn + max(end - t for _, _, t, end in group))
         vision = np.zeros((*shape, 3, 96, 96, 4), np.uint8)
-        state = np.zeros((*shape, 52), np.float32)
+        state = np.zeros((*shape, 76), np.float32)
         actions = np.zeros((*shape, 10), np.float32)
         valid = np.zeros(shape, bool)
         for i, (source, start, t, end) in enumerate(group):

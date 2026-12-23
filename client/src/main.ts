@@ -270,7 +270,13 @@ async function main() {
     const wantBot = spec.kind === "generated" && settings.opponent !== "dummy";
     host.reset(seed, tuning, spec, wantBot ? "external" : null);
     botActive = wantBot;
-    if (wantBot) host.sim.bot_add(OPPONENT, botPolicy(), settings.bot_temperature, reactionTicks());
+    if (wantBot) {
+      host.sim.bot_add(OPPONENT, botPolicy(), settings.bot_temperature, reactionTicks());
+      const mode = feelMode();
+      const defaults = botPolicy() === "external" ? model?.manifest.bot_settings : undefined;
+      host.sim.bot_feel(OPPONENT, mode ? mode !== "instant" : defaults?.inertia ?? true,
+        mode ? mode === "delayed" : defaults?.perception_delay ?? true);
+    }
     model?.reset();
     mapSpec = spec;
     worldChanged();
@@ -568,20 +574,20 @@ async function main() {
 
   /** Recording fields for the bot. A model bot is listed under `agents`, not `bots`:
    *  `replay verify` re-runs `bots`, and a model cannot run there (its commands are recorded). */
-  function botRecordingFields(bot: { policy: string; temperature: number; reaction_ticks: number; knobs: Record<string, number> | null }) {
+  function botRecordingFields(bot: { policy: string; temperature: number; reaction_ticks: number; inertia: boolean; perception_delay: boolean; knobs: Record<string, number> | null }) {
     if (bot.policy === "external") {
       return {
         opponent: "external",
         bots: [],
         agents: [
           { actor: PLAYER, policy: "player", temperature: 0 },
-          { actor: OPPONENT, policy: "external", temperature: bot.temperature, reaction_ticks: bot.reaction_ticks, model_id: model!.manifest.model_id },
+          { actor: OPPONENT, policy: "external", temperature: bot.temperature, reaction_ticks: bot.reaction_ticks, inertia: bot.inertia, perception_delay: bot.perception_delay, model_id: model!.manifest.model_id },
         ],
       };
     }
     return {
       opponent: "external",
-      bots: [{ actor: OPPONENT, policy: bot.policy, temperature: bot.temperature, reaction_ticks: bot.reaction_ticks, knobs: bot.knobs }],
+      bots: [{ actor: OPPONENT, policy: bot.policy, temperature: bot.temperature, reaction_ticks: bot.reaction_ticks, inertia: bot.inertia, perception_delay: bot.perception_delay, knobs: bot.knobs }],
     };
   }
 
@@ -1089,3 +1095,21 @@ main().catch((e) => {
   console.error(e);
   fatal(String(e));
 });
+
+// Developer comparison. A/B/C share one blind permutation in the current tab.
+function feelMode(): string | undefined {
+  const mode = new URLSearchParams(location.search).get("feel") ?? "";
+  const choices = ["instant", "inertia", "delayed"];
+  if (choices.includes(mode)) return mode;
+  const index = ["A", "B", "C"].indexOf(mode);
+  if (index < 0) return;
+  const key = "bot-playtest-A";
+  if (!sessionStorage.getItem(key)) {
+    for (let i = choices.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [choices[i], choices[j]] = [choices[j], choices[i]];
+    }
+    sessionStorage.setItem(key, JSON.stringify(choices));
+  }
+  return JSON.parse(sessionStorage.getItem(key)!)[index];
+}

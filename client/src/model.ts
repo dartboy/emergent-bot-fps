@@ -1,4 +1,4 @@
-// A trained model as the bot's policy (rebuild.md, "Policy contract v2"):
+// A trained model as the bot's policy (rebuild.md, "Policy contract v3"):
 // an ONNX file plus its manifest.json, run with ONNX Runtime Web (WASM, in a
 // worker). The bot's Rust runtime captures, samples and schedules exactly as
 // for the scripted bot; this file only turns (vision, state, memory) into
@@ -25,14 +25,16 @@ export interface Manifest {
   opset?: number;
   contracts: { observation_format: number; state_layout: number; action_layout: number; policy_contract: number };
   tensors: { name: string; shape: number[]; dtype: string }[];
+  bot_settings: { inertia: boolean; perception_delay: boolean };
+  action: { layout: { marker: number[] }; marker_choices: string[] };
   hidden_size: number;
   clock?: { tick_rate: number; capture_every_ticks: number };
   training?: { sim_version?: string; mapgen_version?: string; iteration?: number; decisions?: number; run_id?: string; [k: string]: unknown };
 }
 
 const VISION = 10 * 96 * 96;
-const STATE = 52;
-const LOGITS = 52;
+const STATE = 76;
+const LOGITS = 64;
 const TENSORS: Record<string, number[]> = {
   vision: [1, 10, 96, 96],
   state: [1, STATE],
@@ -63,6 +65,11 @@ export function checkManifest(m: Manifest, layout: Layout): string[] {
     if (!t) bad.push(`no tensor ${name}`);
     else if (t.dtype !== "float32" || t.shape.join(",") !== shape.join(",")) bad.push(`tensor ${name} is ${t.dtype} [${t.shape}], expected float32 [${shape}]`);
   }
+  if (typeof m.bot_settings?.inertia !== "boolean" || typeof m.bot_settings?.perception_delay !== "boolean")
+    bad.push("missing bot settings");
+  if (m.action?.layout?.marker?.join(",") !== "52,64" || m.action?.marker_choices?.join(",") !==
+      "keep,forward_1,back_1,left_1,right_1,forward_4,back_4,left_4,right_4,place,reset,clear")
+    bad.push("incompatible marker choices");
   if (m.hidden_size !== 256) bad.push(`hidden_size ${m.hidden_size}, expected 256`);
   if (m.clock && m.clock.capture_every_ticks !== 3) bad.push(`captures every ${m.clock.capture_every_ticks} ticks, the game every 3`);
   return bad;
@@ -102,7 +109,7 @@ export class ModelPolicy {
     const p = new ModelPolicy(manifest, session, ort);
     // One trial run: shapes and finite outputs.
     const out = await p.run(new Float32Array(VISION), new Float32Array(STATE), new Float32Array(256));
-    if (out.logits.length !== LOGITS || !out.logits.every(Number.isFinite)) throw new Error("the model's trial output is not 52 finite logits");
+    if (out.logits.length !== LOGITS || !out.logits.every(Number.isFinite)) throw new Error("the model's trial output is not 64 finite logits");
     return p;
   }
 

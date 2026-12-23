@@ -1,7 +1,7 @@
-"""The policy network and the action distribution of policy contract v2.
+"""The policy network and the action distribution of policy contract v3.
 
-Inputs and outputs follow rebuild.md, "Policy contract v2": vision [B,10,96,96],
-state [B,52], a 256-wide GRU memory, logits [B,52]. The value head is for
+Inputs and outputs follow rebuild.md, "Policy contract v3": vision [B,10,96,96],
+state [B,76], a 256-wide GRU memory, logits [B,64]. The value head is for
 training only and is not exported.
 
 The distribution must match what Rust samples (`sim::bot::action::sample`,
@@ -23,8 +23,8 @@ from torch import nn
 from torch.nn import functional as F
 
 VISION_SHAPE = (10, 96, 96)
-STATE_SIZE = 52
-LOGITS_SIZE = 52
+STATE_SIZE = 76
+LOGITS_SIZE = 64
 HIDDEN_SIZE = 256
 
 MOVE_MEAN = slice(0, 2)
@@ -32,6 +32,7 @@ MOVE_SPREAD = slice(2, 4)
 LOOK_X = slice(4, 25)
 LOOK_Y = slice(25, 46)
 BUTTONS = slice(46, 52)
+MARKER = slice(52, 64)
 LOOK_BINS = 21
 LOOK_ZERO_BIN = 10
 LOG_SPREAD_MIN, LOG_SPREAD_MAX = -5.0, 0.5
@@ -103,6 +104,8 @@ class Policy(nn.Module):
             bins = torch.arange(LOOK_BINS, dtype=torch.float32)
             b[LOOK_X] = -0.25 * (bins - LOOK_ZERO_BIN).abs()
             b[LOOK_Y] = -0.35 * (bins - LOOK_ZERO_BIN).abs()
+            self.pi.weight[MARKER].zero_()
+            b[MARKER.start] = math.log(99 * 11)  # 99% Keep at T=1
             b[BUTTONS] = torch.tensor([0.0, -1.5, -2.0, -3.0, 0.0, -3.0])
 
     def features(self, vision: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
@@ -150,6 +153,7 @@ def score(
     move: torch.Tensor,
     look: torch.Tensor,
     buttons: torch.Tensor,
+    marker: torch.Tensor,
     temperature: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Log-probability of the sampled actions and the distribution's entropy.
@@ -174,4 +178,7 @@ def score(
     lp = lp + (buttons * on + (1 - buttons) * off).sum(-1)
     p = torch.sigmoid(b)
     ent = ent - (p * on + (1 - p) * off).sum(-1)
+    # Score the sampled guess, but never encourage random changes via entropy.
+    guess = F.log_softmax(logits[:, MARKER] / t, dim=-1)
+    lp = lp + guess.gather(1, marker[:, None]).squeeze(1)
     return lp, ent

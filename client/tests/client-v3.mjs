@@ -23,12 +23,12 @@ const seed = Number.MAX_SAFE_INTEGER;
 const build = () => Sim.with_opponent(BigInt(seed), "{}", JSON.stringify(map), "external");
 const sim = build();
 sim.bot_add(1, "scripted:tagger", 0.25, 3);
-const { actor, policy, temperature, reaction_ticks, knobs } = JSON.parse(sim.bot_info(1));
+const { actor, policy, temperature, reaction_ticks, inertia, perception_delay, knobs } = JSON.parse(sim.bot_info(1));
 assert.equal(policy, "scripted:tagger");
 const capture = new Capture({
   format: "fps-recording-v1", sim_version: layout.sim_version, level_id: JSON.parse(sim.level_info()).level_id,
   map, seed, actors: 2, tuning: JSON.parse(sim.tuning_json()), opponent: "external",
-  bots: [{ actor, policy, temperature, reaction_ticks, knobs }],
+  bots: [{ actor, policy, temperature, reaction_ticks, inertia, perception_delay, knobs }],
   meta: { session_id: "test", source: "human", auto: true, client_build: "dev", map_profile: "training",
     opponent: { policy, knobs, model_id: null }, input_device: "mouse", outcome: { kills: 0, deaths: 0 } },
 });
@@ -156,6 +156,10 @@ async function checkModels(server) {
   for (const { iteration, id } of models.originals) {
     const m = JSON.parse(await read("/" + iteration + "/manifest.json"));
     assert.equal(m.model_id, id);
+    if (m.contracts.policy_contract !== layout.policy_contract) {
+      assert.ok(models.checkManifest(m, layout).some(reason => reason.startsWith("policy_contract")));
+      continue;
+    }
     assert.deepEqual(models.checkManifest(m, layout), []);
     assert.deepEqual(models.checkManifest({ ...m, training: { sim_version: "older" } }, layout), []);
     assert.ok(models.checkManifest({ ...m, hidden_size: 42 }, layout).length);

@@ -146,9 +146,9 @@ export class SimHost {
   botVision(actor: number) {
     return this.view(this.sim.bot_vision_ptr(actor), 10 * 96 * 96);
   }
-  /** A bot's state vector [52] of its latest capture. */
+  /** A bot's state vector [76] of its latest capture. */
   botState(actor: number) {
-    return this.view(this.sim.bot_state_ptr(actor), 52);
+    return this.view(this.sim.bot_state_ptr(actor), 76);
   }
   /** A bot's latest observation planes A, B, C (RGBA8, 96x96 each); valid until the next sim call. */
   botPlanes(actor: number) {

@@ -38,30 +38,32 @@ def check(tmp):
     (tmp / "manifest.json").write_text(json.dumps(mock))
     _, train, val = dataset.split(tmp, spec, 42)
     assert train and val and {s["match"] for s in train}.isdisjoint(s["match"] for s in val)
-    flags = dataset.array(data, source, "flags")
+    flags = dataset.array(data, source, "flags").copy()
     np.testing.assert_array_equal(flags[:, 0], [0, 3, 6, 18, 21, 24, 27, 30, 33, 36])
     np.testing.assert_array_equal(np.flatnonzero(flags[:, 1]), [0, 3])
-    vision, state, actions = [dataset.array(data, source, key).copy()
+    vision, state, actions = [dataset.array(data, source, key)[:].copy()
                               for key in ("vision", "state", "actions")]
-    ref = np.fromfile(nested / "reference.bin", "<f4").reshape(-1, 10*96*96+52)[flags[:, 0]//3]
+    ref = np.fromfile(nested / "reference.bin", "<f4").reshape(-1, 10*96*96+76)[flags[:, 0]//3]
     decoded = dataset.decode(torch.from_numpy(vision)).flatten(1).numpy()
-    np.testing.assert_array_equal(decoded, ref[:, :-52])
-    np.testing.assert_array_equal(state, ref[:, -52:])
+    np.testing.assert_array_equal(decoded, ref[:, :-76])
+    np.testing.assert_array_equal(state, ref[:, -76:])
     np.testing.assert_allclose(actions[:, 2:4]/3, np.tile([0.17, -0.05], (len(flags), 1)))
     bins = torch.tensor(spec["look_bins"])
     target = bc.soft_bins(torch.from_numpy(actions[:, 2:4])/3, bins)
     torch.testing.assert_close(target @ bins, torch.from_numpy(actions[:, 2:4])/3)
-    logits = torch.randn(len(flags), 52)
+    logits = torch.randn(len(flags), 64)
     y = torch.from_numpy(actions)
     loss, _ = bc.objective(logits, y, bins, 3)
-    lp, _ = model.score(logits, y[:, :2], target.argmax(-1), y[:, 4:], 1.)
-    torch.testing.assert_close(loss, -lp.mean())
+    lp, _ = model.score(logits, y[:, :2], target.argmax(-1), y[:, 4:], torch.zeros(len(flags), dtype=torch.long), 1.)
+    # Human demonstrations have no guess labels.
+    keep = logits[:, model.MARKER].log_softmax(-1)[:, 0]
+    torch.testing.assert_close(loss, -(lp - keep).mean())
     dataset.mirror(vision, state, actions)
-    np.testing.assert_array_equal(state[:, 44], -ref[:, -8])
+    np.testing.assert_array_equal(state[:, 44], -ref[:, -76 + 44])
     np.testing.assert_array_equal(dataset.decode(torch.from_numpy(vision))[:, 4],
                                   -decoded.reshape(-1, 10, 96, 96)[:, 4, :, ::-1])
     dataset.mirror(vision, state, actions)
-    np.testing.assert_array_equal(state, ref[:, -52:])
+    np.testing.assert_array_equal(state, ref[:, -76:])
     out = tmp / "run"
     cmd = [sys.executable, "-m", "fps_trainer.bc", "--data", str(data), "--out", str(out),
            "--smoke", "--epochs", "5", "--length", "4", "--burn", "2", "--batch", "3"]

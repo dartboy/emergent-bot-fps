@@ -7,7 +7,7 @@ use sim::bot::{
     step_world, Bot, BotConfig, PolicySource, DECISION_EVERY, LOGITS_SIZE, STATE_SIZE, VISION_SIZE,
 };
 use sim::scenario::{Kind, Setup};
-use sim::vision::PLANE_BYTES;
+
 use sim::{ControllerSpec, EventKind, MapSpec, Side, Tuning, World, WorldConfig, INPUT_FLOATS};
 use std::collections::HashSet;
 
@@ -87,6 +87,7 @@ pub struct SlotOut<'a> {
     pub acted: &'a mut u8,
     pub act_move: &'a mut [f32],
     pub act_look: &'a mut [i32],
+    pub act_marker: &'a mut u8,
     pub act_buttons: &'a mut [u8],
     pub diag: &'a mut [f32],
 }
@@ -422,6 +423,8 @@ impl Arena {
                         policy,
                         temperature,
                         reaction_delay: 0,
+                        inertia: c.inertia,
+                        perception_delay: c.perception_delay,
                     },
                 );
                 if let Some(mut knobs) = spec.scripted().expect("validated") {
@@ -582,6 +585,7 @@ impl Arena {
                     *o.acted = 1;
                     o.act_move[0] = s.move_raw[0] as f32;
                     o.act_move[1] = s.move_raw[1] as f32;
+                    *o.act_marker = s.marker;
                     o.act_look[0] = s.look_bins[0] as i32;
                     o.act_look[1] = s.look_bins[1] as i32;
                     for (k, &p) in s.buttons.iter().enumerate() {
@@ -662,12 +666,7 @@ impl Arena {
             let valid = captured && external;
             *o.valid = valid as u8;
             let b = &self.bots[a];
-            self.visible[a] = captured
-                && b.planes()[PLANE_BYTES..2 * PLANE_BYTES]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .any(|pixel| pixel[2] & sim::level::flags::OPPONENT != 0);
+            self.visible[a] = captured && b.opponent_on_screen();
             *o.first = (valid && b.first_of_life()) as u8;
             let mut reward = if done { final_rewards[a] } else { 0.0 };
             if valid {
@@ -797,14 +796,14 @@ impl Arena {
     fn recording_json(&self, r: Recorder, winner: i32) -> String {
         let ticks = r.commands.len();
         let agents: Vec<Value> = self.stats.iter().take(self.world.pawns().len()).enumerate()
-            .map(|(a,s)| json!({"actor": a, "policy": s.policy, "temperature": self.bots.get(a).map_or(0.,|b|b.config.temperature)}))
+            .map(|(a,s)| json!({"actor": a, "policy": s.policy, "inertia":self.config.inertia,"perception_delay":self.config.perception_delay,"temperature": self.bots.get(a).map_or(0.,|b|b.config.temperature)}))
             .collect();
         let bots: Vec<Value> = self
             .bots
             .iter()
             .filter(|b| b.config.policy != PolicySource::External)
             .map(|b| {
-                json!({"actor": b.actor, "policy": b.config.policy.name(), "temperature": b.config.temperature, "reaction_ticks": b.config.reaction_delay,"knobs":effective_knobs(b)})
+                json!({"actor": b.actor, "policy": b.config.policy.name(), "temperature": b.config.temperature, "reaction_ticks": b.config.reaction_delay,"inertia":b.config.inertia,"perception_delay":b.config.perception_delay,"knobs":effective_knobs(b)})
             })
             .collect();
         let v = json!({

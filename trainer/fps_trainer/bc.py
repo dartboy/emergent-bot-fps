@@ -36,6 +36,7 @@ def objective(logits, actions, bins, window):
     turn = -(target * look.log_softmax(-1)).sum(-1)
     buttons = F.binary_cross_entropy_with_logits(
         logits[:, model.BUTTONS], actions[:, 4:], reduction="none").sum(-1)
+    # No guess labels in human demonstrations. Leave the marker head at its Keep prior.
     loss = movement + turn.sum(-1) + buttons
     with torch.no_grad():
         distance = (look.argmax(-1) - target.argmax(-1)).abs()

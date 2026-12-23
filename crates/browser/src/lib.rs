@@ -492,10 +492,22 @@ impl Sim {
                 policy,
                 temperature: temperature.max(0.0),
                 reaction_delay: reaction_ticks as u64,
-                    ..Default::default()
+                ..Default::default()
             },
         ));
         self.bots.sort_by_key(|b| b.actor);
+        Ok(())
+    }
+    pub fn bot_feel(
+        &mut self,
+        actor: u32,
+        inertia: bool,
+        perception_delay: bool,
+    ) -> Result<(), JsError> {
+        let b = self.bot_mut(actor)?;
+        b.config.inertia = inertia;
+        b.config.perception_delay = perception_delay;
+        b.reset();
         Ok(())
     }
     pub fn bot_remove(&mut self, actor: u32) {
@@ -550,11 +562,12 @@ impl Sim {
             },
         );
         Ok(format!(
-            "{{\"actor\":{},\"policy\":{},\"temperature\":{:?},\"reaction_ticks\":{},\"knobs\":{knobs},\"decisions\":{},\"dropped\":{},\"awaiting\":{},\"first_of_life\":{}}}",
+            "{{\"actor\":{},\"policy\":{},\"temperature\":{:?},\"reaction_ticks\":{},\"inertia\":{},\"perception_delay\":{},\"knobs\":{knobs},\"decisions\":{},\"dropped\":{},\"awaiting\":{},\"first_of_life\":{}}}",
             b.actor,
             json_str(b.config.policy.name()),
             b.config.temperature,
             b.config.reaction_delay,
+            b.config.inertia,b.config.perception_delay,
             b.decisions(),
             b.dropped(),
             b.awaiting().map_or("null".to_string(), |t| t.to_string()),
@@ -569,11 +582,11 @@ impl Sim {
     pub fn bot_vision_ptr(&self, actor: u32) -> Result<*const f32, JsError> {
         Ok(self.bot_ref(actor)?.vision().as_ptr())
     }
-    /// State vector `[52]` of the latest capture (f32).
+    /// State vector `[76]` of the latest capture (f32).
     pub fn bot_state_ptr(&self, actor: u32) -> Result<*const f32, JsError> {
         Ok(self.bot_ref(actor)?.state().as_ptr())
     }
-    /// Answer an external-policy bot's capture with 52 logits. False when
+    /// Answer an external-policy bot's capture with 64 logits. False when
     /// stale, out of order or non-finite (the decision is dropped).
     pub fn bot_submit(
         &mut self,
@@ -582,7 +595,7 @@ impl Sim {
         logits: &[f32],
     ) -> Result<bool, JsError> {
         if logits.len() < sim::bot::LOGITS_SIZE {
-            return Err(JsError::new("logits must hold 52 floats"));
+            return Err(JsError::new("logits must hold 64 floats"));
         }
         Ok(self.bot_mut(actor)?.submit(capture_tick as u64, logits))
     }

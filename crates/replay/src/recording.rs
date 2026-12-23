@@ -196,8 +196,8 @@ pub(crate) fn parse(v: &Value, path: &str) -> Result<Recording, String> {
                 policy,
                 temperature: b["temperature"].as_f64().unwrap_or(0.0),
                 reaction_delay: b["reaction_ticks"].as_u64().unwrap_or(0),
-                inertia:b["inertia"].as_bool().unwrap_or(false),
-                perception_delay:b["perception_delay"].as_bool().unwrap_or(false),
+                inertia: b["inertia"].as_bool().unwrap_or(false),
+                perception_delay: b["perception_delay"].as_bool().unwrap_or(false),
             },
         });
     }

@@ -96,7 +96,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     })?;
     sources.sort_by_key(|s| s["id"].as_u64());
     let count: u64 = sources.iter().map(|s| s["count"].as_u64().unwrap()).sum();
-    let manifest = json!({"format":"fps-bc-v1","sim_version":sim::SIM_VERSION,
+    let manifest = json!({"format":"fps-bc-v2","policy_contract":sim::bot::POLICY_CONTRACT,"sim_version":sim::SIM_VERSION,
         "obs_format":sim::vision::OBSERVATION_FORMAT,"mapgen_version":sim::MAPGEN_VERSION,
         "label_shift":shift,"window":WINDOW,"idle_seconds":seconds,"count":count,
         "matches":sources.len(),"skipped":paths.len()-sources.len(),"sources":sources});
@@ -298,7 +298,13 @@ fn write_match(
 ) -> io::Result<Value> {
     let n = ticks.len();
     let mut vision = array(opts, id, "vision", "|u1", &format!("{n},3,96,96,4"))?;
-    let mut state = array(opts, id, "state", "<f4", &format!("{n},52"))?;
+    let mut state = array(
+        opts,
+        id,
+        "state",
+        "<f4",
+        &format!("{n},{}", sim::bot::STATE_SIZE),
+    )?;
     let mut actions = array(opts, id, "actions", "<f4", &format!("{n},10"))?;
     let mut flags = array(opts, id, "flags", "<u8", &format!("{n},4"))?;
     let mut world = recording::world_for(r.seed, &r.tuning, r.map, r.opponent);

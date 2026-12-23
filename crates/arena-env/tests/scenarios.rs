@@ -174,6 +174,8 @@ fn generated_paths_and_visibility() {
         let mut cfg = config(
             json!([{"kind":"navigate_goal","id":"nav","params":{"placement":placement,"min_path":5.}}]),
         );
+        // Inspect placement at tick zero, before a delayed frame can arrive.
+        cfg.perception_delay = false;
         cfg.worlds = 96;
         cfg.threads = 4;
         let mut env = VecEnv::new(cfg).unwrap();

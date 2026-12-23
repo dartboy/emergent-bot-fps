@@ -42,7 +42,7 @@ from arena_env import ArenaEnv
 from . import console, curriculum, robust, runs, status
 from .robust import guarded
 from .league import League, learner_slots, schedule, settle
-from .model import MOVE_MEAN, MOVE_SPREAD, LOOK_X, LOOK_Y, BUTTONS, LOG_SPREAD_MIN, LOG_SPREAD_MAX
+from .model import MOVE_MEAN, MOVE_SPREAD, LOOK_X, LOOK_Y, BUTTONS, MARKER, LOG_SPREAD_MIN, LOG_SPREAD_MAX
 from .export import export, trainer_commit
 from .model import HIDDEN_SIZE, LOGITS_SIZE, STATE_SIZE, VISION_SHAPE, Policy, decode_vision, encode_vision, score
 
@@ -57,6 +57,7 @@ def policy_kl(logits, target, temperature):
             d.Normal(x[:, MOVE_MEAN].tanh(), std),
             d.Categorical(logits=x[:, LOOK_X] / temperature),
             d.Categorical(logits=x[:, LOOK_Y] / temperature),
+            d.Categorical(logits=x[:, MARKER] / temperature),
             d.Bernoulli(logits=x[:, BUTTONS] / temperature),
         )
 
@@ -67,7 +68,7 @@ def policy_kl(logits, target, temperature):
 def check_contract(saved, spec):
     for key in ("policy_contract", "observation_format", "state_layout", "action_layout",
                 "hidden_size", "state_size", "vision_shape", "logits_size", "decision_every",
-                "look_bins", "log_spread", "tick_rate"):
+                "marker_choices", "look_bins", "log_spread", "tick_rate"):
         # v5 adds a class only on curriculum maps. All v4 inputs retain their values.
         if key == "observation_format" and saved.get(key) == 4 and spec[key] == 5:
             continue
@@ -102,6 +103,7 @@ class Rollout:
         self.first = z(t, n, dtype=torch.bool)
         self.move = z(t, n, 2)
         self.look = z(t, n, 2, dtype=torch.int64)
+        self.marker = z(t, n, dtype=torch.int64)
         self.buttons = z(t, n, 6)
         self.logp = z(t, n)
         self.value = z(t, n)
@@ -344,7 +346,9 @@ class Trainer:
                 look = torch.from_numpy(out.act_look[rows].astype(np.int64)).to(dev)
                 buttons = torch.from_numpy(out.act_buttons[rows].astype(np.float32)).to(dev)
                 b.move[k, it], b.look[k, it], b.buttons[k, it] = move, look, buttons
-                lp, _ = score(logits, move, look, buttons, self.temperature)
+                marker = torch.from_numpy(out.act_marker[rows].astype(np.int64)).to(dev)
+                b.marker[k, it] = marker
+                lp, _ = score(logits, move, look, buttons, marker, self.temperature)
                 b.logp[k, it] = lp
                 pending[idx] = k
                 self.decisions += len(idx)
@@ -511,7 +515,7 @@ class Trainer:
                 if not valid[:, mb].any():
                     continue
                 logits, value, k, slot = self.sequence(mb)
-                lp, ent = score(logits, b.move[k, slot], b.look[k, slot], b.buttons[k, slot], self.temperature)
+                lp, ent = score(logits, b.move[k, slot], b.look[k, slot], b.buttons[k, slot], b.marker[k, slot], self.temperature)
                 old_lp = b.logp[k, slot]
                 adv = (b.adv[k, slot] - adv_mean) / adv_std
                 log_ratio = lp - old_lp

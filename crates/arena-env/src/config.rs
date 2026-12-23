@@ -245,6 +245,10 @@ impl Scenario {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct EnvConfig {
+    #[serde(default = "enabled")]
+    pub inertia: bool,
+    #[serde(default = "enabled")]
+    pub perception_delay: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenarios: Vec<Scenario>,
     #[serde(default)]
@@ -275,6 +279,10 @@ pub struct EnvConfig {
     /// Worker threads; 0 = one per logical CPU.
     #[serde(default)]
     pub threads: usize,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 impl Default for EnvConfig {

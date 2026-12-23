@@ -19,7 +19,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from arena_env import ArenaEnv
-from fps_trainer.model import BUTTONS, LOOK_X, LOOK_Y, MOVE_MEAN, MOVE_SPREAD, score
+from fps_trainer.model import MARKER, LOGITS_SIZE, BUTTONS, LOOK_X, LOOK_Y, MOVE_MEAN, MOVE_SPREAD, score
 
 T = 0.7
 STEPS = 1500
@@ -27,10 +27,10 @@ STEPS = 1500
 env = ArenaEnv({"worlds": 4, "match_seconds": 600, "actors": [{"policy": "external", "temperature": T}, {"policy": "random"}]})
 rng = np.random.default_rng(3)
 slots = np.arange(0, env.slots, 2)
-fixed = rng.normal(0, 1.5, (env.slots, 52)).astype(np.float32)
+fixed = rng.normal(0, 1.5, (env.slots, LOGITS_SIZE)).astype(np.float32)
 fixed[:, MOVE_SPREAD] = rng.uniform(-6, 1, (env.slots, 2))  # beyond both clamp ends
 out = env.reset()
-moves, looks, buttons, who = [], [], [], []
+moves, looks, buttons, markers, who = [], [], [], [], []
 for _ in range(STEPS):
     answered = out.valid.copy()
     out = env.step(fixed)
@@ -38,8 +38,9 @@ for _ in range(STEPS):
     moves.append(out.act_move[rows].copy())
     looks.append(out.act_look[rows].copy())
     buttons.append(out.act_buttons[rows].copy())
+    markers.append(out.act_marker[rows].copy())
     who.append(rows)
-move, look, butt, who = map(np.concatenate, (moves, looks, buttons, who))
+move, look, butt, marker, who = map(np.concatenate, (moves, looks, buttons, markers, who))
 print(f"{len(who)} samples, T = {T}")
 
 worst = 0.0
@@ -59,19 +60,24 @@ for s in slots:
     f = butt[m].mean(0)
     worst = max(worst, float(np.max(np.abs(f - p) / np.sqrt(p * (1 - p) / n + 1e-12))))
     lp, ent = score(
-        l.float().expand(n, 52),
+        l.float().expand(n, LOGITS_SIZE),
         torch.from_numpy(move[m]),
         torch.from_numpy(look[m].astype(np.int64)),
         torch.from_numpy(butt[m].astype(np.float32)),
+        torch.from_numpy(marker[m].astype(np.int64)),
         T,
     )
-    gap = float(lp.mean() + ent[0])
+    guess = torch.distributions.Categorical(logits=l[MARKER] / T)
+    p = guess.probs.numpy()
+    f = np.bincount(marker[m], minlength=len(p)) / n
+    worst = max(worst, float(np.max(np.abs(f - p) / np.sqrt(p * (1 - p) / n + 1e-12))))
+    gap = float(lp.mean() + ent[0] + guess.entropy())
     gap_z = gap / float(lp.std() / np.sqrt(n))
     print(
         f"slot {s}: n={n} move mean z={z_mean.max():.1f} std ratio={ratio_std.round(3)} "
         f"E[log p]+H={gap:+.3f} (z {gap_z:+.1f})"
     )
     assert z_mean.max() < 5 and np.all(np.abs(ratio_std - 1) < 0.1) and abs(gap_z) < 5, "move or log-prob mismatch"
-print(f"largest look/button frequency z-score: {worst:.1f}")
+print(f"largest look/button/marker frequency z-score: {worst:.1f}")
 assert worst < 5, "look or button frequencies do not match the scored distribution"
 print("sampling matches")

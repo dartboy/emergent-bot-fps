@@ -30,7 +30,7 @@ class Step:
     assignment_id: np.ndarray  # uint64 [worlds], active opponent (actor 1)
     assignment_ids: np.ndarray  # uint64 [worlds, actors], per actor slot
     vision: np.ndarray  # float32 [S, 10, 96, 96], valid rows only
-    state: np.ndarray  # float32 [S, 52], valid rows only
+    state: np.ndarray  # float32 [S, 76], valid rows only
     valid: np.ndarray  # uint8 [S]: an observation to answer with logits next step
     first: np.ndarray  # uint8 [S]: first observation of a life (zero the GRU state)
     reward: np.ndarray  # float32 [S]: earned since the slot's previous valid observation
@@ -38,6 +38,7 @@ class Step:
     acted: np.ndarray  # uint8 [S]: the logits given this step were accepted and sampled
     act_move: np.ndarray  # float32 [S, 2]: sampled move before the unit-disk clamp
     act_look: np.ndarray  # int32 [S, 2]: sampled look bins (x, y)
+    act_marker: np.ndarray  # uint8 [S]: sampled guess choice
     act_buttons: np.ndarray  # uint8 [S, 6]: sampled presses
     diag: np.ndarray  # float32 [S, 4]: nearest opponent right/up/forward (m) and alive; never a policy input
 
@@ -124,6 +125,7 @@ class ArenaEnv:
             acted=np.zeros(s, np.uint8),
             act_move=np.zeros((s, 2), np.float32),
             act_look=np.zeros((s, 2), np.int32),
+            act_marker=np.zeros(s, np.uint8),
             act_buttons=np.zeros((s, self.spec["buttons"]), np.uint8),
             diag=np.zeros((s, self.spec["diag_size"]), np.float32),
         )
@@ -137,6 +139,7 @@ class ArenaEnv:
             self._out.acted,
             self._out.act_move,
             self._out.act_look,
+            self._out.act_marker,
             self._out.act_buttons,
             self._out.diag,
         )
@@ -151,7 +154,7 @@ class ArenaEnv:
         return self._active_step()
 
     def step(self, logits: np.ndarray) -> Step:
-        """Answer the valid slots with float32 logits [S, 52] (other rows are ignored)."""
+        """Answer the valid slots with float32 logits [S, 64] (other rows are ignored)."""
         logits = np.ascontiguousarray(logits, dtype=np.float32)
         if logits.shape != (self.slots, self.spec["logits_size"]):
             raise ValueError(f"logits must be [{self.slots}, {self.spec['logits_size']}], got {logits.shape}")

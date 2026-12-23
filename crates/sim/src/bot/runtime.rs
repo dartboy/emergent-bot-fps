@@ -371,6 +371,15 @@ impl Bot {
         self.senses.tick(world, self.actor);
     }
 
+    /// Current screen visibility for arena statistics and rewards only.
+    /// Policy inputs always use the delivered frame.
+    pub fn opponent_on_screen(&self) -> bool {
+        use crate::vision::PLANE_BYTES;
+        self.sensor.planes()[PLANE_BYTES..2 * PLANE_BYTES]
+            .chunks_exact(4)
+            .any(|p| p[2] & crate::level::flags::OPPONENT != 0)
+    }
+
     /// Raw observation planes (format v5) of the latest capture.
     pub fn planes(&self) -> &[u8] {
         self.history

@@ -46,6 +46,7 @@ pub struct Outputs<'a> {
     pub acted: &'a mut [u8],
     pub act_move: &'a mut [f32],
     pub act_look: &'a mut [i32],
+    pub act_marker: &'a mut [u8],
     pub act_buttons: &'a mut [u8],
     pub diag: &'a mut [f32],
 }
@@ -62,6 +63,7 @@ pub struct OutputBuffers {
     pub acted: Vec<u8>,
     pub act_move: Vec<f32>,
     pub act_look: Vec<i32>,
+    pub act_marker: Vec<u8>,
     pub act_buttons: Vec<u8>,
     pub diag: Vec<f32>,
 }
@@ -78,6 +80,7 @@ impl OutputBuffers {
             acted: vec![0; slots],
             act_move: vec![0.0; slots * 2],
             act_look: vec![0; slots * 2],
+            act_marker: vec![0; slots],
             act_buttons: vec![0; slots * BUTTON_COUNT],
             diag: vec![0.0; slots * DIAG_SIZE],
         }
@@ -93,6 +96,7 @@ impl OutputBuffers {
             acted: &mut self.acted,
             act_move: &mut self.act_move,
             act_look: &mut self.act_look,
+            act_marker: &mut self.act_marker,
             act_buttons: &mut self.act_buttons,
             diag: &mut self.diag,
         }
@@ -162,7 +166,7 @@ impl VecEnv {
         assert_eq!(
             logits.len(),
             self.slots() * LOGITS_SIZE,
-            "logits must hold slots × 52 floats"
+            "logits must hold slots × 64 floats"
         );
         self.run(Some(logits), out);
         self.steps += 1;
@@ -176,6 +180,7 @@ impl VecEnv {
         assert!(out.valid.len() == s && out.first.len() == s && out.reward.len() == s);
         assert!(out.done.len() == s && out.acted.len() == s);
         assert!(out.act_move.len() == s * 2 && out.act_look.len() == s * 2);
+        assert_eq!(out.act_marker.len(), s);
         assert_eq!(out.act_buttons.len(), s * BUTTON_COUNT);
         assert_eq!(out.diag.len(), s * DIAG_SIZE);
         // Split every buffer into per-world chunks and run worlds in parallel.
@@ -191,7 +196,11 @@ impl VecEnv {
             .zip(out.act_move.chunks_mut(n * 2))
             .zip(out.act_look.chunks_mut(n * 2))
             .zip(out.act_buttons.chunks_mut(n * BUTTON_COUNT))
-            .zip(out.diag.chunks_mut(n * DIAG_SIZE));
+            .zip(
+                out.diag
+                    .chunks_mut(n * DIAG_SIZE)
+                    .zip(out.act_marker.chunks_mut(n)),
+            );
         let work: Vec<_> = self.arenas.iter_mut().zip(chunks).collect();
         self.pool.install(|| {
             work.into_par_iter().for_each(
@@ -208,7 +217,7 @@ impl VecEnv {
                             ),
                             act_buttons,
                         ),
-                        diag,
+                        (diag, act_marker),
                     ),
                 )| {
                     let mut slots: Vec<SlotOut> = vision
@@ -222,7 +231,7 @@ impl VecEnv {
                         .zip(act_move.chunks_mut(2))
                         .zip(act_look.chunks_mut(2))
                         .zip(act_buttons.chunks_mut(BUTTON_COUNT))
-                        .zip(diag.chunks_mut(DIAG_SIZE))
+                        .zip(diag.chunks_mut(DIAG_SIZE).zip(act_marker.iter_mut()))
                         .map(
                             |(
                                 (
@@ -238,7 +247,7 @@ impl VecEnv {
                                     ),
                                     act_buttons,
                                 ),
-                                diag,
+                                (diag, act_marker),
                             )| SlotOut {
                                 vision,
                                 state,
@@ -250,6 +259,7 @@ impl VecEnv {
                                 act_move,
                                 act_look,
                                 act_buttons,
+                                act_marker,
                                 diag,
                             },
                         )
@@ -398,6 +408,8 @@ impl VecEnv {
             "hidden_size": sim::bot::HIDDEN_SIZE,
             "diag_size": DIAG_SIZE,
             "buttons": BUTTON_COUNT,
+            "marker_choices":sim::bot::action::MARKER_CHOICES,
+            "bot_settings":{"inertia":self.config.inertia,"perception_delay":self.config.perception_delay},
             "state_features": sim::bot::features::STATE_FEATURES.iter().map(|f| {
                 let divisor = match f.divisor {
                     sim::bot::features::Divisor::Const(d) => serde_json::json!(d),

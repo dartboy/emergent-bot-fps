@@ -29,7 +29,7 @@ export interface EpisodeFile {
   actors: number;
   tuning: Record<string, number>;
   opponent?: string;
-  bots?: { actor: number; policy: string; temperature: number; reaction_ticks: number; knobs?: Record<string, number> | null }[];
+  bots?: { actor: number; policy: string; temperature: number; reaction_ticks: number; inertia?: boolean; perception_delay?: boolean; knobs?: Record<string, number> | null }[];
   /** Every actor's policy source (training episodes). */
   agents?: { actor: number; policy: string; temperature: number; model_id?: string }[];
   commands: number[][];
