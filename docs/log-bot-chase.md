@@ -30,6 +30,11 @@ Working on `bot-chase/phase-1` from `30314f5`. Saved the original Vite build und
 - [Untrained transfer scores](bot-chase/hour-0.csv) use the same probes. Attacker won every surprise, no bot kills or timeouts. Instant / inertia / delayed reversal trials with misses were 37 / 46 / 28 of 60. Delayed missed the target at 46.7%, with 32 silent trials. Doorway hits were 1/80, 0/0 and 0/0. Both inertial modes failed prepared shots. No retuning of the transferred model. Three 720-tick recordings under `target/hour-0/baseline` passed native and WASM replay. The two inertial matches had no learner shots. Hour 0 is a diagnostic only.
 - Reproduce the fixed probes from the root with `cargo build --release -p sim --features feel-tests --example feel` then `target/release/examples/feel.exe` (CSV on stderr). From trainer run `.venv/Scripts/python.exe scripts/transfer_found_b.py ../target/new-transfer` and `.venv/Scripts/python.exe scripts/hour_zero.py ../target/new-transfer/hour-0.pt ../target/new-transfer/baseline` with fresh paths.
 
+### Review fix: damage counted once
+
+- Review found that a change of delay lost the damage amount of a skipped frame and reported a repeated frame's amount twice (about 0.8% of captures each). `perception.rs` now adds skipped damage to the next delivery and reports none on a repeat. Damage direction and sound were unaffected.
+- `damage_is_delivered_exactly_once` covers both cases. Workspace tests and all 12 parity fixtures pass without regeneration, and the Classic probe scores are unchanged. `target/client-phase-1` and the hour 0 results predate this fix.
+
 **Waiting for review.** Mechanical and delay checks passed. Classic tracks and wins fights. The setting choice is open. Phase 2 has not started.
 
 1. From the root serve the new build with `python -m http.server 5173 --bind 127.0.0.1 --directory target/client-phase-1`. In one tab visit [A](http://127.0.0.1:5173/?feel=A), [B](http://127.0.0.1:5173/?feel=B), [C](http://127.0.0.1:5173/?feel=C) in turn. Choose Procedural and Classic, keep temperature and extra reaction at zero. Rate fairness, readability and rematch interest 1–5 before revealing the shuffled order via `sessionStorage.getItem("bot-playtest-A")` in that tab's console.

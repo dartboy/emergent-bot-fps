@@ -12,6 +12,8 @@ pub(super) struct Frame {
     pub ads: f64,
     pub senses: Senses,
     pub planes: Vec<u8>,
+    /// Damage since the previous capture, until a delivery reports it.
+    unreported: f64,
 }
 
 #[derive(Clone)]
@@ -69,9 +71,56 @@ impl History {
             ads,
             senses: senses.clone(),
             planes: buf,
+            unreported: senses.damage_since_obs,
         });
+        // Report each hit once: a skipped frame's damage joins the next
+        // delivery, and a repeated frame has none left.
+        if let Some(at) = self.frames.len().checked_sub(self.delay + 1) {
+            let damage = self
+                .frames
+                .iter_mut()
+                .take(at + 1)
+                .map(|f| std::mem::take(&mut f.unreported))
+                .sum();
+            self.frames[at].senses.damage_since_obs = damage;
+        }
     }
     pub fn delivered(&self) -> Option<&Frame> {
         self.frames.iter().rev().nth(self.delay)
     }
+}
+
+#[test]
+fn damage_is_delivered_exactly_once() {
+    let (mut skipped, mut repeated) = (0, 0);
+    for seed in 0..8 {
+        let mut h = History::new(seed, 0);
+        let mut hits = Vec::new();
+        let (mut last, mut sum) = (None, 0.0);
+        for i in 0..1200usize {
+            let mut senses = Senses::default();
+            senses.damage_since_obs = (i % 7) as f64;
+            hits.push(senses.damage_since_obs);
+            let pose = PrevObs {
+                tick: 3 * i as u64,
+                yaw: 0.0,
+                pitch: 0.0,
+            };
+            h.push(pose, 0.0, &senses, &[], true);
+            let Some(f) = h.delivered() else { continue };
+            let source = (f.pose.tick / 3) as usize;
+            let damage = f.senses.damage_since_obs;
+            if let Some(last) = last {
+                skipped += usize::from(source > last + 1);
+                if source == last {
+                    repeated += 1;
+                    assert_eq!(damage, 0.0);
+                }
+            }
+            sum += damage;
+            assert_eq!(sum, hits[..=source].iter().sum::<f64>());
+            last = Some(source);
+        }
+    }
+    assert!(skipped > 0 && repeated > 0);
 }
