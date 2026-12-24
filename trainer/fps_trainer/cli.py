@@ -92,6 +92,8 @@ def launch(args, trainer):
                 with Path(parent["checkpoint"]).open("rb") as file:
                     digest = hashlib.file_digest(file, "sha256").hexdigest()
                 state["init"] = dict(path=parent["checkpoint"], sha256=digest)
+                if "transfer" in saved:
+                    state["init"]["transfer"] = saved["transfer"]
     if not resume:
         cfg = config.load(args.config, runs.overrides(args.overrides))
         if args.name is not None:

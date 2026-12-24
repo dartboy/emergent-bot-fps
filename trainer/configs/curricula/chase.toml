@@ -1,0 +1,54 @@
+[curriculum]
+name = "chase"
+
+[scenarios.aim_visible]
+kind = "dummy"
+params = { seconds = 6, kills = 1, motion = "static", room_size = 56, distance = [5, 15], bearing = [-35, 35], placement = "visible", health = 20 }
+reward = { damage_dealt = 0.01, kill = 1.0, no_target_shot = 0 }
+
+[scenarios.strafe]
+kind = "dummy"
+params = { seconds = 20, kills = 4, motion = "strafe", room_size = 56, distance = [5, 25] }
+reward = { damage_dealt = 0.01, kill = 1.0, no_target_shot = 0 }
+
+[scenarios.recall]
+kind = "navigate_goal"
+params = { seconds = 25, placement = "visible", min_path = 7, preset = "recall" }
+reward = { goal_reached = 1.0, goal_approach = 0.02 }
+
+[scenarios.navigate]
+kind = "navigate_goal"
+params = { seconds = 40, placement = "hidden", min_path = 8, size_weights = [1, 1, 0] }
+reward = { goal_reached = 1.0, goal_approach = 0.02, explore = 0.002 }
+
+[scenarios.match]
+kind = "match"
+
+[scenarios.hide]
+kind = "chase"
+params = { preset = "hide", seconds = 30, health = 40, map = "generated" }
+reward = { win = 0, explore = 0, no_target_shot = 0 }
+
+[scenarios.run]
+kind = "chase"
+params = { preset = "run", seconds = 30, health = 40, map = "generated" }
+reward = { win = 0, explore = 0, no_target_shot = 0 }
+
+[scenarios.long_hide]
+kind = "chase"
+params = { preset = "long_hide", seconds = 60, size_weights = [0, 0, 1], health = 40, map = "generated" }
+reward = { win = 0, explore = 0, no_target_shot = 0 }
+
+[scenarios.double_back]
+kind = "chase"
+params = { preset = "double_back", seconds = 30, health = 40, map = "generated" }
+reward = { win = 0, explore = 0, no_target_shot = 0 }
+
+[scenarios.fight_back]
+kind = "chase"
+params = { preset = "fight_back", seconds = 30, health = 40, map = "generated" }
+reward = { win = 0, explore = 0, no_target_shot = 0 }
+
+[[stage]]
+id = "pursuit"
+scenarios = { aim_visible = 1, strafe = 1, recall = 1, hide = 2, run = 3, long_hide = 1, double_back = 2, fight_back = 1, navigate = 1, match = 1 }

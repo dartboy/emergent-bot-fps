@@ -50,6 +50,7 @@ DEFAULTS: dict[str, Any] = {
         # Training iterations (one rollout + one update each); 0 = until stopped.
         "iterations": 0,
         "hours": 0.0,
+        "hourly_milestones": False,
         "device": "cuda",
         "checkpoint_every": 50,
         # Export ONNX + manifest with every checkpoint.

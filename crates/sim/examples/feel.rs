@@ -30,6 +30,9 @@ fn main() {
         ("long", true, true, [2, 3]),
         ("delayed", true, true, [2, 4]),
     ] {
+        if std::env::args().any(|s| s == "--inertia-only") && mode != "inertia" {
+            continue;
+        }
         let mut cfg = BotConfig {
             inertia,
             perception_delay,

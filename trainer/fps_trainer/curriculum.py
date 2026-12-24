@@ -156,7 +156,27 @@ class Curriculum:
     def blend(self):
         return len(self.statuses) == len(self.ids) and not self.state["hold"]
 
+    def adjust_aim(self, episodes):
+        accuracy = sum(e["hits"] for e in episodes) / max(1, sum(e["shots"] for e in episodes))
+        self.state["aim_accuracy"] = accuracy
+        self.state["aim_share"] = 0. if accuracy > .45 else .05 if accuracy >= .30 else .25
+        return accuracy
+
+    def chase_weights(self):
+        # Arena draws episodes, so divide desired decision shares by observed lengths.
+        lengths = self.state.setdefault("lengths", {s: self.specs[s].get("params", {}).get("seconds", 60)
+                                                    for s in self.specs})
+        aim = self.state.get("aim_share", 0.)
+        chase, match = (.40, .20) if aim == .25 else (.60 - aim, .25)
+        mix = self.stages["pursuit"]["scenarios"]
+        pursuit = {s: w for s, w in mix.items() if s == "recall" or self.specs[s]["kind"] == "chase"}
+        shares = {s: chase * w / sum(pursuit.values()) for s, w in pursuit.items()}
+        shares.update(aim_visible=aim * .4, strafe=aim * .6, navigate=.15, match=match)
+        return {s: shares[s] / lengths[s] for s in self.specs}
+
     def weights(self):
+        if self.opts["name"] == "chase":
+            return self.chase_weights()
         shares = {}
         for name, status in self.statuses.items():
             boost = self.opts["regress_boost"] if status in ("regressed", "timed_out") else 1
@@ -180,6 +200,16 @@ class Curriculum:
         return [dict(self.specs[s], id=s, weight=w) for s, w in self.weights().items()]
 
     def observe(self, episode):
+        if self.opts["name"] == "chase":
+            s = episode["scenario"]
+            lengths = self.state["lengths"]
+            lengths[s] += .02 * (max(.05, episode["decisions"] / 20) - lengths[s])
+            if s == "strafe":
+                window = self.state.setdefault("aim_window", [])
+                window.append((episode["hits"], episode["shots"]))
+                if len(window) >= 64:
+                    self.adjust_aim([dict(hits=h, shots=n) for h, n in window])
+                    window.clear()
         gate = self.stages[self.focus].get("gate")
         if gate and episode["scenario"] in gate["scenarios"]:
             window = self.state["windows"][self.focus]

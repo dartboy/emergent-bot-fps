@@ -283,7 +283,7 @@ class Trainer:
         cadence = self.spec["decision_every"]
         self.ticks = t_steps * self.env.worlds * cadence
         carry = self.carry
-        fields = ("vision", "state", "first", "move", "look", "buttons", "logp", "value", "anchor")
+        fields = ("vision", "state", "first", "move", "look", "buttons", "marker", "logp", "value", "anchor")
         for key in fields:
             getattr(b, key)[0].copy_(getattr(carry, key)[0])
         mixed = bool(self.cfg["env"].get("scenarios"))
@@ -763,7 +763,7 @@ class Trainer:
         if review_due and not self.stop:
             self.review()
             c.state["next_review"] = self.progress.elapsed + 60 * c.opts["review_minutes"]
-        if before != c.weights():
+        if before != c.weights() or (c.opts["name"] == "chase" and self.iteration % 5 == 0):
             self.env.set_scenario_weights(c.weights())
         self.progress.data.update(c.progress())
         return event, review_due
@@ -780,6 +780,13 @@ class Trainer:
             self.net.eval()
             devices = [self.device] if self.device.type == "cuda" else []
             with torch.random.fork_rng(devices=devices), torch.no_grad():
+                if c.opts["name"] == "chase":
+                    # Continue measuring on separate validation seeds even after removing aim.
+                    episodes = self.review_stage("pursuit", {"scenarios": ["strafe"]}, c.opts["review_episodes"])
+                    if not self.stop:
+                        accuracy = c.adjust_aim(episodes)
+                        rows.append(dict(curriculum.summary("pursuit", episodes, []), passed=.30 <= accuracy <= .45,
+                                         strafe_accuracy=accuracy))
                 for name in c.statuses:
                     gate = c.stages[name].get("gate")
                     if not gate:
@@ -953,10 +960,15 @@ class Trainer:
                 due = (r["checkpoint_every"] and self.iteration % r["checkpoint_every"] == 0
                        or r["checkpoint_minutes"] and time.monotonic() - self.last_save >= 60 * r["checkpoint_minutes"])
                 event, reviewed = self.step_curriculum() if self.curriculum else (None, False)
-                regular = due or self.stop or self.iteration == total
+                hour = int(self.progress.elapsed // 3600)
+                hourly = (r.get("hourly_milestones") and hour > 0 and
+                          not (self.run_dir / "milestones" / f"hour-{hour}.pt").exists())
+                regular = due or self.stop or self.iteration == total or hourly
                 if regular or event or reviewed:
                     self.checkpoint(baseline=not regular,
                                     milestone=self.stage if event == "stage_passed" else None)
+                    if hourly:
+                        self.milestone(f"hour-{hour}")
                     if event:
                         details = dict(stage=self.stage, focus=self.curriculum.focus)
                         if event.startswith("control_"):
@@ -974,6 +986,10 @@ class Trainer:
                 self.checkpoint()
             if self.curriculum:
                 self.milestone("final")
+            # Checkpoint/export itself can cross the hour boundary.
+            hour = int(self.progress.elapsed // 3600)
+            if r.get("hourly_milestones") and hour and not (self.run_dir / "milestones" / f"hour-{hour}.pt").exists():
+                self.milestone(f"hour-{hour}")
             self.save_recordings()
             print("stopped" if self.stop else "done")
 
@@ -1000,6 +1016,9 @@ class Trainer:
         }
         if self.curriculum:
             row.update(stage=self.stage, blend=self.curriculum.blend)
+            if self.curriculum.opts["name"] == "chase":
+                row.update(aim_share=self.curriculum.state.get("aim_share", 0.),
+                           strafe_accuracy=self.curriculum.state.get("aim_accuracy"))
         by_opp: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for e in eps:
             by_opp[e["opponent"]].append(e)

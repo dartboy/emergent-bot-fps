@@ -12,13 +12,13 @@ from fps_trainer.model import Policy, STATE_SIZE, HIDDEN_SIZE
 from fps_trainer.train import check_contract
 
 
-def fixed(net, dest):
+def fixed(net, dest, *options):
     # The Rust example owns both the scenario and sampling. The binary pipe
     # carries only first-of-life, packed vision, state and the reply logits.
     root = Path(__file__).resolve().parents[2]
     exe = root / "target/release/examples" / ("feel.exe" if sys.platform == "win32" else "feel")
     with (dest / "scores.csv").open("xb") as scores, subprocess.Popen(
-            [exe, "--external"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=scores) as proc:
+            [exe, "--external", *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=scores) as proc:
         h = torch.zeros(1, HIDDEN_SIZE)
         while first := proc.stdout.read(1):
             if first[0]:
