@@ -1,6 +1,8 @@
 # Bot feel, memory and chasing
 
-Status: **approved**, 23 December 2026. Nothing is implemented yet. Based on `v3/base` at `30314f5`.
+Status: **approved**, 23 December 2026. Based on `v3/base` at `30314f5`. Phase 1 is done on `bot-chase/phase-1`, and phase 2 is next.
+
+**Updated the same day, after playtest A:** bots use inertia with no perception delay, the reversal miss rate is a measurement instead of a target, and healing is in the game. C2, C3, C6, C10 and C11 hold the current decisions. Results are in [log-bot-chase.md](log-bot-chase.md).
 
 This plan answers [handoff-bot-aim-and-memory.md](handoff-bot-aim-and-memory.md) and replaces the earlier five-phase proposal. It comes before self-play (phase 7 of [plan-trainer-curriculum.md](plan-trainer-curriculum.md)).
 
@@ -13,15 +15,16 @@ A bot that is fun and fair to fight: decent at aiming, and dangerous because it 
 | # | Topic | Decision |
 |---|---|---|
 | C1 | Surprise | A player who catches the bot from behind and lands body shots usually wins. A turn-and-headshot should be very rare. |
-| C2 | Tracking | Reversing a strafe makes the bot visibly miss most of the time, not every time. |
-| C3 | Reaction | Delayed perception of about 100–200 ms is a core rule in training and play. The delay varies. |
+| C2 | Tracking | How often a strafe reversal makes the bot miss is **measured, not a pass/fail target**. The user judges whether its tracking feels fair by playing it, first after hour 1. |
+| C3 | Reaction | **Inertia only, no perception delay**, in training and play. The user preferred it in blind playtests. The delay stays as an option, off by default. If trained tracking feels too perfect, the first fix to propose is the short delay (50–100 ms). |
 | C4 | Priorities | Movement, navigation, cover and pursuit matter more than aim. Aim is held to a target band. |
 | C5 | Memory | Build an explicit marker. It is placed automatically on a sighting, and the bot can learn to move, clear or re-place it. How long it stays useful is learned, not set by a short timer. The recurrent memory (GRU) stays and may use it. A GRU-only comparison is optional and comes later. |
-| C6 | Behaviours | Chasing first. Retreating when hurt is second and waits for healing. |
+| C6 | Behaviours | Chasing first. Retreating when hurt is second. Healing is now in, but retreating still comes after chasing. |
 | C7 | Playtests | Short blind playtests rate "fair", "readable" and "want a rematch". |
 | C8 | Budget | One six-hour run for chasing. Stop and play after hour 1, and keep a version from every hour. |
 | C9 | Aim band | 30–45% accuracy on strafing dummies counts as "pretty good". |
-| C10 | Chase opponents | They start with 40 health, so finding them matters more than aiming. |
+| C10 | Chase opponents | They have 40 health **and a 40 health maximum**, so healing can't take them higher. Finding them matters more than aiming. |
+| C11 | Healing | Players and bots heal 25 health per second after 4 seconds without damage. Target dummies don't heal. Damage rewards don't pay again for health that was healed back. |
 
 Other numbers below are starting values. Measure against them and report misses. Don't change a target to make a test pass.
 
@@ -50,6 +53,8 @@ These are calculations from the code and default tuning, not measurements.
 - **Aim is already ahead.** In its last review `foundation/found-b` made 25.8 kills/min on strafing dummies against a gate of 3, while navigation failed its gate at 61% against 70%.
 
 ## Phase 1: Feel
+
+**Done.** This section is kept as the record of what was built. The delay it describes exists but is off by default (C3), and its reversal target no longer applies (C2). With inertia only, the scripted Classic bot misses after 13% of reversals, against 75% with the full delay.
 
 Everything here applies to every bot: scripted, random and learned, in training and in the browser. Human controls and raw replay input stay unchanged.
 
@@ -113,9 +118,9 @@ Run fixed seeds with instant turning, inertia only, and inertia plus delay.
 |---|---|
 | Attacker wins from behind, landing 80% of shots | At least 85% |
 | Bot wins that encounter by headshot | At most 5% |
-| Reversals followed by at least one miss | 60–90% |
+| Reversals followed by at least one miss | Originally 60–90%. Now measured only (C2) |
 
-Tests 3–5 use scripted bots here and repeat on the learned bot in phase 3, where the targets count.
+Tests 3–5 use scripted bots here and repeat on the learned bot in phase 3, where the surprise targets count.
 
 **Playtest A.** Play the retuned classic bot under the three settings in shuffled order without labels. Rate each one. This needs no training.
 
@@ -124,6 +129,8 @@ Tests 3–5 use scripted bots here and repeat on the learned bot in phase 3, whe
 **Done when** the mechanics and delay tests pass, scripted bots can still track and win fights, and you pick a setting from playtest A. If reversals look too clean, lengthen the delay before slowing the motor.
 
 ## Phase 2: Marker
+
+Bots now see the newest frame by default. Where this section says "delayed frame" or "delayed view", it means the frame the policy receives, whatever its age. The marker must work with the delay on or off, so run the tests both ways.
 
 Each bot has two private points, fixed in the world. Players never see them in a match. The replay viewer can draw both.
 
@@ -209,9 +216,11 @@ A new `chase` scenario uses an ordinary scripted actor that follows hidden route
 | `fight_back` | As above, with weak return fire | Finds and kills it |
 | `match` | Ordinary matches against the scripted pool | Existing game reward |
 
-Chase opponents start with 40 health, so a kill takes two body hits and most of the challenge is finding them.
+Chase opponents have 40 health, so a kill takes two body hits and most of the challenge is finding them. Set their maximum to 40 as well, or healing takes them to 100. If they get away wounded they can heal back to 40.
 
-**Rewards.** Chase drills use the existing kill and damage rewards. `recall` uses the existing goal rewards. Matches keep the game reward and the two approved fading terms. There is no new chase or marker bonus. `long_hide` makes a long memory worth having, so its useful length can emerge.
+**Healing and the damage reward.** The damage reward must not pay twice for the same health. Within one life of an opponent, pay only for damage that takes its health below the lowest point it has already reached. Otherwise the bot could let an opponent heal and hit it again for more reward. This applies in every drill and match. Kill rewards don't change. Build and test it before the smoke run.
+
+**Rewards.** Chase drills use the existing kill and damage rewards, with the rule above. `recall` uses the existing goal rewards. Matches keep the game reward and the two approved fading terms. There is no new chase or marker bonus. `long_hide` makes a long memory worth having, so its useful length can emerge.
 
 **If the guess marker goes unused.** A marker choice only pays off seconds later, so the bot may never discover it. Chasing can still work from last seen alone. If you want to push it after hour 6, the first option is a training-only lesson that compares the guess with the opponent's true position. The bot would never receive that position as an input. It is a form of guidance, so it needs your approval and is not part of this plan.
 
@@ -226,7 +235,7 @@ Chase opponents start with 40 health, so a kill takes two body hits and most of 
 
 The band is 30–45% accuracy on strafing dummies. Also track the median time from an on-screen target appearing to the first hit, with 350–600 ms as a starting guide.
 
-If aim passes the band, remove the aim drills. If it still climbs, adjust the shared motor or delay. Don't add a penalty for hitting. The current curriculum has no upper-band rule, so this needs a small addition to `curriculum.py`.
+If aim passes the band, remove the aim drills. If it still climbs, propose the short delay (C3) or a slower motor and ask before changing either, because the bot would have to relearn some of its aim. Don't add a penalty for hitting. The current curriculum has no upper-band rule, so this needs a small addition to `curriculum.py`.
 
 ### Six hours, one hour at a time
 
@@ -245,7 +254,7 @@ Use the same held-out maps and seeds, never used in training. Report misses and 
 | Chasing | Found again after at least 1 s hidden, time to find, wrong exits taken, share abandoned |
 | Memory | Goal return success, path length compared with the shortest path |
 | Movement | Navigation success, time to goal, sprint and crouch share |
-| Aim | Accuracy, time to first hit, misses after reversals |
+| Aim | Accuracy, time to first hit, misses after reversals (reported only) |
 | Fairness | Surprise win rate, bot headshot wins from behind |
 | Matches | Win rate against each scripted preset |
 
@@ -261,17 +270,18 @@ For each match, rate 1–5: **fair**, **readable**, **want a rematch**. Then not
 - Did it search sensibly, or seem to know where you were?
 - Could you fool it?
 - When you surprised it, did you usually win?
+- When you changed direction suddenly, did its tracking feel fair?
 
 **Done when**
 
 - Hour 6 finds a hidden opponent on held-out maps at least 60% of the time in `run`, and beats hour 1.
 - Navigation success is at least 70%, the gate `found-b` missed.
-- The phase 1 surprise and reversal targets hold for the learned bot.
+- The phase 1 surprise targets hold for the learned bot. Its reversal miss rate is reported, not gated.
 - In playtest B, you would rather play hour 6 than hour 1, and it doesn't seem to know where you are.
 
 ## Next
 
-1. **Retreating when hurt.** Design healing first, as its own piece of work. Without it, retreating gains the bot little.
+1. **Retreating when hurt.** Healing is in, so breaking off a fight can now pay. Some of this may appear in ordinary matches without extra drills.
 2. **GRU-only comparison,** if you like the chasing and want to know whether the marker earned its place.
 3. **Holding angles, re-peeking and cutting off exits.**
 4. **Map objectives,** which would reward positioning in ordinary matches.
@@ -283,7 +293,7 @@ Weapon changes, new maps and further marker slots stay outside this plan.
 
 | Risk | Response |
 |---|---|
-| Delay makes scripted opponents too weak to teach anything | Retune them in phase 1 and check their fights before training |
+| Without a delay, the trained bot's tracking feels too perfect | Judge it by playing after hour 1. If it does, propose the short delay |
 | `found-b` skills don't survive the new controls | The 15-minute smoke run catches it before the main run |
 | The bot never learns to use the guess marker | Last seen still supports chasing. Measure use before adding guidance |
 | One hour is too short to show chasing | Judge hour 1 on direction, using the fixed tests as well as feel |
