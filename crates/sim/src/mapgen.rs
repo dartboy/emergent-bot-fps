@@ -1704,6 +1704,15 @@ impl WalkGrid {
 
     /// Directed shortest paths in cell steps. Reverse gives distance *to* start.
     pub fn distances(&self, start: usize, p: &MapGenParams, reverse: bool) -> Vec<u32> {
+        self.paths_with_parents(start, p, reverse, None)
+    }
+    pub(crate) fn paths_with_parents(
+        &self,
+        start: usize,
+        p: &MapGenParams,
+        reverse: bool,
+        mut parents: Option<&mut [usize]>,
+    ) -> Vec<u32> {
         let mut seen = vec![u32::MAX; self.heights.len()];
         let mut queue = std::collections::VecDeque::new();
         seen[start] = 0;
@@ -1745,12 +1754,18 @@ impl WalkGrid {
                         {
                             continue;
                         }
+                        if let Some(prev) = parents.as_mut() {
+                            prev[b] = a;
+                        }
                         seen[b] = seen[a] + 1;
                         queue.push_back(b);
                         continue;
                     }
                     let jump = !self.crouch_only[a] && !self.crouch_only[b];
                     if rise <= p.walk_rise || (jump && rise <= p.jump_reach) {
+                        if let Some(prev) = parents.as_mut() {
+                            prev[b] = a;
+                        }
                         seen[b] = seen[a] + 1;
                         queue.push_back(b);
                     }

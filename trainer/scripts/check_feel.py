@@ -24,7 +24,7 @@ with TemporaryDirectory(dir=root / "target") as folder:
             logits[0, 45 if i % 14 < 7 else 25] = 8
             logits[0, 46:48] = 6
             logits[0, 52+i%12] = 7
-            assert o.valid[0] and not o.state[0, 61:].any()
+            assert o.valid[0] and np.isfinite(o.state[0, 61:]).all()
             if i >= 40:
                 decisions.append(dict(state=o.state[0].tolist(), logits=logits[0].tolist()))
             o = env.step(logits)

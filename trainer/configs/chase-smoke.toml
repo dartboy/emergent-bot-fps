@@ -1,0 +1,67 @@
+[run]
+program = "foundation"
+name = "pursuit-smoke"
+hours = 0.25
+seed = 77103
+checkpoint_every = 50
+checkpoint_minutes = 10
+keep_checkpoints = 10
+keep_every = 500
+export = true  # ONNX per checkpoint (every 50 its), for the browser viewer
+
+[curriculum]
+file = "curricula/chase-smoke.toml"
+
+[log]
+every = 1
+summary_every = 25
+
+[record]
+every = 0
+at_checkpoint = false
+
+[env]
+worlds = 96
+match_seconds = 60
+kill_limit = 5
+map = { profile = "training", pair_mode = "any", size_weights = [1, 1, 1] }
+reward = { kill = 1.0, death = -1.0, damage_dealt = 0.005, damage_taken = -0.005, win = 2.0 }
+actors = [
+  { policy = "external", temperature = 1.0 },
+  { policy = "scripted:hesitant", temperature = 1.0, jitter = 0.25 },
+]
+
+[shaping]
+no_target_shot = -0.02
+explore = 0.003
+fade_steps = 50_000_000
+
+[[opponents]]
+policy = "scripted:hesitant"
+weight = 4
+jitter = 0.25
+
+[[opponents]]
+policy = "scripted:overcorrector"
+weight = 4
+jitter = 0.25
+
+[[opponents]]
+policy = "scripted:tagger"
+weight = 4
+jitter = 0.25
+
+[[opponents]]
+policy = "scripted:classic"
+weight = 2
+jitter = 0.25
+
+[[opponents]]
+policy = "scripted:parkour"
+weight = 2
+jitter = 0.25
+
+[[opponents]]
+policy = "scripted:camper"
+weight = 2
+jitter = 0.25

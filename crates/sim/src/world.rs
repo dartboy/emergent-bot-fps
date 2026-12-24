@@ -525,6 +525,17 @@ impl World {
             if !assist.is_empty() {
                 external = external.with_assist(assist[i * 2], assist[i * 2 + 1]);
             }
+            if i == 1 {
+                if let Some(cmd) = self
+                    .task
+                    .as_mut()
+                    .and_then(|t| t.route_input(tick, &self.pawns[1], &self.pawns[0]))
+                {
+                    if !self.replay_override {
+                        external = cmd;
+                    }
+                }
+            }
             let on_floor = self.pawns[i].is_on_floor();
             let input = match &mut self.pawns[i].controller {
                 // Scripted output goes through the ten-float wire format so the

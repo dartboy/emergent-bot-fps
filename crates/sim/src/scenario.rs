@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 pub enum Kind {
     MoveGoal,
     NavigateGoal,
+    Chase,
     Explore,
     Dummy,
     Bot,
@@ -199,6 +200,7 @@ pub(super) struct Task {
     distance: f64,
     progress: f64,
     missed: bool,
+    route: Option<Route>,
 }
 
 impl World {
@@ -246,8 +248,11 @@ impl World {
             distance: 0.,
             progress: 0.,
             missed: false,
+            route: None,
         };
-        if setup.kind == Kind::Dummy {
+        if setup.kind == Kind::Chase {
+            task.chase(self)?;
+        } else if setup.kind == Kind::Dummy {
             self.tuning.dummy_max_health = p.health;
             self.tuning.respawn_time = p.respawn;
             let pos = task.place(self, true)?;
@@ -294,6 +299,15 @@ impl World {
 
 impl Task {
     pub(super) fn hash(&self, h: &mut super::StateHasher) {
+        if let Some(r) = &self.route {
+            h.u(r.start);
+            h.u(r.next as u64);
+            h.u(r.fight as u64);
+            h.u(r.patrol as u64);
+            for p in &r.path {
+                h.v(*p);
+            }
+        }
         h.u(self.rng.state());
         h.u(self.reached as u64);
         h.f(self.distance);
@@ -409,6 +423,9 @@ impl Task {
         Ok(self.point(chosen))
     }
     pub(super) fn advance(&mut self, w: &mut World) {
+        if self.params.preset == "recall" && w.tick == 59 {
+            w.pawns[0].apply_look_deg(180., 0.);
+        }
         let Some(goal) = w.beacon.as_ref() else {
             self.progress = 0.;
             return;
@@ -438,4 +455,161 @@ fn beacon(base: Vec3) -> Obb {
         Vec3::new(0.25, 1.5, 0.25),
         SurfaceKind::Cover,
     )
+}
+
+#[derive(Clone, Debug)]
+struct Route {
+    start: u64,
+    path: Vec<Vec3>,
+    next: usize,
+    fight: bool,
+    patrol: bool,
+}
+
+impl Task {
+    fn chase(&mut self, w: &mut World) -> Result<(), String> {
+        let eye = w.pawns[0].eye_position();
+        let start = self.nearest(w.pawns[0].position()).ok_or("empty grid")?;
+        let params = MapGenParams::for_profile(MapProfile::Training);
+        let paths = self.grid.distances(start, &params, false);
+        let long = self.params.preset == "long_hide";
+        let mut starts = Vec::new();
+        for (i, &steps) in paths.iter().enumerate() {
+            if steps == u32::MAX || self.grid.crouch_only[i] || self.grid.heights[i] != 0. {
+                continue;
+            }
+            let target = self.point(i) + Vec3::UP * 1.2;
+            let d = (target - eye).length();
+            if d < 5. || (!long && d > 22.) {
+                continue;
+            }
+            if w.line_of_sight(eye, target) {
+                starts.push(i);
+            }
+        }
+        // Favour distant reachable sightings for the long-memory probe.
+        starts.sort_by_key(|&i| std::cmp::Reverse(paths[i]));
+        if long {
+            starts.truncate(10);
+        }
+        if starts.is_empty() {
+            self.missed = true;
+            starts.push(self.place(w, true).map(|p| self.nearest(p).unwrap())?);
+        }
+        let origin = starts[self.rng.next_u64() as usize % starts.len()];
+        let pos = self.point(origin);
+        let delta = pos - eye;
+        let yaw = atan2(-delta.x, -delta.z);
+        w.pawns[0].yaw = yaw;
+        w.pawns[0].prev_yaw = yaw;
+        w.tuning.dummy_max_health = 40.;
+        w.add_pawn(
+            PawnKind::Dummy,
+            ControllerSpec::External,
+            pos + Vec3::UP * 0.05,
+            atan2(delta.x, delta.z),
+        );
+        let mut prev = vec![usize::MAX; paths.len()];
+        let steps = self
+            .grid
+            .paths_with_parents(origin, &params, false, Some(&mut prev));
+        let mix = matches!(self.params.preset.as_str(), "double_back" | "fight_back");
+        let variant = if mix {
+            self.rng.next_u64() % 3
+        } else if self.params.preset == "run" {
+            1
+        } else {
+            0
+        };
+        let mut exits = Vec::new();
+        for (i, &n) in steps.iter().enumerate() {
+            let d = n as f64 * self.grid.cell;
+            if !(2.0..=15.).contains(&d) || self.grid.crouch_only[i] {
+                continue;
+            }
+            let p = self.point(i);
+            if [1.65, 0.5]
+                .iter()
+                .all(|h| !w.line_of_sight(eye, p + Vec3::UP * *h))
+            {
+                exits.push(i);
+            }
+        }
+        exits.sort_by_key(|&i| steps[i]);
+        if exits.is_empty() {
+            self.missed = true;
+            exits.push(
+                (0..steps.len())
+                    .filter(|&i| steps[i] != u32::MAX)
+                    .max_by_key(|&i| steps[i])
+                    .unwrap(),
+            );
+        }
+        if variant != 1 {
+            exits.truncate(24);
+        }
+        let mut node = exits[self.rng.next_u64() as usize % exits.len()];
+        let mut path = vec![];
+        while node != origin {
+            path.push(self.point(node));
+            node = prev[node];
+        }
+        path.reverse();
+        if variant == 2 {
+            let back = path.clone();
+            path.extend(back.into_iter().rev());
+            path.push(pos);
+        }
+        if variant == 1 {
+            // Continue patrolling both ways after taking the seeded exit.
+            let mut back = path.clone();
+            back.reverse();
+            back.push(pos);
+            path.extend(back);
+        }
+        self.route = Some(Route {
+            start: 60 + self.rng.next_u64() % 61,
+            path,
+            next: 0,
+            patrol: variant == 1,
+            fight: self.params.preset == "fight_back",
+        });
+        Ok(())
+    }
+    pub(super) fn route_input(
+        &mut self,
+        tick: u64,
+        actor: &crate::pawn::Pawn,
+        player: &crate::pawn::Pawn,
+    ) -> Option<crate::input::InputState> {
+        let r = self.route.as_mut()?;
+        let mut cmd = crate::input::InputState::default();
+        let (right, forward) = crate::bot::senses::yaw_axes(actor.yaw);
+        if tick >= r.start {
+            if r.patrol && r.next == r.path.len() {
+                r.next = 0;
+            }
+            while let Some(&p) = r.path.get(r.next) {
+                let v = p - actor.position();
+                if v.horizontal().length() < 0.38 {
+                    r.next += 1;
+                    continue;
+                }
+                let dir = v.horizontal().normalized();
+                cmd.move_x = dir.dot(right);
+                cmd.move_y = dir.dot(forward);
+                cmd.jump = v.y > 0.25;
+                break;
+            }
+            if r.fight {
+                let v = player.eye_position() - actor.eye_position();
+                let a = crate::bot::senses::relative_angle(v, actor.yaw).unwrap_or_default();
+                cmd.look_x = (a * 2.).clamp(-0.08, 0.08);
+                cmd.look_y =
+                    ((atan2(v.y, v.horizontal().length()) - actor.pitch) * 2.).clamp(-0.08, 0.08);
+                cmd.fire = tick % 45 == 0 && a.abs() < 0.15;
+            }
+        }
+        Some(crate::input::InputState::from_array(&cmd.to_array()))
+    }
 }

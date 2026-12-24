@@ -52,6 +52,7 @@ pub struct EpisodeSummary {
     pub placement_miss: bool,
     pub success: bool,
     pub goals_reached: u32,
+    pub shortest_path: Option<f64>,
     pub time_to_goal: Option<f64>,
     pub dummy_kills: u32,
     pub time_to_first_hit: Option<f64>,
@@ -117,8 +118,10 @@ pub struct Arena {
     setup: Setup,
     weights: RewardWeights,
     goals: u32,
+    shortest_path: Option<f64>,
     time_to_goal: Option<f64>,
     kill_limit: u32,
+    low_health: [f64; 2],
     visible: Vec<bool>,
     visited: Vec<HashSet<(i32, i32, i32)>>,
     requested_band: Option<&'static str>,
@@ -146,6 +149,7 @@ pub struct Arena {
 struct Recorder {
     meta: Value,
     commands: Vec<Vec<f32>>,
+    markers: Vec<Value>,
     hashes: Vec<String>,
 }
 
@@ -167,8 +171,10 @@ impl Arena {
             setup: Setup::default(),
             weights: config.reward.clone(),
             goals: 0,
+            shortest_path: None,
             time_to_goal: None,
             kill_limit: config.kill_limit,
+            low_health: [0.; 2],
             visible: vec![false; config.actors.len()],
             visited: vec![HashSet::new(); config.actors.len()],
             requested_band: None,
@@ -347,7 +353,7 @@ impl Arena {
         };
         self.kill_limit = match kind {
             Kind::Match => c.kill_limit,
-            Kind::Dummy | Kind::Bot => self.setup.params.kills,
+            Kind::Chase | Kind::Dummy | Kind::Bot => self.setup.params.kills,
             _ => 0,
         };
         // Below 2^53 so the recording's JSON seed is exact in JavaScript too.
@@ -403,6 +409,7 @@ impl Arena {
         self.world
             .configure_scenario(&self.setup)
             .expect("validated scenario");
+        self.shortest_path = self.world.goal_distance();
         let n = self.world.pawns().len();
         let mut actors = c.actors.clone();
         match kind {
@@ -441,6 +448,9 @@ impl Arena {
                 bot
             })
             .collect();
+        for (i, p) in self.world.pawns().iter().enumerate() {
+            self.low_health[i] = p.health;
+        }
         self.visible.fill(false);
         self.visited.iter_mut().for_each(HashSet::clear);
         self.commands = vec![0.0; n * INPUT_FLOATS];
@@ -449,6 +459,7 @@ impl Arena {
         self.recording = self.record_next.take().map(|meta| Recorder {
             meta,
             commands: Vec::new(),
+            markers: vec![],
             hashes: Vec::new(),
         });
     }
@@ -485,7 +496,12 @@ impl Arena {
                     s.time_to_first_hit
                         .get_or_insert(self.world.tick() as f64 * sim::DT);
                     s.damage_dealt += damage;
-                    r[a] += w.hit + w.damage_dealt * damage;
+                    let credit = new_damage(
+                        &mut self.low_health[victim as usize],
+                        self.world.pawn(victim).health,
+                        damage,
+                    );
+                    r[a] += w.hit + w.damage_dealt * credit;
                     if headshot {
                         s.headshots += 1;
                         r[a] += w.headshot;
@@ -514,6 +530,7 @@ impl Arena {
                     r[a] += w.shot;
                 }
                 EventKind::Respawned => {
+                    self.low_health[a] = self.world.pawn(e.actor).max_health;
                     self.visited[a].clear();
                     self.visible[a] = false;
                 }
@@ -602,11 +619,16 @@ impl Arena {
                     b.capture(&self.world);
                 }
             }
+            if k == 0 {
+                if let Some(r) = &mut self.recording {
+                    r.markers.push(Value::Array(self.bots.iter().map(|b|json!({"points":b.marker_points(),"uncertainty":10.*b.state()[65],"checked":b.state()[63]>0.,"action":b.last_action().map(|a|a.marker)})).collect()));
+                }
+            }
             self.commands.fill(0.0);
             step_world(&mut self.world, &mut self.bots, &mut self.commands);
             self.reward_tick();
             if let Some(r) = &mut self.recording {
-                if self.setup.kind == Kind::Dummy {
+                if matches!(self.setup.kind, Kind::Dummy | Kind::Chase) {
                     self.commands[INPUT_FLOATS..]
                         .copy_from_slice(&self.world.applied_inputs()[1].to_array());
                 }
@@ -722,6 +744,8 @@ impl Arena {
         if self.bots.len() == 1 {
             self.stats[1].policy = if self.setup.kind == Kind::Dummy {
                 "dummy"
+            } else if self.setup.kind == Kind::Chase {
+                "route"
             } else {
                 "inactive"
             }
@@ -741,6 +765,7 @@ impl Arena {
             scenario: self.scenario_id().into(),
             scenario_kind: self.setup.kind,
             goals_reached: self.goals,
+            shortest_path: self.shortest_path,
             time_to_goal: self.time_to_goal,
             placement_miss: self.world.placement_miss(),
             dummy_kills: if self.setup.kind == Kind::Dummy {
@@ -751,7 +776,7 @@ impl Arena {
             time_to_first_hit: self.stats[0].time_to_first_hit,
             success: match self.setup.kind {
                 Kind::MoveGoal | Kind::NavigateGoal => self.goals >= self.setup.params.goals,
-                Kind::Dummy | Kind::Bot => self.stats[0].kills >= self.kill_limit,
+                Kind::Chase | Kind::Dummy | Kind::Bot => self.stats[0].kills >= self.kill_limit,
                 Kind::Explore => true,
                 Kind::Match => winner == 0,
             },
@@ -823,7 +848,7 @@ impl Arena {
             "tuning": serde_json::from_str::<Value>(&self.world.tuning().to_json()).unwrap(),
             "commands": r.commands,
             "assist": vec![[0.0f32; 2]; ticks],
-            "hashes": r.hashes,
+            "markers":r.markers,"hashes": r.hashes,
             "episode": {
                 "world": self.index, "episode": self.episode, "episode_id": self.episode,
                 "assignment_id": self.assignment_id(), "assignment_ids": self.assignment_ids,
@@ -839,3 +864,17 @@ impl Arena {
 /// Sizes of one slot's outputs (floats or elements).
 pub const SLOT_VISION: usize = VISION_SIZE;
 pub const SLOT_STATE: usize = STATE_SIZE;
+
+fn new_damage(low: &mut f64, health: f64, damage: f64) -> f64 {
+    let credit = (*low - health).max(0.).min(damage);
+    *low = low.min(health);
+    credit
+}
+#[test]
+fn restored_health_has_no_damage_credit() {
+    let mut low = 40.;
+    assert_eq!(new_damage(&mut low, 20., 20.), 20.);
+    assert_eq!(new_damage(&mut low, 20., 20.), 0.);
+    assert_eq!(new_damage(&mut low, 10., 20.), 10.);
+    assert_eq!(new_damage(&mut low, 0., 40.), 10.);
+}

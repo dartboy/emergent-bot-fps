@@ -60,7 +60,7 @@ def validate(plan):
     require(isinstance(stages, list) and stages, "no stages")
     for name, spec in definitions.items():
         require(name and spec.keys() <= {"kind", "params", "reward"}, f"invalid scenario {name}")
-        require(spec["kind"] in ("move_goal", "navigate_goal", "explore", "dummy", "bot", "match"), name)
+        require(spec["kind"] in ("move_goal", "navigate_goal", "explore", "dummy", "bot", "chase", "match"), name)
         require(spec["kind"] != "match" or "reward" not in spec, "match inherits game rewards")
     seen = set()
     for stage in stages:

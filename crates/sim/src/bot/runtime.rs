@@ -419,6 +419,10 @@ impl Bot {
     pub fn vision(&self) -> &[f32] {
         &self.vision
     }
+    /// Recording diagnostics only. Never append world coordinates to policy state.
+    pub fn marker_points(&self) -> [Option<([f64; 3], u64)>; 2] {
+        self.markers.points()
+    }
     /// State vector of the latest capture.
     pub fn state(&self) -> &[f32; STATE_SIZE] {
         &self.state

@@ -112,3 +112,28 @@ fn snapshot_keeps_the_healing_timer() {
     w.restore(&snap);
     assert_eq!(run(&mut w), first);
 }
+
+#[test]
+fn chase_follows_route_and_heals_only_to_forty() {
+    for preset in ["hide", "run", "long_hide", "double_back", "fight_back"] {
+        let mut w = World::new(WorldConfig {
+            map: MapSpec::from_parts("generated", Some("1"), Some("A")).unwrap(),
+            ..Default::default()
+        });
+        let mut setup = sim::scenario::Setup::default();
+        setup.kind = sim::scenario::Kind::Chase;
+        setup.params.preset = preset.into();
+        w.configure_scenario(&setup).unwrap();
+        let start = w.pawn(1).position();
+        assert_eq!(w.pawn(1).health, 40.);
+        assert_eq!(w.pawn(1).max_health, 40.);
+        w.apply_damage(1, 20., None);
+        let mut moved: f64 = 0.;
+        for _ in 0..330 {
+            idle(&mut w, 1);
+            moved = moved.max((w.pawn(1).position() - start).horizontal().length());
+        }
+        assert!(moved > 1., "{preset} {moved}");
+        assert_eq!(w.pawn(1).health, 40.);
+    }
+}

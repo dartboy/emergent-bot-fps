@@ -41,6 +41,10 @@ fn relative(p: Point, t: u64, eye: Vec3, yaw: f64) -> [f32; 5] {
     .map(|x| x as f32)
 }
 impl Markers {
+    pub fn points(&self) -> [Option<([f64; 3], u64)>; 2] {
+        [self.seen, self.guess].map(|p| p.map(|p| (p.pos.to_array(), p.tick)))
+    }
+
     pub fn clear(&mut self, since: u64, goals: u32) {
         *self = Self {
             since,
