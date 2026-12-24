@@ -71,6 +71,15 @@ Rear attackers won every trial in all of them. Rows are in [classic.csv](bot-cha
 - The delay code, its tests and the `?feel=` modes stay. The trainer config and manifests carry on/off but not the range. Add the range first if training ever uses a delay other than 100-200 ms.
 - `scenario_bot_v1.json` and `scenario_match_v1.json` regenerated with the new default. `bots_v1.json` keeps the delay on, so parity covers both. Workspace tests, 12 parity fixtures, client-v3, typecheck, `check_sampling.py` and `check_feel.py` pass. Build: `target/client-phase-1d`.
 
+### Healing over time
+
+- The user wanted healing before phase 2 training and approved the starting values below as the defaults.
+- Players, including bots, heal once `health_regen_delay` seconds pass without damage, at `health_regen_rate` health per second. The defaults are 4 s and 25/s. A rate of 0 turns it off. Scripted target dummies never heal, so aim drills are unchanged. The first version went by pawn kind and left out bots, because the opponent slot is a `Dummy` pawn. It now goes by controller, with a test.
+- The rules changed, so this is `sim-0.8.0` and all 12 fixtures were regenerated. Recorded inputs are identical in all but `bots_v1.json`, where the wounded bot now heals and the match plays out differently. The Classic feel scores are unchanged. Older recordings need an older build.
+- The policy contract is unchanged. A bot sees its own health but not the time left before healing.
+- Before training: chase opponents that start on 40 health would heal to 100 unless their maximum is lowered too, and the damage reward can be earned again on healed health.
+- Workspace tests (five new in `crates/sim/tests/health.rs`), parity, client-v3, typecheck, `check_sampling.py` and `check_feel.py` pass. In the browser, 50 health stayed flat for 4 s, then reached 100 two seconds later. Build: `target/client-phase-1e`.
+
 **Phase 1 is done.** Mechanical and delay checks passed. Classic tracks and wins fights. The setting is inertia only. Phase 2 has not started. The steps below are how playtest A was first run.
 
 1. From the root serve the new build with `python -m http.server 5173 --bind 127.0.0.1 --directory target/client-phase-1`. In one tab visit [A](http://127.0.0.1:5173/?feel=A), [B](http://127.0.0.1:5173/?feel=B), [C](http://127.0.0.1:5173/?feel=C) in turn. Choose Procedural and Classic, keep temperature and extra reaction at zero. Rate fairness, readability and rematch interest 1–5 before revealing the shuffled order via `sessionStorage.getItem("bot-playtest-A")` in that tab's console.

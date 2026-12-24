@@ -132,6 +132,10 @@ tuning! {
     // Health
     player_max_health: 100.0, 1.0, 500.0, 1.0, "Health";
     dummy_max_health: 100.0, 1.0, 1000.0, 1.0, "Health";
+    // Players and bots heal once this many seconds pass without damage. A
+    // rate of 0 turns healing off. Scripted target dummies never heal.
+    health_regen_delay: 4.0, 0.0, 20.0, 0.5, "Health";
+    health_regen_rate: 25.0, 0.0, 200.0, 5.0, "Health"; // health per second
     respawn_time: 2.0, 0.0, 10.0, 0.1, "Health";
     dummy_strafe_speed: 3.5, 0.0, 10.0, 0.1, "Health";
     // Pickups

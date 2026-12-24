@@ -173,6 +173,8 @@ pub struct Pawn {
 
     pub health: f64,
     pub max_health: f64,
+    /// Ticks since the last damage (or spawn), for healing.
+    pub undamaged_ticks: u64,
     pub dead: bool,
     /// Tick on which the pawn respawns while dead.
     pub respawn_tick: Option<u64>,
@@ -235,6 +237,7 @@ impl Pawn {
             traversal: None,
             health: max_health,
             max_health,
+            undamaged_ticks: 0,
             dead: false,
             respawn_tick: None,
             spawn_pos: pos,
@@ -702,6 +705,22 @@ impl Pawn {
         self.respawn_tick = Some(tick + ticks + 1);
     }
 
+    /// One tick of healing, once `health_regen_delay` has passed without
+    /// damage. Scripted target dummies never heal; bots in the opponent slot do.
+    pub(crate) fn regenerate(&mut self, tuning: &Tuning, dt: f64) {
+        if self.dead {
+            return;
+        }
+        self.undamaged_ticks += 1;
+        let wait = (tuning.health_regen_delay / dt).round() as u64;
+        if self.controller == Controller::External
+            && self.health < self.max_health
+            && self.undamaged_ticks > wait
+        {
+            self.health = (self.health + tuning.health_regen_rate * dt).min(self.max_health);
+        }
+    }
+
     pub(crate) fn respawn(&mut self, tuning: &Tuning) {
         self.dead = false;
         self.traversal = None;
@@ -718,6 +737,7 @@ impl Pawn {
             PawnKind::Dummy => tuning.dummy_max_health,
         };
         self.health = self.max_health;
+        self.undamaged_ticks = 0;
         self.weapon.refill(tuning);
         self.prev_position = self.spawn_pos;
         self.prev_yaw = self.yaw;

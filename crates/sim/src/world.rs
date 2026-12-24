@@ -503,6 +503,7 @@ impl World {
                     kind: EventKind::Respawned,
                 });
             }
+            p.regenerate(&self.tuning, DT);
         }
         for k in self.pickups.iter_mut() {
             if !k.active && k.respawn_tick.is_some_and(|t| t <= tick) {
@@ -1053,6 +1054,7 @@ fn damage(
     }
     p.health = (p.health - amount).max(0.0);
     p.damage_taken += amount;
+    p.undamaged_ticks = 0;
     events.push(Event {
         actor: p.id,
         kind: EventKind::Damaged {
@@ -1191,6 +1193,7 @@ fn hash_pawn(h: &mut StateHasher, p: &Pawn) {
             }
         }
     }
+    h.u(p.undamaged_ticks);
     h.u(p.respawn_tick.unwrap_or(u64::MAX));
     h.v(p.spawn_pos);
     h.v(p.prev_position);

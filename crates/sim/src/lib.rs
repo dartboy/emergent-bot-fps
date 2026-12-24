@@ -48,4 +48,5 @@ pub use mapgen::{MapProfile, PairMode, MAPGEN_VERSION};
 /// `Spawn` stream, hidden-first respawn, scripted presets with knobs and
 /// jitter ranges, scripted search memory, Tag round reset keeps senses.
 /// 0.7.0: curriculum rooms, solo worlds, scripted targets and v5 objective geometry.
-pub const SIM_VERSION: &str = "sim-0.7.0";
+/// 0.8.0: players and bots heal over time after a break from damage.
+pub const SIM_VERSION: &str = "sim-0.8.0";
