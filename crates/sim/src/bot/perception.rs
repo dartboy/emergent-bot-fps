@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 
 #[derive(Clone)]
 pub(super) struct Frame {
+    pub eye: crate::math::Vec3,
     pub pose: PrevObs,
     pub ads: f64,
     pub senses: Senses,
@@ -49,6 +50,7 @@ impl History {
     }
     pub fn push(
         &mut self,
+        eye: crate::math::Vec3,
         pose: PrevObs,
         ads: f64,
         senses: &Senses,
@@ -75,6 +77,7 @@ impl History {
         buf.clear();
         buf.extend_from_slice(planes);
         self.frames.push_back(Frame {
+            eye,
             pose,
             ads,
             senses: senses.clone(),
@@ -114,7 +117,14 @@ fn damage_is_delivered_exactly_once() {
                 yaw: 0.0,
                 pitch: 0.0,
             };
-            h.push(pose, 0.0, &senses, &[], Some([2, 4]));
+            h.push(
+                crate::math::Vec3::ZERO,
+                pose,
+                0.0,
+                &senses,
+                &[],
+                Some([2, 4]),
+            );
             let Some(f) = h.delivered() else { continue };
             let source = (f.pose.tick / 3) as usize;
             let damage = f.senses.damage_since_obs;

@@ -118,6 +118,7 @@ pub struct Bot {
     pub actor: u32,
     pub config: BotConfig,
     sensor: VisionSensor,
+    markers: super::marker::Markers,
     history: History,
     motor: Motor,
     senses: Senses,
@@ -149,6 +150,7 @@ impl Bot {
             actor,
             config,
             sensor: VisionSensor::new(),
+            markers: Default::default(),
             history: History::new(world_seed, actor),
             motor: Motor::default(),
             senses: Senses::default(),
@@ -177,6 +179,7 @@ impl Bot {
         self.brain.reset();
         self.sensor.reset();
         self.history.reset();
+        self.markers = Default::default();
         self.motor = Motor::default();
         self.last_action = None;
         self.state.fill(0.0);
@@ -231,6 +234,7 @@ impl Bot {
             pitch: p.pitch,
         };
         self.history.push(
+            p.eye_position(),
             pose,
             p.weapon.ads_amount,
             &self.senses,
@@ -261,6 +265,8 @@ impl Bot {
         } else {
             self.vision.fill(0.0);
         }
+        self.markers
+            .observe(frame, t, p.eye_position(), p.yaw, &mut self.state[61..]);
         self.prev_obs = Some(pose);
         self.senses.damage_since_obs = 0.0;
         self.awaiting = Some(t);
@@ -309,6 +315,11 @@ impl Bot {
                 *bin = (*bin).clamp(center - limit, center + limit);
             }
         }
+        self.markers.choose(
+            action.marker,
+            capture_tick,
+            self.prev_obs.map_or(0., |pose| pose.yaw),
+        );
         let command = action.command();
         self.last_action = Some(action);
         self.decisions += 1;
@@ -361,6 +372,14 @@ impl Bot {
         }
         self.motor.pitch = pawn.pitch;
         self.motor.rate = world.tuning().max_turn_rate;
+        if world
+            .events()
+            .iter()
+            .any(|e| matches!(e.kind,EventKind::Died{killer:Some(k)} if k==self.actor))
+            || world.goals_reached() != self.markers.goals
+        {
+            self.markers.clear(world.tick(), world.goals_reached());
+        }
         let respawned = world
             .events()
             .iter()

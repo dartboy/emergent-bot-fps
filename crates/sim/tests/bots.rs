@@ -460,7 +460,9 @@ fn delayed_frames_are_ordered_isolated_and_reset() {
         for tick in 0..1200 {
             if b.capture(&w) {
                 let s = b.state();
-                assert!(s[61..].iter().all(|&v| v == 0.));
+                if s[56] == 0. {
+                    assert_eq!(s[61], 0.);
+                }
                 if s[56] == 0. {
                     assert!(tick < 12 && b.vision().iter().all(|&v| v == 0.));
                 } else {
@@ -532,7 +534,7 @@ fn damage_sound_and_ads_use_the_delivered_pose() {
 }
 
 #[test]
-fn all_guess_choices_are_sampled_but_inert() {
+fn guess_choices_do_not_change_motor_or_evidence() {
     let mut w = facing();
     let mut b = external(&w, 0, 0);
     b.config.inertia = true;
@@ -541,14 +543,13 @@ fn all_guess_choices_are_sampled_but_inert() {
     for t in 0..36 {
         if b.capture(&w) {
             assert!(reference.capture(&w));
-            assert_eq!(reference.state(), b.state());
+            assert_eq!(&reference.state()[..70], &b.state()[..70]);
             let mut l = turn_right_logits();
             assert!(reference.submit(t, &l));
             let choice = t as usize / 3;
             l[52 + choice] = 100.;
             assert!(b.submit(t, &l));
             assert_eq!(b.last_action().unwrap().marker as usize, choice);
-            assert!(b.state()[61..].iter().all(|&x| x == 0.));
         }
         assert_eq!(b.command(t), reference.command(t));
         step_world(&mut w, std::slice::from_mut(&mut b), &mut cmd);
@@ -612,4 +613,40 @@ fn classic_holds_its_heading_toward_a_hit_or_sound() {
     // Damage from straight ahead, then a sound from straight ahead.
     assert_eq!(look(Some(33)), 0.);
     assert_eq!(look(Some(34)), 0.);
+}
+
+#[test]
+fn hidden_routes_do_not_change_any_policy_input() {
+    for delay in [false, true] {
+        let (mut a, mut b) = (facing(), facing());
+        let mut x = external(&a, 0, 0);
+        x.config.perception_delay = delay;
+        let mut y = x.clone();
+        for t in 0..90 {
+            if x.capture(&a) {
+                assert!(y.capture(&b));
+                assert_eq!(x.vision(), y.vision());
+                assert_eq!(x.state(), y.state());
+                if t >= 15 {
+                    assert_eq!(x.state()[61], 1.);
+                    assert_eq!(x.state()[70], 1.);
+                }
+                let mut l = turn_right_logits();
+                l[55] = 100.;
+                assert!(x.submit(t, &l) && y.submit(t, &l));
+            }
+            let mut cmd = [0.; 20];
+            if (15..25).contains(&t) {
+                cmd[2] = 1.;
+            }
+            if t > 30 {
+                cmd[10] = 0.4;
+            }
+            a.step(&cmd, &[]);
+            cmd[10] *= -1.;
+            b.step(&cmd, &[]);
+            // Suppress sounds by omitting after_step for both listeners.
+        }
+        assert_ne!(a.pawn(1).position(), b.pawn(1).position());
+    }
 }

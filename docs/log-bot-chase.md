@@ -84,3 +84,9 @@ Rear attackers won every trial in all of them. Rows are in [classic.csv](bot-cha
 
 1. From the root serve the new build with `python -m http.server 5173 --bind 127.0.0.1 --directory target/client-phase-1`. In one tab visit [A](http://127.0.0.1:5173/?feel=A), [B](http://127.0.0.1:5173/?feel=B), [C](http://127.0.0.1:5173/?feel=C) in turn. Choose Procedural and Classic, keep temperature and extra reaction at zero. Rate fairness, readability and rematch interest 1–5 before revealing the shuffled order via `sessionStorage.getItem("bot-playtest-A")` in that tab's console.
 2. For the untrained model, load the ONNX and manifest from `target/hour-0` under Settings → Opponent. Try `?feel=inertia` then `?feel=delayed`. For the original use `python -m http.server 5174 --bind 127.0.0.1 --directory target/client-30314f5` and load the pair in `target/original/model`. All builds, models and recordings here are local under target and would be lost on cargo clean.
+
+## Overnight pursuit, 23 December
+
+- User requested the full course unattended. Preserve hour one for later human review. No subjective scores inferred.
+- Private points use delivered camera and packed depth only. A repeated frame cannot overwrite a choice. Kill and goal clears reject earlier frames. Checked requires a projected pixel showing space beyond the point.
+- Release sim library and bots tests passed (44 + 17), including identical full tensors on divergent silent routes with both delay settings, stored-depth reconstruction and motor independence. Fixed a synthetic Tag test submitting without a capture. Viewer and cross-runtime checks pending.

@@ -22,6 +22,7 @@ pub mod policy;
 mod preset;
 pub mod senses;
 pub use preset::{ScriptedKnobs, ScriptedPreset};
+mod marker;
 mod motor;
 mod perception;
 mod runtime;

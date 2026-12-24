@@ -122,7 +122,7 @@ impl SensorCamera {
     }
 
     /// tan(vfov / 2).
-    fn th(&self) -> f64 {
+    pub(crate) fn th(&self) -> f64 {
         tan(deg_to_rad(self.vfov_deg) * 0.5)
     }
 
@@ -132,7 +132,7 @@ impl SensorCamera {
     }
 
     /// World-space unit ray through the centre of pixel (i, j), top-left origin.
-    fn ray(&self, i: usize, j: usize, th: f64) -> Vec3 {
+    pub(crate) fn ray(&self, i: usize, j: usize, th: f64) -> Vec3 {
         let n = SENSOR_SIZE as f64;
         let x = (2.0 * (i as f64 + 0.5) / n - 1.0) * th;
         let y = (1.0 - 2.0 * (j as f64 + 0.5) / n) * th;
@@ -144,7 +144,7 @@ impl SensorCamera {
 
     /// Continuous pixel coordinates (x right, y down) of a world point with
     /// this camera's own FOV, or None when it is behind the near plane.
-    fn project(&self, p: Vec3) -> Option<(f64, f64)> {
+    pub(crate) fn project(&self, p: Vec3) -> Option<(f64, f64)> {
         self.project_depth(p).map(|q| (q.x, q.y))
     }
 
