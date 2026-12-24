@@ -761,6 +761,11 @@ async function main() {
     const ticks = host.sim.tick();
     if (recording) {
       const hash = host.sim.state_hash();
+      if (botActive && recording.ticks % 3 === 0) {
+        const row = [];
+        row[OPPONENT] = JSON.parse(host.sim.bot_markers(OPPONENT));
+        (recording.header.markers ??= []).push(row);
+      }
       recording.step(botActive ? host.commands() : cmd, assistOut, hash, input.device === "pad");
       Object.assign(recording.header.meta.outcome, { kills: score[0], deaths });
       if (ticks % 300 === 0) flush("hidden", false);

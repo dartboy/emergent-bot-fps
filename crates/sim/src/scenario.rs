@@ -303,7 +303,7 @@ impl Task {
             h.u(r.start);
             h.u(r.next as u64);
             h.u(r.fight as u64);
-            h.u(r.patrol as u64);
+            h.u(r.patrol.unwrap_or_default() as u64);
             for p in &r.path {
                 h.v(*p);
             }
@@ -463,7 +463,7 @@ struct Route {
     path: Vec<Vec3>,
     next: usize,
     fight: bool,
-    patrol: bool,
+    patrol: Option<usize>,
 }
 
 impl Task {
@@ -496,12 +496,38 @@ impl Task {
             self.missed = true;
             starts.push(self.place(w, true).map(|p| self.nearest(p).unwrap())?);
         }
-        let origin = starts[self.rng.next_u64() as usize % starts.len()];
+        // Prefer a sighting by a corner. Otherwise the opponent often spends
+        // its whole life crossing open floor before it can start a chase.
+        let mut origin = starts[(self.rng.next_u64() % starts.len() as u64) as usize];
+        for _ in 0..32 {
+            let n = starts[(self.rng.next_u64() % starts.len() as u64) as usize];
+            if [
+                Vec3::X,
+                -Vec3::X,
+                Vec3::new(0., 0., 1.),
+                Vec3::new(0., 0., -1.),
+            ]
+            .iter()
+            .any(|&dir| {
+                let test = self.point(n) + dir * 2.5;
+                self.grid
+                    .node_at(test, 0.2)
+                    .is_some_and(|k| paths[k] != u32::MAX && !self.grid.crouch_only[k])
+                    && !w.line_of_sight(eye, test + Vec3::UP * 1.65)
+            }) {
+                origin = n;
+                break;
+            }
+        }
         let pos = self.point(origin);
         let delta = pos - eye;
         let yaw = atan2(-delta.x, -delta.z);
         w.pawns[0].yaw = yaw;
         w.pawns[0].prev_yaw = yaw;
+        // A full magazine let found-b kill the stationary prop before it could leave.
+        // Begin mid-encounter, with an ordinary empty-mag reload already underway.
+        w.pawns[0].weapon.mag = 0;
+        w.pawns[0].weapon.start_reload(&w.tuning);
         w.tuning.dummy_max_health = 40.;
         w.add_pawn(
             PawnKind::Dummy,
@@ -545,10 +571,8 @@ impl Task {
                     .unwrap(),
             );
         }
-        if variant != 1 {
-            exits.truncate(24);
-        }
-        let mut node = exits[self.rng.next_u64() as usize % exits.len()];
+        let cover = exits[(self.rng.next_u64() % exits.len().min(5) as u64) as usize];
+        let mut node = cover;
         let mut path = vec![];
         while node != origin {
             path.push(self.point(node));
@@ -560,18 +584,30 @@ impl Task {
             path.extend(back.into_iter().rev());
             path.push(pos);
         }
+        let path_start = path.len();
         if variant == 1 {
-            // Continue patrolling both ways after taking the seeded exit.
-            let mut back = path.clone();
-            back.reverse();
-            back.push(pos);
-            path.extend(back);
+            // Pick a second hidden waypoint, then patrol beyond the first corner.
+            let from_cover = self
+                .grid
+                .paths_with_parents(cover, &params, false, Some(&mut prev));
+            exits.retain(|&n| (5.0..=18.).contains(&(from_cover[n] as f64 * self.grid.cell)));
+            if !exits.is_empty() {
+                let mut exit = exits[(self.rng.next_u64() % exits.len() as u64) as usize];
+                let mut leg = Vec::new();
+                while exit != cover {
+                    leg.push(self.point(exit));
+                    exit = prev[exit];
+                }
+                path.extend(leg.iter().rev().copied());
+                path.extend(leg.into_iter().skip(1));
+                path.push(self.point(cover));
+            }
         }
         self.route = Some(Route {
-            start: 60 + self.rng.next_u64() % 61,
+            start: 60 + self.rng.next_u64() % 13,
             path,
             next: 0,
-            patrol: variant == 1,
+            patrol: if variant == 1 { Some(path_start) } else { None },
             fight: self.params.preset == "fight_back",
         });
         Ok(())
@@ -586,8 +622,8 @@ impl Task {
         let mut cmd = crate::input::InputState::default();
         let (right, forward) = crate::bot::senses::yaw_axes(actor.yaw);
         if tick >= r.start {
-            if r.patrol && r.next == r.path.len() {
-                r.next = 0;
+            if r.next == r.path.len() {
+                r.next = r.patrol.unwrap_or(r.next);
             }
             while let Some(&p) = r.path.get(r.next) {
                 let v = p - actor.position();

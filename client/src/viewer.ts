@@ -34,6 +34,7 @@ export interface EpisodeFile {
   agents?: { actor: number; policy: string; temperature: number; model_id?: string }[];
   commands: number[][];
   assist: number[][];
+  markers?: {points: ([Vec3, number] | null)[]; action: number; uncertainty: number; checked: boolean}[][];
   hashes: string[];
   episode?: { world: number; episode: number; stats: Record<string, number>[] };
   meta?: Record<string, unknown>;
@@ -134,6 +135,7 @@ export class EpisodeViewer {
     status: HTMLElement;
     score: HTMLElement;
     tags: HTMLElement[];
+    pins: HTMLElement[];
   };
   private off: (() => void)[] = [];
 
@@ -298,6 +300,17 @@ export class EpisodeViewer {
 
   /** Name tags over the living actors; `project` maps a world point to CSS pixels or null. */
   updateTags(poses: (ActorPose & { dead: boolean })[], project: (p: Vec3) => [number, number] | null) {
+    const frame = this.rec.markers?.[Math.floor(Math.max(0, this.tick - 1) / 3)]?.[this.actor];
+    this.ui.pins.forEach((pin, i) => {
+      const p = frame?.points[i];
+      const at = p ? project(p[0]) : null;
+      pin.style.display = at ? "block" : "none";
+      if (!frame || !p || !at) return;
+      const choice = ["keep", "forward 1", "back 1", "left 1", "right 1", "forward 4", "back 4", "left 4", "right 4", "place", "reset", "clear"][frame.action];
+      const label = i ? "◇ Guess · " + choice : "● Seen ±" + frame.uncertainty.toFixed(1) + "m" + (frame.checked ? " · checked" : "");
+      pin.textContent = label + " · " + ((this.tick - p[1]) / 60).toFixed(1) + "s";
+      pin.style.transform = 'translate(' + at[0] + 'px,' + at[1] + 'px) translate(-50%,' + (i ? "10%" : "-110%") + ')';
+    });
     poses.forEach((p, a) => {
       const tag = this.ui.tags[a];
       if (!tag) return;
@@ -341,7 +354,12 @@ export class EpisodeViewer {
       help,
     );
     const tags = Array.from({ length: this.rec.actors }, (_, a) => $("div", { className: "vtag", textContent: `${a} · ${this.agentName(a)}` }));
-    document.body.append(root, ...tags);
+    const pins = ["#61e8ff", "#ffc363"].map(color => {
+      const pin = $("div", { className: "vtag" });
+      pin.style.color = color;
+      return pin;
+    });
+    document.body.append(root, ...tags, ...pins);
 
     play.addEventListener("click", () => this.togglePlay());
     timeline.addEventListener("change", () => this.seek(Number(timeline.value)));
@@ -352,7 +370,7 @@ export class EpisodeViewer {
     // Controls keep focus otherwise, and Space would press the focused button.
     for (const c of [play, timeline, speed, camera, actor, exit]) c.addEventListener("change", () => c.blur());
     for (const c of [play, exit]) c.addEventListener("click", () => c.blur());
-    return { root, play, timeline, time, speed, camera, actor, status, score, tags };
+    return { root, play, timeline, time, speed, camera, actor, status, score, tags, pins };
   }
 
   private togglePlay() {
@@ -451,7 +469,7 @@ export class EpisodeViewer {
   destroy() {
     this.off.forEach((f) => f());
     this.ui.root.remove();
-    this.ui.tags.forEach((t) => t.remove());
+    [...this.ui.tags, ...this.ui.pins].forEach((t) => t.remove());
   }
 }
 

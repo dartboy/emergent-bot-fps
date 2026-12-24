@@ -230,3 +230,61 @@ fn stored_surface_and_choices() {
         }
     }
 }
+
+#[test]
+fn occlusion_empty_sky_and_reset_are_distinct() {
+    use super::{features::PrevObs, perception::History, senses::Senses};
+    let i = N / 2 * N + N / 2;
+    for delay in [0, 3] {
+        let mut h = History::new(7, 0);
+        let mut m = Markers::default();
+        let mut out = [0.; 15];
+        for j in 0..=delay + 3 {
+            let mut pixels = vec![0; crate::vision::OBSERVATION_BYTES];
+            pixels[4 * i] = [85, 170, 0, 0][usize::from(j.min(3))];
+            if j == 0 {
+                pixels[PLANE_BYTES + 4 * i + 3] = object_class::OBJECTIVE;
+            }
+            let tick = u64::from(j) * 3;
+            h.push(
+                Vec3::ZERO,
+                PrevObs {
+                    tick,
+                    yaw: 0.,
+                    pitch: 0.,
+                },
+                0.,
+                &Senses::default(),
+                &pixels,
+                Some([delay, delay]),
+            );
+            m.observe(h.delivered(), tick, Vec3::ZERO, 0., &mut out);
+            if j < delay {
+                assert_eq!(out, [0.; 15]);
+                continue;
+            }
+            match j - delay {
+                0 => {
+                    assert_eq!(&out[..3], &[1., 0., 0.]);
+                }
+                1 => {
+                    assert!(!m.checked);
+                    m.choose(9, tick, 0.);
+                    assert!((m.guess.unwrap().pos.length() - 2.5).abs() < 1e-6);
+                    m.choose(5, tick, 0.);
+                    assert!(m.guess.unwrap().pos.z < -6.);
+                }
+                2 => {
+                    assert!(m.checked);
+                    let old = m.guess;
+                    m.choose(9, tick, 0.);
+                    assert_eq!(m.guess, old);
+                    m.choose(10, tick, 0.);
+                    assert_eq!(m.guess.unwrap().pos, m.seen.unwrap().pos);
+                    m.clear(tick + 1, 1);
+                }
+                _ => assert_eq!(out, [0.; 15]),
+            }
+        }
+    }
+}

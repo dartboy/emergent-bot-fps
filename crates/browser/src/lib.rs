@@ -588,6 +588,15 @@ impl Sim {
             b.first_of_life(),
         ))
     }
+    /// Saved only for replay overlays, never used for inference.
+    pub fn bot_markers(&self, actor: u32) -> Result<String, JsError> {
+        let b = self.bot_ref(actor)?;
+        Ok(
+            serde_json::json!({"points":b.marker_points(),"checked":b.state()[63]>0.,
+          "uncertainty":10.*b.state()[65],"action":b.last_action().map(|a|a.marker)})
+            .to_string(),
+        )
+    }
     /// Observation planes (format v5) of the bot's latest capture.
     pub fn bot_planes_ptr(&self, actor: u32) -> Result<*const u8, JsError> {
         Ok(self.bot_ref(actor)?.planes().as_ptr())

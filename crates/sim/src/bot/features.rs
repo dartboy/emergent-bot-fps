@@ -125,7 +125,7 @@ pub const STATE_FEATURES: [FeatureSpec; STATE_SIZE] = [
     f("frame_delta_yaw", "deg", 180.0, -1.0, 1.0),
     f("frame_delta_pitch", "deg", 180.0, -1.0, 1.0),
     f("frame_ads", "fraction", 1.0, 0.0, 1.0),
-    // Reserved until phase 2.
+    // Last delivered sighting and independently controlled guess.
     flag("marker_valid"),
     flag("marker_kind"),
     flag("marker_checked"),
