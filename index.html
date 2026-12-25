@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Arena</title>
+    <script type="module" crossorigin src="/emergent-bot-fps/assets/index-Ct-Ctwsv.js"></script>
+    <link rel="stylesheet" crossorigin href="/emergent-bot-fps/assets/index-B8F9hOFu.css">
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <canvas id="crosshair"></canvas>
+    <div id="vignette"></div>
+    <div id="hud">
+      <div id="health"><div id="health-fill"></div><span id="health-text">100</span></div>
+      <div id="ammo-box"><span id="ammo">30</span><span class="slash">/</span><span id="reserve">90</span></div>
+      <div id="reload-bar"><div id="reload-fill"></div></div>
+    </div>
+    <pre id="debug"></pre>
+    <div id="rec">● REC</div>
+    <div id="live-adjust"></div>
+    <div id="bot-vision"></div>
+    <div id="toast"></div>
+    <div id="dead"><b>ELIMINATED</b><small></small></div>
+    <div id="overlay">
+      <div id="pause-menu" class="panel"></div>
+      <div id="settings-menu" class="panel"></div>
+      <div id="controls-menu" class="panel"></div>
+      <div id="dev-panel" class="panel wide"></div>
+    </div>
+    <div id="loading">Loading…</div>
+  </body>
+</html>
