@@ -4,7 +4,7 @@
 // for the scripted bot; this file only turns (vision, state, memory) into
 // logits and carries the GRU memory between decisions.
 //
-// Imported pairs are kept by model_id. Dev exports can be reopened from disk.
+// Imported pairs are kept by model_id. Built-ins use separate selection keys.
 
 import type * as Ort from "onnxruntime-web/wasm";
 import { Layout } from "./sim";
@@ -87,7 +87,7 @@ export function describeModel(m: Manifest) {
   const t = m.training ?? {};
   const it = t.iteration !== undefined ? ` · iteration ${t.iteration}` : "";
   const dec = typeof t.decisions === "number" ? ` · ${(t.decisions / 1e6).toFixed(1)} M decisions` : "";
-  return `${m.model_id}${it}${dec} · trained on ${t.sim_version ?? "unknown version"}`;
+  return `${m.model_id}${it}${dec}` + (t.sim_version ? ` · trained on ${t.sim_version}` : "");
 }
 
 export class ModelPolicy {
@@ -201,6 +201,11 @@ export async function readModelFiles(files: File[]): Promise<{ manifest: Manifes
   return { manifest, onnx: new Uint8Array(await of.arrayBuffer()) };
 }
 
+export const builtins = ["A", "B", "C"].map(letter => ({
+  key: "builtin:" + letter, label: "Blind bot " + letter, id: "blind-" + letter,
+  folder: import.meta.env.BASE_URL + "models/" + letter + "/",
+}));
+
 export const originals = [50, 100, 150, 200, 250, 300].map(iteration => ({
   iteration, id: "fragger-20261213-150517-it" + String(iteration).padStart(6, "0"),
 }));
@@ -216,6 +221,19 @@ export async function savedIds(): Promise<string[]> {
 }
 
 export async function selectModel(id: string) {
+  const bot = builtins.find(b => b.key === id);
+  if (bot) {
+    const get = async (name: string) => {
+      const response = await fetch(bot.folder + name);
+      if (!response.ok) throw new Error(`${bot.label} · ${name} (HTTP ${response.status})`);
+      return response;
+    };
+    const manifest: Manifest = await (await get("manifest.json")).json();
+    if (manifest.model_id !== bot.id || manifest.onnx_file !== "bot.onnx")
+      throw new Error(`Unexpected manifest for ${bot.label}`);
+    const binary = await get(manifest.onnx_file);
+    return { manifest, onnx: new Uint8Array(await binary.arrayBuffer()) };
+  }
   const saved = await loadSavedModel(id);
   if (saved) return saved;
   const original = originals.find(o => o.id === id);

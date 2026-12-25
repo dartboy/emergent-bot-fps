@@ -56,6 +56,7 @@ function saveRecordings(): Plugin {
 }
 
 export default defineConfig({
+  base: "./",
   define: { __CLIENT_BUILD__: JSON.stringify(revision()) },
   plugins: [saveRecordings()],
   server: { port: 5173, strictPort: true },

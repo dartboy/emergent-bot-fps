@@ -6,7 +6,7 @@ import { ACTIONS, BindAction, actionLabel, canBind, capture, clearBinding, codeL
 import { LiveTarget, SETTING_SLIDERS } from "./liveadjust";
 import { MapChoice, MapMode, SideChoice, parseSeed } from "./maps";
 import { DEFAULTS, SettingKey, resetSettings, setSetting, settings } from "./settings";
-import { originals, savedIds } from "./model";
+import { builtins, savedIds } from "./model";
 import { archive, clearLocal, eligible, entries, exportLocal } from "./recordings";
 import { TuningMeta } from "./sim";
 
@@ -499,11 +499,11 @@ export class Menus {
       modelLine.textContent = h.modelLabel();
       models.disabled = loadModel.disabled = locked !== null;
       models.replaceChildren(el("option", { value: "", textContent: "Choose a model…" }));
-      for (const o of originals) models.append(el("option", { value: o.id, textContent: "Original Fragger · iteration " + o.iteration }));
+      for (const bot of builtins) models.append(el("option", { value: bot.key, textContent: bot.label }));
       models.value = settings.opponent === "model" ? settings.model_id : "";
       savedIds().then(ids => {
         for (const id of ids) if (![...models.options].some(o => o.value === id)) models.append(el("option", { value: id, textContent: id }));
-        if (settings.opponent === "model") models.value = settings.model_id;
+        if (!models.value && settings.opponent === "model") models.value = settings.model_id;
       }).catch(console.warn);
     };
     kind.addEventListener("change", () => {

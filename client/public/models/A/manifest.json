@@ -1,0 +1,989 @@
+{
+  "manifest_version": 1,
+  "model_id": "blind-A",
+  "created": "2026-12-24T05:57:43+00:00",
+  "trainer_commit": "0a46c4bf8e867588fbee85fbd6325074ade49037-dirty",
+  "onnx_file": "bot.onnx",
+  "opset": 18,
+  "contracts": {
+    "observation_format": 5,
+    "state_layout": 2,
+    "action_layout": 2,
+    "policy_contract": 3
+  },
+  "tensors": [
+    {
+      "name": "vision",
+      "shape": [
+        1,
+        10,
+        96,
+        96
+      ],
+      "dtype": "float32",
+      "role": "input"
+    },
+    {
+      "name": "state",
+      "shape": [
+        1,
+        76
+      ],
+      "dtype": "float32",
+      "role": "input"
+    },
+    {
+      "name": "hidden_in",
+      "shape": [
+        1,
+        256
+      ],
+      "dtype": "float32",
+      "role": "input"
+    },
+    {
+      "name": "logits",
+      "shape": [
+        1,
+        64
+      ],
+      "dtype": "float32",
+      "role": "output"
+    },
+    {
+      "name": "hidden_out",
+      "shape": [
+        1,
+        256
+      ],
+      "dtype": "float32",
+      "role": "output"
+    }
+  ],
+  "vision_channels": [
+    {
+      "index": 0,
+      "name": "proximity",
+      "source": "A.r",
+      "decode": "byte / 255"
+    },
+    {
+      "index": 1,
+      "name": "normal_right",
+      "source": "A.g",
+      "decode": "(byte - 128) / 127"
+    },
+    {
+      "index": 2,
+      "name": "normal_up",
+      "source": "A.b",
+      "decode": "(byte - 128) / 127"
+    },
+    {
+      "index": 3,
+      "name": "normal_backward",
+      "source": "A.a",
+      "decode": "(byte - 128) / 127"
+    },
+    {
+      "index": 4,
+      "name": "flow_right",
+      "source": "B.r",
+      "decode": "(byte - 128) / 127"
+    },
+    {
+      "index": 5,
+      "name": "flow_down",
+      "source": "B.g",
+      "decode": "(byte - 128) / 127"
+    },
+    {
+      "index": 6,
+      "name": "opponent_mask",
+      "source": "B.b bit 0",
+      "decode": "0 or 1"
+    },
+    {
+      "index": 7,
+      "name": "object_class",
+      "source": "B.a bits 0-1",
+      "decode": "0 empty, 1 ammo, 2 objective"
+    },
+    {
+      "index": 8,
+      "name": "body_spot",
+      "source": "C.r",
+      "decode": "byte / 255"
+    },
+    {
+      "index": 9,
+      "name": "head_spot",
+      "source": "C.g",
+      "decode": "byte / 255"
+    }
+  ],
+  "state_features": [
+    {
+      "index": 0,
+      "clip": [
+        -3.0,
+        3.0
+      ],
+      "divisor": 10.0,
+      "name": "velocity_right",
+      "unit": "m/s"
+    },
+    {
+      "index": 1,
+      "clip": [
+        -3.0,
+        3.0
+      ],
+      "divisor": 10.0,
+      "name": "velocity_up",
+      "unit": "m/s"
+    },
+    {
+      "index": 2,
+      "clip": [
+        -3.0,
+        3.0
+      ],
+      "divisor": 10.0,
+      "name": "velocity_forward",
+      "unit": "m/s"
+    },
+    {
+      "index": 3,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.5707963267948966,
+      "name": "pitch",
+      "unit": "rad"
+    },
+    {
+      "index": 4,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "yaw_sin",
+      "unit": ""
+    },
+    {
+      "index": 5,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "yaw_cos",
+      "unit": ""
+    },
+    {
+      "index": 6,
+      "clip": [
+        -2.0,
+        2.0
+      ],
+      "divisor": 54.0,
+      "name": "look_delta_x",
+      "unit": "deg"
+    },
+    {
+      "index": 7,
+      "clip": [
+        -2.0,
+        2.0
+      ],
+      "divisor": 54.0,
+      "name": "look_delta_y",
+      "unit": "deg"
+    },
+    {
+      "index": 8,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "grounded",
+      "unit": "0/1"
+    },
+    {
+      "index": 9,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "crouched",
+      "unit": "0/1"
+    },
+    {
+      "index": 10,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "sprinting",
+      "unit": "0/1"
+    },
+    {
+      "index": 11,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "sliding",
+      "unit": "0/1"
+    },
+    {
+      "index": 12,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "colliding",
+      "unit": "0/1"
+    },
+    {
+      "index": 13,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "traversal_vault",
+      "unit": "0/1"
+    },
+    {
+      "index": 14,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "traversal_mantle",
+      "unit": "0/1"
+    },
+    {
+      "index": 15,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "traversal_climb",
+      "unit": "0/1"
+    },
+    {
+      "index": 16,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "traversal_progress",
+      "unit": "fraction"
+    },
+    {
+      "index": 17,
+      "clip": [
+        0.0,
+        2.0
+      ],
+      "divisor": {
+        "tuning": "traversal_hold_time"
+      },
+      "name": "jump_held",
+      "unit": "s"
+    },
+    {
+      "index": 18,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "sprint_airborne",
+      "unit": "0/1"
+    },
+    {
+      "index": 19,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": "max_health",
+      "name": "health",
+      "unit": "HP"
+    },
+    {
+      "index": 20,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": {
+        "tuning": "mag_size"
+      },
+      "name": "mag_fraction",
+      "unit": "rounds"
+    },
+    {
+      "index": 21,
+      "clip": [
+        0.0,
+        4.0
+      ],
+      "divisor": 30.0,
+      "name": "mag_count",
+      "unit": "rounds"
+    },
+    {
+      "index": 22,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": {
+        "tuning": "reserve_ammo"
+      },
+      "name": "reserve_fraction",
+      "unit": "rounds"
+    },
+    {
+      "index": 23,
+      "clip": [
+        0.0,
+        4.0
+      ],
+      "divisor": 150.0,
+      "name": "reserve_count",
+      "unit": "rounds"
+    },
+    {
+      "index": 24,
+      "clip": [
+        0.0,
+        4.0
+      ],
+      "divisor": 2.0,
+      "name": "reload_remaining",
+      "unit": "s"
+    },
+    {
+      "index": 25,
+      "clip": [
+        0.0,
+        4.0
+      ],
+      "divisor": 0.1,
+      "name": "fire_cooldown",
+      "unit": "s"
+    },
+    {
+      "index": 26,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "ads",
+      "unit": "fraction"
+    },
+    {
+      "index": 27,
+      "clip": [
+        0.0,
+        4.0
+      ],
+      "divisor": 2.5,
+      "name": "bloom",
+      "unit": "deg"
+    },
+    {
+      "index": 28,
+      "clip": [
+        0.0,
+        4.0
+      ],
+      "divisor": 1.0,
+      "name": "slide_remaining",
+      "unit": "s"
+    },
+    {
+      "index": 29,
+      "clip": [
+        0.0,
+        4.0
+      ],
+      "divisor": 1.0,
+      "name": "slide_cooldown",
+      "unit": "s"
+    },
+    {
+      "index": 30,
+      "clip": [
+        0.0,
+        10.0
+      ],
+      "divisor": 0.05,
+      "name": "obs_dt",
+      "unit": "s"
+    },
+    {
+      "index": 31,
+      "clip": [
+        0.0,
+        2.0
+      ],
+      "divisor": 100.0,
+      "name": "damage_taken",
+      "unit": "HP"
+    },
+    {
+      "index": 32,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "damage_dir_sin",
+      "unit": ""
+    },
+    {
+      "index": 33,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "damage_dir_cos",
+      "unit": ""
+    },
+    {
+      "index": 34,
+      "clip": [
+        0.0,
+        2.0
+      ],
+      "divisor": 1.0,
+      "name": "hearing_0",
+      "unit": "loudness"
+    },
+    {
+      "index": 35,
+      "clip": [
+        0.0,
+        2.0
+      ],
+      "divisor": 1.0,
+      "name": "hearing_1",
+      "unit": "loudness"
+    },
+    {
+      "index": 36,
+      "clip": [
+        0.0,
+        2.0
+      ],
+      "divisor": 1.0,
+      "name": "hearing_2",
+      "unit": "loudness"
+    },
+    {
+      "index": 37,
+      "clip": [
+        0.0,
+        2.0
+      ],
+      "divisor": 1.0,
+      "name": "hearing_3",
+      "unit": "loudness"
+    },
+    {
+      "index": 38,
+      "clip": [
+        0.0,
+        2.0
+      ],
+      "divisor": 1.0,
+      "name": "hearing_4",
+      "unit": "loudness"
+    },
+    {
+      "index": 39,
+      "clip": [
+        0.0,
+        2.0
+      ],
+      "divisor": 1.0,
+      "name": "hearing_5",
+      "unit": "loudness"
+    },
+    {
+      "index": 40,
+      "clip": [
+        0.0,
+        2.0
+      ],
+      "divisor": 1.0,
+      "name": "hearing_6",
+      "unit": "loudness"
+    },
+    {
+      "index": 41,
+      "clip": [
+        0.0,
+        2.0
+      ],
+      "divisor": 1.0,
+      "name": "hearing_7",
+      "unit": "loudness"
+    },
+    {
+      "index": 42,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "prev_move_x",
+      "unit": ""
+    },
+    {
+      "index": 43,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "prev_move_y",
+      "unit": ""
+    },
+    {
+      "index": 44,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "prev_look_x",
+      "unit": ""
+    },
+    {
+      "index": 45,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "prev_look_y",
+      "unit": ""
+    },
+    {
+      "index": 46,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "prev_fire",
+      "unit": "0/1"
+    },
+    {
+      "index": 47,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "prev_ads",
+      "unit": "0/1"
+    },
+    {
+      "index": 48,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "prev_jump",
+      "unit": "0/1"
+    },
+    {
+      "index": 49,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "prev_crouch",
+      "unit": "0/1"
+    },
+    {
+      "index": 50,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "prev_sprint",
+      "unit": "0/1"
+    },
+    {
+      "index": 51,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "prev_reload",
+      "unit": "0/1"
+    },
+    {
+      "index": 52,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "requested_yaw",
+      "unit": "fraction"
+    },
+    {
+      "index": 53,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "requested_pitch",
+      "unit": "fraction"
+    },
+    {
+      "index": 54,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "velocity_yaw",
+      "unit": "fraction"
+    },
+    {
+      "index": 55,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "velocity_pitch",
+      "unit": "fraction"
+    },
+    {
+      "index": 56,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "frame_valid",
+      "unit": "0/1"
+    },
+    {
+      "index": 57,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 0.2,
+      "name": "frame_age",
+      "unit": "s"
+    },
+    {
+      "index": 58,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 180.0,
+      "name": "frame_delta_yaw",
+      "unit": "deg"
+    },
+    {
+      "index": 59,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 180.0,
+      "name": "frame_delta_pitch",
+      "unit": "deg"
+    },
+    {
+      "index": 60,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "frame_ads",
+      "unit": "fraction"
+    },
+    {
+      "index": 61,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "marker_valid",
+      "unit": "0/1"
+    },
+    {
+      "index": 62,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "marker_kind",
+      "unit": "0/1"
+    },
+    {
+      "index": 63,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "marker_checked",
+      "unit": "0/1"
+    },
+    {
+      "index": 64,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 60.0,
+      "name": "marker_age",
+      "unit": "s"
+    },
+    {
+      "index": 65,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 10.0,
+      "name": "marker_uncertainty",
+      "unit": "m"
+    },
+    {
+      "index": 66,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "marker_bearing_sin",
+      "unit": ""
+    },
+    {
+      "index": 67,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "marker_bearing_cos",
+      "unit": ""
+    },
+    {
+      "index": 68,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.5707963267948966,
+      "name": "marker_elevation",
+      "unit": "rad"
+    },
+    {
+      "index": 69,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 100.0,
+      "name": "marker_distance",
+      "unit": "m"
+    },
+    {
+      "index": 70,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "guess_valid",
+      "unit": "0/1"
+    },
+    {
+      "index": 71,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 60.0,
+      "name": "guess_age",
+      "unit": "s"
+    },
+    {
+      "index": 72,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "guess_bearing_sin",
+      "unit": ""
+    },
+    {
+      "index": 73,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.0,
+      "name": "guess_bearing_cos",
+      "unit": ""
+    },
+    {
+      "index": 74,
+      "clip": [
+        -1.0,
+        1.0
+      ],
+      "divisor": 1.5707963267948966,
+      "name": "guess_elevation",
+      "unit": "rad"
+    },
+    {
+      "index": 75,
+      "clip": [
+        0.0,
+        1.0
+      ],
+      "divisor": 100.0,
+      "name": "guess_distance",
+      "unit": "m"
+    }
+  ],
+  "bot_settings": {
+    "inertia": true,
+    "perception_delay": false
+  },
+  "action": {
+    "marker_choices": [
+      "keep",
+      "forward_1",
+      "back_1",
+      "left_1",
+      "right_1",
+      "forward_4",
+      "back_4",
+      "left_4",
+      "right_4",
+      "place",
+      "reset",
+      "clear"
+    ],
+    "layout": {
+      "move_mean": [
+        0,
+        2
+      ],
+      "move_log_spread": [
+        2,
+        4
+      ],
+      "look_x": [
+        4,
+        25
+      ],
+      "look_y": [
+        25,
+        46
+      ],
+      "buttons": [
+        46,
+        52
+      ],
+      "marker": [
+        52,
+        64
+      ]
+    },
+    "look_bins": [
+      -1.0,
+      -0.55,
+      -0.3,
+      -0.17,
+      -0.09,
+      -0.05,
+      -0.03,
+      -0.017,
+      -0.01,
+      -0.005,
+      0.0,
+      0.005,
+      0.01,
+      0.017,
+      0.03,
+      0.05,
+      0.09,
+      0.17,
+      0.3,
+      0.55,
+      1.0
+    ],
+    "look_unit": "desired rate as a fraction of max_turn_rate",
+    "log_spread_clamp": [
+      -5.0,
+      0.5
+    ],
+    "buttons": [
+      "fire",
+      "ads",
+      "jump",
+      "crouch",
+      "sprint",
+      "reload"
+    ]
+  },
+  "hidden_size": 256,
+  "clock": {
+    "tick_rate": 60,
+    "decision_rate": 20.0,
+    "capture_every_ticks": 3
+  },
+  "sensor": {
+    "ads_vfov_deg": 30.0,
+    "far": 200.0,
+    "near": 0.04,
+    "size": 96,
+    "vfov_deg": 90.0
+  },
+  "training": {}
+}

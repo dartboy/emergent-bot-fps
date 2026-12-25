@@ -6,6 +6,7 @@
     "wasm": "node scripts/build-wasm.mjs",
     "dev": "node scripts/build-wasm.mjs && vite",
     "build": "node scripts/build-wasm.mjs --release && tsc --noEmit && vite build",
+    "build:pages": "npm run build -- --base=/emergent-bot-fps/",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "parity": "node scripts/build-wasm.mjs --release && node tests/parity.mjs"

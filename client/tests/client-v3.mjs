@@ -82,7 +82,30 @@ console.log("OK match rules, filters, mixed input, ZIP, 1201 hashes with and wit
 {
   const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null } });
   try {
-    const { checkManifest, ModelPolicy } = await server.ssrLoadModule("/src/model.ts");
+    const { checkManifest, ModelPolicy, builtins, selectModel, readModelFiles } = await server.ssrLoadModule("/src/model.ts");
+    const fetch = globalThis.fetch;
+    for (const bot of builtins) {
+      const requests = [];
+      const folder = "/models/" + bot.label.at(-1) + "/";
+      try {
+        globalThis.fetch = url => {
+          requests.push(url);
+          return new Response(readFileSync(new URL("../public" + url, import.meta.url)));
+        };
+        const { manifest, onnx } = await selectModel(bot.key);
+        assert.deepEqual(requests, [folder + "manifest.json", folder + "bot.onnx"]);
+        assert.deepEqual(checkManifest(manifest, layout), []);
+        assert.deepEqual(manifest.training, {});
+        const imported = await readModelFiles([
+          new File([JSON.stringify(manifest)], "manifest.json"), new File([onnx], "bot.onnx"),
+        ]);
+        assert.deepEqual(imported, { manifest, onnx });
+        globalThis.fetch = fetch;
+        const policy = await ModelPolicy.create(manifest, onnx);
+        await policy.release();
+        console.log("OK picker, import and inference", bot.label);
+      } finally { globalThis.fetch = fetch; }
+    }
     const folder = process.env.FPS_TEST_MODEL;
     if (folder) {
       const m = JSON.parse(readFileSync(folder + "/manifest.json", "utf8"));
@@ -119,7 +142,7 @@ async function checkScenarios(server, parse, Viewer) {
   const { SimHost } = await server.ssrLoadModule("/src/sim.ts");
   const instance = wasm.initSync({ module: readFileSync(new URL("../src/wasm/pkg/sim_bg.wasm", import.meta.url)) });
   const host = new SimHost(new wasm.Sim(1n), instance.memory);
-  const element = () => Object.assign(new EventTarget(), { append() {}, remove() {}, classList: { toggle() {} } });
+  const element = () => Object.assign(new EventTarget(), { style: {}, append() {}, remove() {}, classList: { toggle() {} } });
   globalThis.window = element();
   globalThis.document = { body: element(), createElement: element, getElementById: element };
   try {

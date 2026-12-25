@@ -222,9 +222,10 @@ async function main() {
       applyOpponent: () => {
         if (mapLocked()) return hud.showToast(mapLocked()!);
         selection++;
+        if (settings.opponent === "model" && !model && settings.model_id) void chooseModel(settings.model_id, false);
         if (mapSpec.kind !== "generated") return hud.showToast("Bots play on procedural maps", 2.5);
         startRound(mapSpec);
-        if (settings.opponent === "model" && !model) hud.showToast("No model loaded: the scripted bot plays. Load one with Load model…", 3.5);
+        if (settings.opponent === "model" && !model) hud.showToast(settings.model_id ? "Loading model…" : "Choose a model below or import one. Classic plays until then.", 3.5);
         else hud.showToast(describeOpponent(), 2.5);
       },
       configureBot: () => {
@@ -638,8 +639,12 @@ async function main() {
     const token = ++selection;
     try {
       const saved = id ? await selectModel(id) : await loadSavedModel("");
-      if (saved && token === selection && !await useModel(saved.manifest, saved.onnx, announce, token)) menus.show(menus.mode);
+      if (saved && token === selection) {
+        const ok = await useModel(saved.manifest, saved.onnx, announce, token, id || saved.manifest.model_id);
+        if (!ok && token === selection) menus.show(menus.mode);
+      }
     } catch (err) {
+      if (token !== selection) return;
       hud.showToast(String(err), 6);
       menus.show(menus.mode);
     }
@@ -661,7 +666,7 @@ async function main() {
   }
 
   /** Check, load and switch to a model; returns whether it is now the model. */
-  async function useModel(manifest: Manifest, onnx: Uint8Array, announce: boolean, token = ++selection): Promise<boolean> {
+  async function useModel(manifest: Manifest, onnx: Uint8Array, announce: boolean, token = ++selection, key = manifest.model_id): Promise<boolean> {
     if (token !== selection) return false;
     if (mapLocked()) {
       hud.showToast(mapLocked()!);
@@ -679,7 +684,7 @@ async function main() {
       await next.release();
       return false;
     }
-    setSetting("model_id", manifest.model_id);
+    setSetting("model_id", key);
     const old = model;
     model = next;
     modelStats.runs = modelStats.dropped = modelStats.ms = 0;
@@ -1090,7 +1095,7 @@ async function main() {
   };
   document.getElementById("loading")!.remove();
   // A blank id also finds the migrated single-entry store.
-  void chooseModel(settings.model_id, false);
+  if (settings.opponent === "model") void chooseModel(settings.model_id, false);
 }
 
 function fatal(msg: string) {
