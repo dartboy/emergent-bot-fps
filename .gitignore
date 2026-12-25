@@ -7,3 +7,7 @@ recordings/
 trainer/.venv/
 trainer/runs/
 __pycache__/
+# Local AI tool configuration
+.claude/
+.codex/
+.cursor/
